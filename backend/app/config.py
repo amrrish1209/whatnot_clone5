@@ -1,0 +1,38 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # PostgreSQL in production (see .env.example / docker-compose.yml).
+    # Tests override this with a temporary SQLite URL.
+    DATABASE_URL: str = "postgresql+psycopg://whatnot:whatnot@localhost:5432/whatnot_clone"
+
+    JWT_SECRET_KEY: str = "dev-only-change-me-with-a-long-random-secret-value"
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+
+    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:5174,http://localhost:4174,http://localhost:5175,https://localhost,capacitor://localhost,http://localhost"
+
+    # Payments (Stripe test mode). With PAYMENTS_PROVIDER=auto (default)
+    # a real sk_test_.../sk_live_... key selects the Stripe gateway;
+    # otherwise a local fake gateway simulates PaymentIntents so the
+    # whole flow works without keys/network (see app/payments.py).
+    PAYMENTS_PROVIDER: str = "auto"  # auto | stripe | fake
+    STRIPE_SECRET_KEY: str = ""
+    STRIPE_PUBLISHABLE_KEY: str = ""
+    PAYMENTS_CURRENCY: str = "gbp"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

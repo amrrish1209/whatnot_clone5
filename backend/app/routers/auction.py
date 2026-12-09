@@ -1,0 +1,341 @@
+"""Products (auction queue), Bids and Orders."""
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import (
+    Bid,
+    Order,
+    OrderStatus,
+    Product,
+    ProductStatus,
+    Role,
+    StreamStatus,
+    User,
+    utcnow,
+)
+from app.routers.streams import get_stream_or_404
+from app.schemas import (
+    BidCreate,
+    BidOut,
+    OrderOut,
+    OrderStatusUpdate,
+    ProductCreate,
+    ProductOut,
+    ProductStatusUpdate,
+)
+from app.payments import charge_winner, has_payment_method
+from app.security import get_current_user, require_role
+
+router = APIRouter(tags=["auction"])
+
+
+class CloseOut(BaseModel):
+    product: ProductOut
+    order: OrderOut | None
+
+
+def get_product_or_404(db: Session, product_id: int) -> Product:
+    product = db.get(Product, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return product
+
+
+def _close_product(db: Session, product: Product) -> Order | None:
+    """Close an auction: sold to the highest bidder (Order created) or unsold."""
+    winning_bid = db.scalars(
+        select(Bid).where(Bid.product_id == product.id).order_by(Bid.amount.desc()).limit(1)
+    ).first()
+    product.closed_at = utcnow()
+    if winning_bid is None:
+        product.status = ProductStatus.UNSOLD
+        return None
+    product.status = ProductStatus.SOLD
+    amount = winning_bid.amount
+    if product.buy_now_price is not None and amount > product.buy_now_price:
+        amount = product.buy_now_price  # Buy Now caps the winning price
+    order = Order(
+        product_id=product.id,
+        stream_id=product.stream_id,
+        buyer_id=winning_bid.user_id,
+        seller_id=product.seller_id,
+        bid_id=winning_bid.id,
+        amount=amount,
+        status=OrderStatus.PENDING_PAYMENT,
+    )
+    db.add(order)
+    return order
+
+
+# ------------------------------------------------------------------ products
+
+
+@router.post(
+    "/streams/{stream_id}/products",
+    response_model=ProductOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_product(
+    stream_id: int,
+    payload: ProductCreate,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Queue a product for auction in one of the seller's streams."""
+    stream = get_stream_or_404(db, stream_id)
+    if stream.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this stream")
+    if payload.buy_now_price is not None and payload.buy_now_price <= payload.starting_price:
+        raise HTTPException(
+            status_code=422, detail="buy_now_price must be greater than starting_price"
+        )
+    if stream.status == StreamStatus.ENDED:
+        raise HTTPException(status_code=409, detail="Cannot add products to an ended stream")
+    position = payload.queue_position
+    if position is None:
+        position = (
+            db.scalar(
+                select(func.coalesce(func.max(Product.queue_position), -1)).where(
+                    Product.stream_id == stream_id
+                )
+            )
+            + 1
+        )
+    product = Product(
+        stream_id=stream_id,
+        seller_id=seller.id,
+        title=payload.title,
+        description=payload.description,
+        category=payload.category or stream.category,
+        condition=payload.condition,
+        image_url=payload.image_url,
+        starting_price=payload.starting_price,
+        buy_now_price=payload.buy_now_price,
+        current_price=payload.starting_price,
+        queue_position=position,
+    )
+    db.add(product)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Queue position {position} is already taken in this stream",
+        )
+    db.refresh(product)
+    return product
+
+
+@router.get("/streams/{stream_id}/products", response_model=list[ProductOut])
+def list_stream_products(stream_id: int, db: Session = Depends(get_db)):
+    get_stream_or_404(db, stream_id)
+    return db.scalars(
+        select(Product)
+        .where(Product.stream_id == stream_id)
+        .order_by(Product.queue_position)
+    ).all()
+
+
+@router.get("/products/{product_id}", response_model=ProductOut)
+def get_product(product_id: int, db: Session = Depends(get_db)):
+    return get_product_or_404(db, product_id)
+
+
+@router.patch("/products/{product_id}/status", response_model=ProductOut)
+def update_product_status(
+    product_id: int,
+    payload: ProductStatusUpdate,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Call a product live (queued -> live) or pull it (queued -> cancelled)."""
+    product = get_product_or_404(db, product_id)
+    if product.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this product")
+    if product.status in (ProductStatus.SOLD, ProductStatus.UNSOLD):
+        raise HTTPException(status_code=409, detail="This product is already closed")
+    if payload.status == ProductStatus.SOLD:
+        raise HTTPException(
+            status_code=422,
+            detail="Use POST /products/{id}/close to sell a product (creates the order)",
+        )
+    if payload.status == ProductStatus.UNSOLD and product.status != ProductStatus.LIVE:
+        raise HTTPException(status_code=409, detail="Only a live product can be closed unsold")
+    product.status = payload.status
+    if payload.status == ProductStatus.UNSOLD:
+        product.closed_at = utcnow()
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+# ------------------------------------------------------------------ bids
+
+
+@router.post(
+    "/products/{product_id}/bids",
+    response_model=BidOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def place_bid(
+    product_id: int,
+    payload: BidCreate,
+    db: Session = Depends(get_db),
+    bidder: User = Depends(get_current_user),
+):
+    """Place a bid. Must exceed the current price; sellers cannot bid on
+    their own products; a saved payment method is required (so a win can
+    be charged automatically). Reaching Buy Now closes the auction
+    immediately and charges the winner."""
+    product = get_product_or_404(db, product_id)
+    if product.seller_id == bidder.id:
+        raise HTTPException(status_code=403, detail="Sellers cannot bid on their own products")
+    if not has_payment_method(db, bidder.id):
+        raise HTTPException(
+            status_code=402,
+            detail="Save a payment method before bidding (POST /payments/method)",
+        )
+    if product.status != ProductStatus.LIVE:
+        raise HTTPException(
+            status_code=409, detail=f"Product is not open for bidding (status: {product.status.value})"
+        )
+    if payload.amount <= product.current_price:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Bid must exceed the current price of {product.current_price}",
+        )
+    bid = Bid(
+        product_id=product.id,
+        stream_id=product.stream_id,
+        user_id=bidder.id,
+        amount=payload.amount,
+    )
+    db.add(bid)
+    product.current_price = payload.amount
+    db.flush()  # make the bid visible to the Buy Now close query below
+    order = None
+    if product.buy_now_price is not None and payload.amount >= product.buy_now_price:
+        order = _close_product(db, product)  # winning bid is this bid (highest amount)
+    db.commit()
+    db.refresh(bid)
+    if order is not None:
+        charge_winner(db, order)  # automatic charge off the saved card
+    return bid
+
+
+@router.get("/products/{product_id}/bids", response_model=list[BidOut])
+def list_bids(product_id: int, db: Session = Depends(get_db)):
+    get_product_or_404(db, product_id)
+    return db.scalars(
+        select(Bid)
+        .where(Bid.product_id == product_id)
+        .order_by(Bid.amount.desc(), Bid.created_at.desc())
+    ).all()
+
+
+@router.post("/products/{product_id}/close", response_model=CloseOut)
+def close_auction(
+    product_id: int,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """End the auction: highest bidder wins (Order created, then charged
+    automatically against their saved card) or it goes unsold."""
+    product = get_product_or_404(db, product_id)
+    if product.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this product")
+    if product.status not in (ProductStatus.QUEUED, ProductStatus.LIVE):
+        raise HTTPException(status_code=409, detail="This product is already closed")
+    order = _close_product(db, product)
+    db.commit()
+    db.refresh(product)
+    if order is not None:
+        order = charge_winner(db, order)
+    return CloseOut(product=ProductOut.model_validate(product),
+                    order=OrderOut.model_validate(order) if order else None)
+
+
+# ------------------------------------------------------------------ orders
+
+# target status -> (allowed from-statuses, actor)  actor: buyer | seller | either
+_ORDER_TRANSITIONS: dict[OrderStatus, tuple[set[OrderStatus], str]] = {
+    OrderStatus.PAID: ({OrderStatus.PENDING_PAYMENT}, "buyer"),
+    OrderStatus.SHIPPED: ({OrderStatus.PAID}, "seller"),
+    OrderStatus.DELIVERED: ({OrderStatus.SHIPPED}, "seller"),
+    OrderStatus.CANCELLED: ({OrderStatus.PENDING_PAYMENT, OrderStatus.PAID}, "either"),
+    OrderStatus.REFUNDED: ({OrderStatus.PAID}, "seller"),
+}
+
+
+@router.get("/orders", response_model=list[OrderOut])
+def list_orders(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    status_filter: OrderStatus | None = Query(default=None, alias="status"),
+):
+    stmt = (
+        select(Order)
+        .where(or_(Order.buyer_id == current_user.id, Order.seller_id == current_user.id))
+        .order_by(Order.created_at.desc())
+    )
+    if status_filter is not None:
+        stmt = stmt.where(Order.status == status_filter)
+    return db.scalars(stmt).all()
+
+
+@router.get("/orders/{order_id}", response_model=OrderOut)
+def get_order(order_id: int, db: Session = Depends(get_db),
+              current_user: User = Depends(get_current_user)):
+    order = db.get(Order, order_id)
+    if order is None or current_user.id not in (order.buyer_id, order.seller_id):
+        raise HTTPException(status_code=404, detail="Order not found")
+    return order
+
+
+@router.post("/orders/{order_id}/retry-payment", response_model=OrderOut)
+def retry_payment(order_id: int, db: Session = Depends(get_db),
+                  current_user: User = Depends(get_current_user)):
+    """Re-attempt the automatic charge for a pending order (buyer only),
+    e.g. after saving a working card following a decline."""
+    order = db.get(Order, order_id)
+    if order is None or order.buyer_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.status != OrderStatus.PENDING_PAYMENT:
+        raise HTTPException(status_code=409, detail=f"Order is {order.status.value}, not pending payment")
+    return charge_winner(db, order)
+
+
+@router.patch("/orders/{order_id}/status", response_model=OrderOut)
+def update_order_status(
+    order_id: int,
+    payload: OrderStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    order = db.get(Order, order_id)
+    if order is None or current_user.id not in (order.buyer_id, order.seller_id):
+        raise HTTPException(status_code=404, detail="Order not found")
+    rule = _ORDER_TRANSITIONS.get(payload.status)
+    if rule is None or order.status not in rule[0]:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot move order from {order.status.value} to {payload.status.value}",
+        )
+    actor = rule[1]
+    is_buyer = current_user.id == order.buyer_id
+    if actor == "buyer" and not is_buyer:
+        raise HTTPException(status_code=403, detail="Only the buyer can do this (e.g. pay)")
+    if actor == "seller" and is_buyer:
+        raise HTTPException(status_code=403, detail="Only the seller can do this")
+    order.status = payload.status
+    if payload.status == OrderStatus.PAID:
+        order.paid_at = utcnow()
+    db.commit()
+    db.refresh(order)
+    return order

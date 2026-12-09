@@ -1,0 +1,365 @@
+"""End-to-end API tests against a temporary SQLite database.
+
+The same models/routes run on PostgreSQL in production (DATABASE_URL);
+SQLite here only makes the suite runnable without a local PG password.
+"""
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base, get_db
+from app.main import app
+
+
+@pytest.fixture(scope="module")
+def client():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    def override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+    Base.metadata.drop_all(bind=engine)
+
+
+def register(client, email, username, role, password="password123"):
+    r = client.post(
+        "/auth/register",
+        json={
+            "email": email,
+            "username": username,
+            "full_name": username.title(),
+            "password": password,
+            "role": role,
+            "country": "United Kingdom",
+        },
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["token_type"] == "bearer"
+    assert body["user"]["role"] == role
+    return body["access_token"], body["user"]
+
+
+def auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(scope="module")
+def accounts(client):
+    seller_token, seller = register(client, "seller@example.com", "seller1", "seller")
+    buyer_token, buyer = register(client, "buyer@example.com", "buyer1", "buyer")
+    buyer2_token, buyer2 = register(client, "buyer2@example.com", "buyer2", "buyer")
+    # Buyers must save a payment method before bidding.
+    for tok in (buyer_token, buyer2_token):
+        r = client.post("/payments/method", json={"payment_method_id": "pm_card_visa"}, headers=auth(tok))
+        assert r.status_code == 201, r.text
+    return {
+        "seller": (seller_token, seller),
+        "buyer": (buyer_token, buyer),
+        "buyer2": (buyer2_token, buyer2),
+    }
+
+
+def test_health(client):
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+
+
+def test_register_duplicate_email_conflict(client):
+    register(client, "dupe@example.com", "dupeuser", "buyer")
+    r = client.post(
+        "/auth/register",
+        json={
+            "email": "dupe@example.com",
+            "username": "someoneelse",
+            "password": "password123",
+            "role": "buyer",
+        },
+    )
+    assert r.status_code == 409
+
+
+def test_register_short_password_rejected(client):
+    r = client.post(
+        "/auth/register",
+        json={
+            "email": "short@example.com",
+            "username": "shorty",
+            "password": "abc",
+            "role": "buyer",
+        },
+    )
+    assert r.status_code == 422
+
+
+def test_login_wrong_password(client):
+    r = client.post(
+        "/auth/login", json={"email": "buyer@example.com", "password": "wrong-password"}
+    )
+    assert r.status_code == 401
+
+
+def test_login_and_me(client, accounts):
+    r = client.post(
+        "/auth/login", json={"email": "buyer@example.com", "password": "password123"}
+    )
+    assert r.status_code == 200, r.text
+    token = r.json()["access_token"]
+    me = client.get("/auth/me", headers=auth(token))
+    assert me.status_code == 200
+    assert me.json()["email"] == "buyer@example.com"
+    assert me.json()["role"] == "buyer"
+    # No token / bad token rejected
+    assert client.get("/auth/me").status_code == 401
+    assert client.get("/auth/me", headers=auth("not-a-jwt")).status_code == 401
+
+
+def test_buyer_cannot_create_stream(client, accounts):
+    buyer_token, _ = accounts["buyer"]
+    r = client.post(
+        "/streams", json={"title": "Nope", "category": "Comics"}, headers=auth(buyer_token)
+    )
+    assert r.status_code == 403
+
+
+@pytest.fixture(scope="module")
+def live_product(client, accounts):
+    seller_token, seller = accounts["seller"]
+    buyer_token, buyer = accounts["buyer"]
+
+    r = client.post(
+        "/streams",
+        json={"title": "Sneaker Drops Live", "category": "Sneakers"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    stream = r.json()
+    assert stream["seller_id"] == seller["id"]
+    assert stream["status"] == "scheduled"
+
+    r = client.patch(
+        f"/streams/{stream['id']}/status",
+        json={"status": "live"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 200 and r.json()["status"] == "live"
+    assert r.json()["started_at"] is not None
+
+    r = client.post(
+        f"/streams/{stream['id']}/products",
+        json={
+            "title": "Retro High UK 9",
+            "description": "Deadstock, original box",
+            "category": "Sneakers",
+            "condition": "Deadstock",
+            "starting_price": "100.00",
+            "buy_now_price": "300.00",
+        },
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    product = r.json()
+    assert product["status"] == "queued"
+    assert float(product["current_price"]) == 100.0
+
+    # Bids are rejected while queued
+    r = client.post(f"/products/{product['id']}/bids", json={"amount": "110"}, headers=auth(buyer_token))
+    assert r.status_code == 409
+
+    r = client.patch(
+        f"/products/{product['id']}/status",
+        json={"status": "live"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 200 and r.json()["status"] == "live"
+    return {"stream": stream, "product": product}
+
+
+def test_bidding_rules(client, accounts, live_product):
+    seller_token, _ = accounts["seller"]
+    buyer_token, buyer = accounts["buyer"]
+    buyer2_token, _ = accounts["buyer2"]
+    pid = live_product["product"]["id"]
+
+    # Seller cannot bid on own product
+    r = client.post(f"/products/{pid}/bids", json={"amount": "150"}, headers=auth(seller_token))
+    assert r.status_code == 403
+
+    # Bid must exceed current price (100)
+    r = client.post(f"/products/{pid}/bids", json={"amount": "100"}, headers=auth(buyer_token))
+    assert r.status_code == 400
+
+    r = client.post(f"/products/{pid}/bids", json={"amount": "120"}, headers=auth(buyer_token))
+    assert r.status_code == 201, r.text
+    bid = r.json()
+    assert bid["user_id"] == buyer["id"]
+    assert bid["product_id"] == pid
+    assert float(bid["amount"]) == 120.0
+    assert bid["created_at"]
+
+    # Second buyer must beat 120
+    r = client.post(f"/products/{pid}/bids", json={"amount": "115"}, headers=auth(buyer2_token))
+    assert r.status_code == 400
+    r = client.post(f"/products/{pid}/bids", json={"amount": "150"}, headers=auth(buyer2_token))
+    assert r.status_code == 201
+
+    history = client.get(f"/products/{pid}/bids")
+    assert history.status_code == 200
+    amounts = [float(b["amount"]) for b in history.json()]
+    assert amounts == [150.0, 120.0]  # highest first
+
+    product = client.get(f"/products/{pid}").json()
+    assert float(product["current_price"]) == 150.0
+
+
+def test_close_auction_creates_order_autocharge_and_ship(client, accounts, live_product):
+    seller_token, seller = accounts["seller"]
+    buyer_token, buyer = accounts["buyer"]
+    buyer2_token, buyer2 = accounts["buyer2"]
+    pid = live_product["product"]["id"]
+
+    # Buyer cannot close someone else's auction
+    r = client.post(f"/products/{pid}/close", headers=auth(buyer_token))
+    assert r.status_code == 403
+
+    r = client.post(f"/products/{pid}/close", headers=auth(seller_token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["product"]["status"] == "sold"
+    order = body["order"]
+    assert order is not None
+    assert order["buyer_id"] == buyer2["id"]  # highest bidder at 150
+    assert order["seller_id"] == seller["id"]
+    assert float(order["amount"]) == 150.0
+    # Winner is charged automatically against their saved card at settlement.
+    assert order["status"] == "paid"
+    assert order["payment_status"] == "succeeded"
+    assert order["payment_intent_id"] and order["payment_intent_id"].startswith("pi_test_")
+    assert order["paid_at"] is not None
+
+    # No double-close / no order overwriting
+    r = client.post(f"/products/{pid}/close", headers=auth(seller_token))
+    assert r.status_code == 409
+
+    # Already paid: manual pay / retry are conflicts now
+    r = client.patch(
+        f"/orders/{order['id']}/status", json={"status": "paid"}, headers=auth(buyer2_token)
+    )
+    assert r.status_code == 409
+    r = client.post(f"/orders/{order['id']}/retry-payment", headers=auth(buyer2_token))
+    assert r.status_code == 409
+
+    # Seller ships the auto-paid order
+
+    r = client.patch(
+        f"/orders/{order['id']}/status", json={"status": "shipped"}, headers=auth(seller_token)
+    )
+    assert r.status_code == 200 and r.json()["status"] == "shipped"
+
+    # Orders list is scoped to the requesting user
+    mine = client.get("/orders", headers=auth(buyer2_token)).json()
+    assert [o["id"] for o in mine] == [order["id"]]
+    other = client.get("/orders", headers=auth(buyer_token)).json()
+    assert all(o["id"] != order["id"] for o in other)
+
+
+def test_buy_now_closes_immediately(client, accounts, live_product):
+    seller_token, _ = accounts["seller"]
+    buyer_token, buyer = accounts["buyer"]
+    stream_id = live_product["stream"]["id"]
+
+    r = client.post(
+        f"/streams/{stream_id}/products",
+        json={"title": "Instant Grail", "starting_price": "10", "buy_now_price": "50"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    r = client.patch(
+        f"/products/{pid}/status", json={"status": "live"}, headers=auth(seller_token)
+    )
+    assert r.status_code == 200
+
+    r = client.post(f"/products/{pid}/bids", json={"amount": "50"}, headers=auth(buyer_token))
+    assert r.status_code == 201, r.text
+
+    product = client.get(f"/products/{pid}").json()
+    assert product["status"] == "sold"
+    orders = client.get("/orders", headers=auth(buyer_token)).json()
+    instant = [o for o in orders if o["product_id"] == pid]
+    assert len(instant) == 1
+    assert float(instant[0]["amount"]) == 50.0
+
+
+def test_list_streams_filter(client, accounts, live_product):
+    r = client.get("/streams?status=live")
+    assert r.status_code == 200
+    assert any(s["id"] == live_product["stream"]["id"] for s in r.json())
+    r = client.get("/streams?category=NoSuchCategory")
+    assert r.json() == []
+
+
+def test_update_profile_and_change_password(client):
+    tok, user = register(client, "settings-user@test.com", "settingsuser", "buyer")
+    # Unauthenticated update is rejected.
+    assert client.patch("/auth/me", json={"full_name": "Nope"}).status_code == 401
+    # Update name + country, reflected by /me.
+    r = client.patch(
+        "/auth/me",
+        json={"full_name": "Settings Person", "country": "Canada"},
+        headers=auth(tok),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["full_name"] == "Settings Person"
+    assert r.json()["country"] == "Canada"
+    assert r.json()["email"] == "settings-user@test.com"  # email unchanged
+    me = client.get("/auth/me", headers=auth(tok)).json()
+    assert me["full_name"] == "Settings Person" and me["country"] == "Canada"
+
+    # Wrong current password -> 401; short new password -> 422.
+    r = client.post(
+        "/auth/change-password",
+        json={"current_password": "not-it", "new_password": "newpassword123"},
+        headers=auth(tok),
+    )
+    assert r.status_code == 401, r.text
+    r = client.post(
+        "/auth/change-password",
+        json={"current_password": "password123", "new_password": "short"},
+        headers=auth(tok),
+    )
+    assert r.status_code == 422, r.text
+
+    # Correct change: old password stops working, new one logs in.
+    r = client.post(
+        "/auth/change-password",
+        json={"current_password": "password123", "new_password": "newpassword123"},
+        headers=auth(tok),
+    )
+    assert r.status_code == 200, r.text
+    old_login = client.post(
+        "/auth/login", json={"email": "settings-user@test.com", "password": "password123"}
+    )
+    assert old_login.status_code == 401
+    new_login = client.post(
+        "/auth/login", json={"email": "settings-user@test.com", "password": "newpassword123"}
+    )
+    assert new_login.status_code == 200

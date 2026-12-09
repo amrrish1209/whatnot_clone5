@@ -1,0 +1,184 @@
+from datetime import datetime
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+from app.models import OrderStatus, ProductStatus, Role, StreamStatus
+
+# ---------------------------------------------------------------- users
+
+
+class UserRegister(BaseModel):
+    email: EmailStr
+    username: str = Field(min_length=3, max_length=80)
+    full_name: str = Field(default="", max_length=120)
+    password: str = Field(min_length=8, max_length=128)
+    role: Role = Role.BUYER
+    country: str = Field(default="", max_length=80)
+
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class UserUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=120)
+    country: str | None = Field(default=None, max_length=80)
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+    username: str
+    full_name: str
+    role: Role
+    country: str
+    created_at: datetime
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+# ---------------------------------------------------------------- streams
+
+
+class StreamCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    category: str = Field(default="", max_length=80)
+
+
+class StreamStatusUpdate(BaseModel):
+    status: StreamStatus
+
+
+class StreamOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    seller_id: int
+    title: str
+    category: str
+    status: StreamStatus
+    viewer_count: int
+    started_at: datetime | None
+    ended_at: datetime | None
+    created_at: datetime
+
+
+# ---------------------------------------------------------------- products
+
+
+class ProductCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    description: str = Field(default="", max_length=1000)
+    category: str = Field(default="", max_length=80)
+    condition: str = Field(default="", max_length=80)
+    image_url: str = Field(default="", max_length=500)
+    starting_price: Decimal = Field(gt=0)
+    buy_now_price: Decimal | None = Field(default=None, gt=0)
+    queue_position: int | None = Field(default=None, ge=0)
+
+
+class ProductStatusUpdate(BaseModel):
+    status: ProductStatus
+
+
+class ProductOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    stream_id: int
+    seller_id: int
+    title: str
+    description: str
+    category: str
+    condition: str
+    image_url: str
+    starting_price: Decimal
+    buy_now_price: Decimal | None
+    current_price: Decimal
+    status: ProductStatus
+    queue_position: int
+    created_at: datetime
+
+
+# ---------------------------------------------------------------- bids / orders
+
+
+class BidCreate(BaseModel):
+    amount: Decimal = Field(gt=0)
+
+
+class BidOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    product_id: int
+    stream_id: int
+    user_id: int
+    amount: Decimal
+    created_at: datetime
+
+
+class OrderStatusUpdate(BaseModel):
+    status: OrderStatus
+
+
+class OrderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    product_id: int
+    stream_id: int
+    buyer_id: int
+    seller_id: int
+    bid_id: int | None
+    amount: Decimal
+    status: OrderStatus
+    payment_provider: str = ""
+    payment_intent_id: str | None = None
+    payment_status: str = ""
+    payment_error: str = ""
+    payment_method_id: int | None = None
+    paid_at: datetime | None
+    created_at: datetime
+
+
+# ---------------------------------------------------------------- payments
+
+
+class PaymentMethodCreate(BaseModel):
+    """Attach a Stripe PaymentMethod to the signed-in buyer.
+
+    `payment_method_id` is the `pm_...` id from Stripe.js/Elements
+    (test ids like pm_card_visa work in test mode)."""
+
+    payment_method_id: str = Field(min_length=3, max_length=255)
+    set_as_default: bool = True
+
+
+class PaymentMethodOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    provider: str
+    provider_payment_method_id: str
+    provider_customer_id: str
+    brand: str
+    last4: str
+    exp_month: int | None
+    exp_year: int | None
+    is_default: bool
+    created_at: datetime

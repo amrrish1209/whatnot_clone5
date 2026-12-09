@@ -1,0 +1,307 @@
+"""WebSocket tests: /ws/stream/{stream_id}
+
+Covers chat broadcast, seller pin + countdown + expiry settlement,
+anti-sniping extension, bid rejections, and (at the DB layer, with
+threads) that concurrent bids can never overwrite a higher bid.
+"""
+
+import random
+import threading
+import time
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from starlette.websockets import WebSocketDisconnect
+
+from app.database import Base, get_db, get_session_factory
+from app.main import app
+from app.models import Bid, PaymentMethod, Product, ProductStatus, Stream, User
+from app.ws import BidRejected, place_bid_atomic
+
+
+@pytest.fixture(scope="module")
+def client():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    from functools import partial
+
+    app.dependency_overrides[get_db] = partial(_session, TestingSession)
+    app.dependency_overrides[get_session_factory] = lambda: TestingSession
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+    Base.metadata.drop_all(bind=engine)
+
+
+def _session(factory):
+    db = factory()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def register(client, email, username, role):
+    r = client.post("/auth/register", json={
+        "email": email, "username": username, "full_name": username,
+        "password": "password123", "role": role, "country": "United Kingdom"})
+    assert r.status_code == 201, r.text
+    return r.json()["access_token"], r.json()["user"]
+
+
+@pytest.fixture(scope="module")
+def accounts(client):
+    st, seller = register(client, "ws-seller@test.com", "wsseller", "seller")
+    b1t, buyer1 = register(client, "ws-buyer1@test.com", "wsbuyer1", "buyer")
+    b2t, buyer2 = register(client, "ws-buyer2@test.com", "wsbuyer2", "buyer")
+    for tok in (b1t, b2t):  # payment method required before bidding
+        r = client.post("/payments/method", json={"payment_method_id": "pm_card_visa"}, headers={"Authorization": f"Bearer {tok}"})
+        assert r.status_code == 201, r.text
+    return {"seller": (st, seller), "buyer1": (b1t, buyer1), "buyer2": (b2t, buyer2)}
+
+
+def auth(tok):
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def make_live_stream_and_product(client, accounts, start="100", buy_now=None):
+    seller_tok, _ = accounts["seller"]
+    s = client.post("/streams", json={"title": "WS Room", "category": "Sneakers"}, headers=auth(seller_tok))
+    assert s.status_code == 201, s.text
+    stream = s.json()
+    body = {"title": "WS Lot", "description": "ws test", "category": "Sneakers",
+            "condition": "New", "starting_price": start}
+    if buy_now:
+        body["buy_now_price"] = buy_now
+    p = client.post(f"/streams/{stream['id']}/products", json=body, headers=auth(seller_tok))
+    assert p.status_code == 201, p.text
+    return stream, p.json()
+
+
+def ws(client, stream_id, token):
+    return client.websocket_connect(f"/ws/stream/{stream_id}?token={token}")
+
+
+def test_ws_requires_valid_token(client, accounts):
+    stream, _ = make_live_stream_and_product(client, accounts)
+    with pytest.raises(WebSocketDisconnect):
+        with ws(client, stream["id"], "") as conn:
+            conn.receive_json()
+    with pytest.raises(WebSocketDisconnect):
+        with ws(client, stream["id"], "not-a-real-token") as conn:
+            conn.receive_json()
+
+
+def test_chat_broadcasts_to_whole_room(client, accounts):
+    stream, _ = make_live_stream_and_product(client, accounts)
+    t1, b1 = accounts["buyer1"]
+    t2, b2 = accounts["buyer2"]
+    with ws(client, stream["id"], t1) as a, ws(client, stream["id"], t2) as b:
+        hello_a = a.receive_json()
+        assert hello_a["type"] == "connected" and hello_a["user_id"] == b1["id"]
+        hello_b = b.receive_json()
+        assert hello_b["type"] == "connected" and hello_b["user_id"] == b2["id"]
+        assert hello_b["auction"] is None
+        a.send_json({"type": "chat", "text": "hello room!"})
+        got_a = a.receive_json()
+        got_b = b.receive_json()
+        for got in (got_a, got_b):
+            assert got["type"] == "chat"
+            assert got["text"] == "hello room!"
+            assert got["user_id"] == b1["id"]
+            assert got["username"] == b1["username"]
+
+
+def test_pin_starts_countdown_and_expiry_settles_unsold(client, accounts):
+    stream, product = make_live_stream_and_product(client, accounts)
+    seller_tok, _ = accounts["seller"]
+    buyer_tok, _ = accounts["buyer1"]
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], buyer_tok) as bconn:
+        sconn.receive_json(); bconn.receive_json()  # connected
+        sconn.send_json({"type": "pin_product", "product_id": product["id"], "duration_seconds": 2})
+        started_s = sconn.receive_json()
+        started_b = bconn.receive_json()
+        for started in (started_s, started_b):
+            assert started["type"] == "auction_started"
+            assert started["product_id"] == product["id"]
+            assert 0 < started["remaining_seconds"] <= 2.0
+        ended = bconn.receive_json()
+        assert ended["type"] == "auction_ended"
+        assert ended["status"] == "unsold"
+        assert ended["winner_id"] is None and ended["order_id"] is None
+    final = client.get(f"/products/{product['id']}").json()
+    assert final["status"] == "unsold"
+
+
+def test_bid_rejections_over_websocket(client, accounts):
+    stream, product = make_live_stream_and_product(client, accounts)
+    seller_tok, _ = accounts["seller"]
+    buyer_tok, _ = accounts["buyer1"]
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], buyer_tok) as bconn:
+        sconn.receive_json(); bconn.receive_json()
+        # buyer pinning is rejected (unicast error; seller browser also hears nothing else yet)
+        bconn.send_json({"type": "pin_product", "product_id": product["id"], "duration_seconds": 30})
+        err = bconn.receive_json()
+        assert err["type"] == "error" and "seller" in err["detail"].lower()
+        # seller pins properly for 30s
+        sconn.send_json({"type": "pin_product", "product_id": product["id"], "duration_seconds": 30})
+        assert sconn.receive_json()["type"] == "auction_started"
+        assert bconn.receive_json()["type"] == "auction_started"
+        # too-low bid rejected, price unchanged
+        bconn.send_json({"type": "place_bid", "product_id": product["id"], "amount": "50"})
+        err = bconn.receive_json()
+        assert err["type"] == "error" and "exceed" in err["detail"].lower()
+        # seller self-bid rejected
+        sconn.send_json({"type": "place_bid", "product_id": product["id"], "amount": "150"})
+        err = sconn.receive_json()
+        assert err["type"] == "error" and "own products" in err["detail"]
+
+
+def test_pin_default_duration_is_30_seconds(client, accounts):
+    stream, product = make_live_stream_and_product(client, accounts)
+    seller_tok, _ = accounts["seller"]
+    with ws(client, stream["id"], seller_tok) as sconn:
+        sconn.receive_json()
+        sconn.send_json({"type": "pin_product", "product_id": product["id"]})  # no duration -> default
+        started = sconn.receive_json()
+        assert started["type"] == "auction_started"
+        assert 29.0 < started["remaining_seconds"] <= 30.0, started
+
+
+def test_anti_sniping_extension_and_winner_at_expiry(client, accounts):
+    stream, product = make_live_stream_and_product(client, accounts, start="100")
+    seller_tok, _ = accounts["seller"]
+    b1_tok, buyer1 = accounts["buyer1"]
+    b2_tok, buyer2 = accounts["buyer2"]
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, \
+         ws(client, stream["id"], b1_tok) as c1, \
+         ws(client, stream["id"], b2_tok) as c2:
+        sconn.receive_json(); c1.receive_json(); c2.receive_json()
+        sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 3})
+        started = c2.receive_json()
+        assert started["type"] == "auction_started"
+        started_ends = datetime.fromisoformat(started["ends_at"])
+        sconn.receive_json(); c1.receive_json()  # drain their auction_started
+
+        # Bid inside the final 5s (only ~3s left) -> +5s extension.
+        c1.send_json({"type": "place_bid", "product_id": pid, "amount": "120"})
+        placed = c2.receive_json()
+        assert placed["type"] == "bid_placed" and float(placed["amount"]) == 120
+        assert placed["extended"] is True
+        delta = (datetime.fromisoformat(placed["ends_at"]) - started_ends).total_seconds()
+        assert 4.0 <= delta <= 6.0, f"expected ~5s extension, got {delta}"
+        ext = c2.receive_json()
+        assert ext["type"] == "auction_extended" and ext["extension_seconds"] == 5
+        # drain other sockets' copies of bid_placed + auction_extended
+        for conn in (sconn, c1):
+            assert conn.receive_json()["type"] == "bid_placed"
+            assert conn.receive_json()["type"] == "auction_extended"
+
+        # Buyer2 outbids; plenty of extended time left, so no new extension.
+        c2.send_json({"type": "place_bid", "product_id": pid, "amount": "150"})
+        placed2 = c2.receive_json()
+        assert placed2["type"] == "bid_placed" and float(placed2["amount"]) == 150
+        assert placed2["extended"] is False
+        for conn in (sconn, c1):
+            assert conn.receive_json()["type"] == "bid_placed"
+
+        # Countdown (3s + 5s extension) expires -> sold to buyer2 with an order.
+        ended = c2.receive_json()
+        assert ended["type"] == "auction_ended"
+        assert ended["status"] == "sold"
+        assert ended["winner_id"] == buyer2["id"]
+        assert float(ended["amount"]) == 150
+        assert ended["order_id"] is not None
+    orders = client.get("/orders", headers=auth(b2_tok)).json()
+    mine = [o for o in orders if o["product_id"] == pid]
+    assert len(mine) == 1 and float(mine[0]["amount"]) == 150
+
+
+def test_place_bid_atomic_concurrent_threads(tmp_path):
+    """DB-layer race: many threads bid at once; the price must end at the
+    maximum bid and accepted bids must be strictly increasing (a lower
+    concurrent bid can never overwrite a higher one)."""
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'race.db'}",
+        connect_args={"timeout": 30, "check_same_thread": False},
+    )
+    Base.metadata.create_all(bind=engine)
+    Factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    db = Factory()
+    seller = User(email="race-seller@test.com", username="raceseller", full_name="S",
+                  hashed_password="x", role="seller")
+    db.add(seller); db.commit(); db.refresh(seller)
+    stream = Stream(seller_id=seller.id, title="Race", category="Sneakers")
+    db.add(stream); db.commit(); db.refresh(stream)
+    product = Product(stream_id=stream.id, seller_id=seller.id, title="Race Lot",
+                      starting_price=100, current_price=100,
+                      status=ProductStatus.LIVE, queue_position=0)
+    db.add(product); db.commit(); db.refresh(product)
+    pid = product.id
+    bidder_ids = []
+    for i in range(4):
+        u = User(email=f"race-b{i}@test.com", username=f"raceb{i}", full_name="B",
+                 hashed_password="x", role="buyer")
+        db.add(u); db.commit(); db.refresh(u)
+        bidder_ids.append(u.id)
+        db.add(PaymentMethod(user_id=u.id, provider="stripe_fake",
+                             provider_payment_method_id=f"pm_card_visa_race{i}",
+                             provider_customer_id=f"cus_test_{u.id}",
+                             brand="visa", last4="4242", is_default=True))
+        db.commit()
+    db.close()
+
+    amounts = list(range(101, 113))  # 101..112
+    random.Random(42).shuffle(amounts)
+    outcomes: dict[int, str] = {}
+    guard = threading.Lock()
+
+    def worker(amount):
+        user_id = bidder_ids[amount % len(bidder_ids)]
+        for _attempt in range(60):
+            try:
+                place_bid_atomic(Factory, product_id=pid, user_id=user_id,
+                                 amount=amount)
+                with guard:
+                    outcomes[amount] = "accepted"
+                return
+            except BidRejected:
+                with guard:
+                    outcomes[amount] = "rejected"
+                return
+            except Exception:
+                time.sleep(0.03)  # sqlite "database is locked" -> retry the tx
+        with guard:
+            outcomes[amount] = "error"
+
+    threads = [threading.Thread(target=worker, args=(a,)) for a in amounts]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    db = Factory()
+    final = db.get(Product, pid)
+    accepted = db.scalars(
+        select(Bid.amount).where(Bid.product_id == pid).order_by(Bid.id)
+    ).all()
+    db.close()
+
+    assert outcomes[112] == "accepted", outcomes
+    assert float(final.current_price) == 112, final.current_price
+    accepted_f = [float(a) for a in accepted]
+    assert accepted_f, "expected at least the winning bid"
+    assert accepted_f[-1] == 112
+    assert all(b > a for a, b in zip(accepted_f, accepted_f[1:])), accepted_f
+    assert max(accepted_f) == 112

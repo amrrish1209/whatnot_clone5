@@ -1,0 +1,28 @@
+# Dependencies (reinstalled with npm install / pip install)
+node_modules/
+.venv/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local database + secrets — never commit (dev.db has test accounts/hashes)
+*.db
+.env
+.env.*
+!.env.example
+
+# Logs / OS / editor noise
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Local REA evidence export (676 KB, regenerated on demand; remove this
+# line if you want it in the repo)
+rea-evidence-bundle.json
