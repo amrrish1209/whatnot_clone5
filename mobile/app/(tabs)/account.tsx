@@ -1,0 +1,302 @@
+import { useCallback, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useFocusEffect } from 'expo-router';
+
+import PaymentMethods from '../../lib/PaymentMethods';
+import { C, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
+
+export default function AccountScreen() {
+  const [user, setUser] = useState<User | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // auth form
+  const [mode, setMode] = useState<'login' | 'signup'>('signup');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [role, setRole] = useState<'buyer' | 'seller'>('buyer');
+  const [ageOk, setAgeOk] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  // profile form
+  const [fullName, setFullName] = useState('');
+  const [country, setCountry] = useState('United Kingdom');
+  const [profileMsg, setProfileMsg] = useState('');
+  const [profileErr, setProfileErr] = useState('');
+
+  // password form
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwMsg, setPwMsg] = useState('');
+  const [pwErr, setPwErr] = useState('');
+
+  useFocusEffect(
+    useCallback(() => {
+      loadSession().then(async ({ user: u, token: t }) => {
+        setUser(u);
+        setToken(t);
+        setLoading(false);
+        if (u && t) {
+          try {
+            const me = await apiJson<User>('/auth/me', { token: t });
+            setUser(me);
+            setFullName(me.full_name || me.username);
+            setCountry(me.country || 'United Kingdom');
+          } catch {
+            // keep cached session user
+          }
+        }
+      });
+    }, []),
+  );
+
+  const submitAuth = async () => {
+    setAuthError('');
+    if (mode === 'signup') {
+      if (!name.trim()) return setAuthError('Please enter your full name.');
+      if (!ageOk) return setAuthError('Please confirm you are at least 18 years old.');
+      if (password.length < 8) return setAuthError('Password must be at least 8 characters.');
+    }
+    if (!email.trim() || !password) return setAuthError('Please enter your email and password.');
+    setBusy(true);
+    try {
+      const username =
+        email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 80) || 'user';
+      const data = await apiJson<{ access_token: string; user: User }>(
+        mode === 'signup' ? '/auth/register' : '/auth/login',
+        {
+          method: 'POST',
+          body:
+            mode === 'signup'
+              ? { email, username, full_name: name.trim(), password, role, country: 'United Kingdom' }
+              : { email, password },
+        },
+      );
+      await saveSession(data.user, data.access_token);
+      setUser(data.user);
+      setToken(data.access_token);
+      setFullName(data.user.full_name || data.user.username);
+      setCountry(data.user.country || 'United Kingdom');
+    } catch (e) {
+      setAuthError(e instanceof Error ? e.message : 'Could not sign in');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveProfile = async () => {
+    if (!token) return;
+    setProfileErr('');
+    setProfileMsg('');
+    try {
+      const me = await apiJson<User>('/auth/me', {
+        method: 'PATCH',
+        body: { full_name: fullName.trim(), country },
+        token,
+      });
+      setUser(me);
+      await saveSession(me, token);
+      setProfileMsg('Profile saved.');
+    } catch (e) {
+      setProfileErr(e instanceof Error ? e.message : 'Could not save profile');
+    }
+  };
+
+  const changePassword = async () => {
+    if (!token) return;
+    setPwErr('');
+    setPwMsg('');
+    if (newPw.length < 8) return setPwErr('New password must be at least 8 characters.');
+    if (newPw !== confirmPw) return setPwErr('New passwords do not match.');
+    try {
+      await apiJson('/auth/change-password', {
+        method: 'POST',
+        body: { current_password: curPw, new_password: newPw },
+        token,
+      });
+      setPwMsg('Password changed.');
+      setCurPw('');
+      setNewPw('');
+      setConfirmPw('');
+    } catch (e) {
+      setPwErr(e instanceof Error ? e.message : 'Could not change password');
+    }
+  };
+
+  const logout = async () => {
+    await clearSession();
+    setUser(null);
+    setToken(null);
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator color={C.pink} size="large" />
+      </View>
+    );
+  }
+
+  if (!user) {
+    return (
+      <ScrollView contentContainerStyle={styles.content}>
+        <Text style={styles.h}>Join Whatnot!</Text>
+        <View style={styles.tabs}>
+          <Pressable onPress={() => { setMode('signup'); setAuthError(''); }} style={[styles.tab, mode === 'signup' && styles.tabActive]}>
+            <Text style={[styles.tabText, mode === 'signup' && styles.tabTextActive]}>Sign up</Text>
+          </Pressable>
+          <Pressable onPress={() => { setMode('login'); setAuthError(''); }} style={[styles.tab, mode === 'login' && styles.tabActive]}>
+            <Text style={[styles.tabText, mode === 'login' && styles.tabTextActive]}>Log in</Text>
+          </Pressable>
+        </View>
+        {mode === 'signup' && (
+          <>
+            <Text style={styles.label}>Full name</Text>
+            <TextInput style={styles.input} value={name} onChangeText={setName} placeholder="Alex Rivera" placeholderTextColor={C.muted} autoComplete="name" />
+            <Text style={styles.label}>Account type</Text>
+            <View style={styles.chips}>
+              <Pressable onPress={() => setRole('buyer')} style={[styles.chip, role === 'buyer' && styles.chipActive]}>
+                <Text style={[styles.chipText, role === 'buyer' && styles.chipTextActive]}>Buyer — shop &amp; bid</Text>
+              </Pressable>
+              <Pressable onPress={() => setRole('seller')} style={[styles.chip, role === 'seller' && styles.chipActive]}>
+                <Text style={[styles.chipText, role === 'seller' && styles.chipTextActive]}>Seller — host live shows</Text>
+              </Pressable>
+            </View>
+          </>
+        )}
+        <Text style={styles.label}>{mode === 'signup' ? 'Email' : 'Email'}</Text>
+        <TextInput style={styles.input} value={email} onChangeText={setEmail} placeholder="you@example.com" placeholderTextColor={C.muted} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
+        <Text style={styles.label}>Password</Text>
+        <TextInput style={styles.input} value={password} onChangeText={setPassword} placeholder="••••••••" placeholderTextColor={C.muted} secureTextEntry autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} />
+        {mode === 'signup' && (
+          <Pressable style={styles.checkRow} onPress={() => setAgeOk(!ageOk)}>
+            <Text style={styles.checkbox}>{ageOk ? '☑' : '☐'}</Text>
+            <Text style={styles.checkText}>I am at least 18 years old</Text>
+          </Pressable>
+        )}
+        {authError ? <Text style={styles.error}>{authError}</Text> : null}
+        <Pressable style={styles.primaryBtn} onPress={submitAuth} disabled={busy}>
+          {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>{mode === 'signup' ? 'Sign up' : 'Log in'}</Text>}
+        </Pressable>
+        <Text style={styles.muted}>Accounts run on the backend API with JWT auth. Each install/tab keeps its own login.</Text>
+      </ScrollView>
+    );
+  }
+
+  return (
+    <ScrollView contentContainerStyle={styles.content}>
+      <Text style={styles.h}>Account settings</Text>
+      <View style={styles.card}>
+        <View style={styles.profileHead}>
+          <View style={styles.avatarLg}>
+            <Text style={styles.avatarText}>{(fullName || user.full_name || '?').slice(0, 1).toUpperCase()}</Text>
+          </View>
+          <View>
+            <Text style={styles.name}>{fullName || user.full_name || user.username}</Text>
+            <Text style={styles.muted}>{user.email}</Text>
+            <Text style={styles.muted}>
+              @{user.username}
+              {user.created_at ? ` · Member since ${new Date(user.created_at).toLocaleDateString('en-GB')}` : ''}
+            </Text>
+            <Text style={styles.rolePill}>{user.role === 'seller' ? 'Seller' : 'Buyer'}</Text>
+          </View>
+        </View>
+        <Text style={styles.label}>Full name</Text>
+        <TextInput style={styles.input} value={fullName} onChangeText={setFullName} />
+        <Text style={styles.label}>Country</Text>
+        <TextInput style={styles.input} value={country} onChangeText={setCountry} />
+        <Text style={styles.label}>Email</Text>
+        <TextInput style={[styles.input, styles.disabled]} value={user.email} editable={false} />
+        {profileErr ? <Text style={styles.error}>{profileErr}</Text> : null}
+        {profileMsg ? <Text style={styles.ok}>{profileMsg}</Text> : null}
+        <Pressable style={styles.primaryBtn} onPress={saveProfile}>
+          <Text style={styles.primaryText}>Save changes</Text>
+        </Pressable>
+      </View>
+
+      <PaymentMethods token={token} />
+
+      <View style={styles.card}>
+        <Text style={styles.cardH}>Change password</Text>
+        <Text style={styles.label}>Current password</Text>
+        <TextInput style={styles.input} value={curPw} onChangeText={setCurPw} secureTextEntry autoComplete="current-password" />
+        <Text style={styles.label}>New password</Text>
+        <TextInput style={styles.input} value={newPw} onChangeText={setNewPw} secureTextEntry autoComplete="new-password" />
+        <Text style={styles.label}>Confirm new password</Text>
+        <TextInput style={styles.input} value={confirmPw} onChangeText={setConfirmPw} secureTextEntry autoComplete="new-password" />
+        {pwErr ? <Text style={styles.error}>{pwErr}</Text> : null}
+        {pwMsg ? <Text style={styles.ok}>{pwMsg}</Text> : null}
+        <Pressable style={styles.primaryBtn} onPress={changePassword}>
+          <Text style={styles.primaryText}>Change password</Text>
+        </Pressable>
+      </View>
+
+      <Pressable style={styles.logoutBtn} onPress={logout}>
+        <Text style={styles.logoutText}>Log out</Text>
+      </Pressable>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
+  content: { padding: 16, gap: 14, backgroundColor: C.bg, flexGrow: 1 },
+  h: { color: '#fff', fontSize: 22, fontWeight: '800' },
+  muted: { color: C.muted, lineHeight: 20 },
+  tabs: { flexDirection: 'row', borderBottomColor: C.border, borderBottomWidth: 1 },
+  tab: { paddingVertical: 10, paddingHorizontal: 14, borderBottomWidth: 2.5, borderBottomColor: 'transparent' },
+  tabActive: { borderBottomColor: C.pink },
+  tabText: { color: C.muted, fontWeight: '700' },
+  tabTextActive: { color: '#fff' },
+  label: { color: '#fff', fontWeight: '700', marginTop: 8 },
+  input: {
+    backgroundColor: '#1c1c22', borderColor: C.border, borderWidth: 1.5,
+    borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#fff', marginTop: 4,
+  },
+  disabled: { opacity: 0.55 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  chip: { backgroundColor: '#1c1c22', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9 },
+  chipActive: { backgroundColor: C.pink },
+  chipText: { color: '#e5e7eb', fontWeight: '700', fontSize: 13 },
+  chipTextActive: { color: '#fff' },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 },
+  checkbox: { color: '#fff', fontSize: 20 },
+  checkText: { color: '#fff', fontWeight: '600' },
+  error: { color: '#ffb3c0', backgroundColor: '#3b1119', borderRadius: 10, padding: 9 },
+  ok: { color: C.green, fontWeight: '700' },
+  primaryBtn: { backgroundColor: C.pink, borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 10 },
+  primaryText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  card: {
+    backgroundColor: '#111116', borderColor: C.border, borderWidth: 1,
+    borderRadius: 18, padding: 16, gap: 6,
+  },
+  cardH: { color: '#fff', fontSize: 17, fontWeight: '800', marginBottom: 4 },
+  profileHead: { flexDirection: 'row', gap: 14, alignItems: 'center', marginBottom: 10 },
+  avatarLg: {
+    width: 58, height: 58, borderRadius: 29,
+    backgroundColor: C.pink, alignItems: 'center', justifyContent: 'center',
+  },
+  avatarText: { color: '#fff', fontSize: 22, fontWeight: '900' },
+  name: { color: '#fff', fontSize: 17, fontWeight: '800' },
+  rolePill: {
+    alignSelf: 'flex-start', marginTop: 4,
+    backgroundColor: C.yellow, color: '#000', fontSize: 11, fontWeight: '800',
+    borderRadius: 999, paddingHorizontal: 9, paddingVertical: 2, overflow: 'hidden',
+  },
+  logoutBtn: {
+    borderColor: '#3a3a44', borderWidth: 1.5, borderRadius: 999,
+    paddingVertical: 12, alignItems: 'center',
+  },
+  logoutText: { color: '#fff', fontWeight: '800' },
+});

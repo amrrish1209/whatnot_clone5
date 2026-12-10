@@ -78,6 +78,50 @@ Config is in `capacitor.config.ts` (`appId: com.whatnotclone.app`,
 Example: `VITE_API_URL=http://192.168.1.20:8000 npm run build` (these
 PowerShell/bash env assignments vary by shell), then `npm run cap:sync`.
 
+## Option 3 — Expo (React Native) app in `mobile/`
+
+A real Expo Router app (SDK 58) against the same backend: bottom tabs
+Home/Sell/Orders/Account, live room with WebSocket chat, seller pin
+(30s), bids/Buy Now, saved-card checkout, per-install login.
+
+```bash
+cd mobile
+npx expo start          # QR code + exp://<PC-LAN-IP>:8081 link
+```
+
+Anyone on the same Wi-Fi with the **Expo Go** app can scan the QR (or
+enter the `exp://…:8081` URL manually) and use it live — no store
+needed. In dev the app derives the backend URL from the dev-server
+host (`http://<same-host>:8000`), so keep the backend running on this
+PC for phone testing.
+
+For a standalone APK anyone can download and install (no Play Store),
+build in Expo’s cloud with EAS. This machine has no Java/Android SDK
+and no Expo login, so the login/build commands must be run by you
+once, interactively, in VS Code:
+
+```powershell
+cd F:\whatnot_clone5\mobile
+# 0. First replace the placeholder API URL in eas.json (preview profile)
+#    env.EXPO_PUBLIC_API_URL with your deployed Render backend URL,
+#    e.g. https://whatnot-clone-api.onrender.com
+npx eas-cli login       # your free Expo account (sign up at expo.dev if needed)
+npx eas-cli build --platform android --profile preview
+```
+
+EAS builds in the cloud (~10–20 min) and prints a build page + APK
+download link (`https://expo.dev/artifacts/eas/….apk`). Share that
+link anywhere (e.g. WhatsApp): on Android it downloads the APK, the
+user opens it and allows installation from the browser/WhatsApp if
+prompted, installs, and signs in with the **same account as the
+website** (same backend). Re-run the build command after code changes
+to get a new link. iOS preview builds need an Apple Developer account.
+
+`eas.json` already defines the profiles: `preview` (APK, internal
+distribution, API URL env) and `production` (AAB for the Play Store).
+`npx tsc --noEmit` and `npx expo-doctor` pass; `npx expo export
+--platform android` bundles successfully without an account.
+
 ## Icons
 
 `public/pwa-192.png`, `public/pwa-512.png` (also maskable), and
