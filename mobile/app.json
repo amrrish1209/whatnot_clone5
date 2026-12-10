@@ -27,6 +27,17 @@
     },
     "plugins": [
       "expo-router"
-    ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "b9e61a19-5728-4874-ba43-64555acf4e3a"
+      }
+    },
+    "owner": "amrrish"
   }
 }
