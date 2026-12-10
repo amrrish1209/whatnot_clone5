@@ -5,19 +5,17 @@ The web app is now an **installable PWA** and is also wrapped for
 
 ## Option 1 — PWA (fastest, no app stores)
 
-**Layout 1 (default on desktop):** opening `/` on a wide screen shows
-the app inside a phone frame on a black page (`/phone.html`). Phones
-(≤640px) and the iframe inside the frame skip straight to the
-full-screen app; `/?app=1` also bypasses the frame (the “Open desktop
-version” link under the phone).
+**App entry:** use `/?app=1`. Opening `/` automatically normalizes the
+URL to `?app=1` (no phone-frame page anymore); the app itself is the
+phone-width mobile layout on every screen size.
 
-**Multiple accounts, one link:** the avatar menu (round letter top-right)
-lists your saved accounts — tap one to switch instantly, or
-“+ Add account” to sign in as another user (seller/buyer/buyer). Each
-browser *tab* keeps its own active account (session storage), so two
-tabs on the same link can be Seller and Buyer at the same time.
-Log out removes that account from the saved list. (Separate ports are
-still supported too — backend CORS allows 5174/4174/5175.)
+**Multiple accounts, one link:** Log in / Sign up open in a **new tab**
+(`?auth=login|signup`), and each tab keeps its login in session storage
+only — so Buyer1, Buyer2, and Seller tabs on the same link stay signed
+in as their own single account at the same time, and the avatar menu
+shows only that tab’s account. Closing a tab signs it out.
+(Separate ports are still supported too — backend CORS allows
+5174/4174/5175.)
 
 The production build is installable: `manifest.webmanifest` (name
 “Whatnot Clone”, standalone display, yellow theme), 192/512 icons in

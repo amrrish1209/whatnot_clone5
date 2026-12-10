@@ -9,7 +9,6 @@ import {
 } from './data';
 
 type User = { id?: number; name: string; email: string; country: string; role?: string };
-type AccountEntry = { user: User; token: string };
 type Order = {
   id: string;
   title: string;
@@ -42,21 +41,24 @@ const save = (key: string, v: unknown) => {
   }
 };
 
-// Multi-account support: saved accounts live in localStorage (shared by
-// tabs on this origin); the *active* account for each tab lives in
-// sessionStorage, so two tabs on the same link can be different users.
-function loadAccountEntries(): AccountEntry[] {
-  const list = load<AccountEntry[]>('bidlive-accounts', []);
-  if (Array.isArray(list) && list.length) return list;
-  const legacyUser = load<User | null>('bidlive-user', null);
-  const legacyToken = load<string | null>('bidlive-token', null);
-  return legacyUser && legacyToken ? [{ user: legacyUser, token: legacyToken }] : [];
-}
-function activeAccount(list: AccountEntry[]): AccountEntry | undefined {
-  let email: string | null = null;
-  try { email = sessionStorage.getItem('bidlive-active-email'); } catch { /* ignore */ }
-  return list.find((a) => a.user.email === email) ?? list[list.length - 1];
-}
+// Per-tab login storage: the signed-in user/token live in sessionStorage,
+// so each tab sees ONLY its own account — tabs never share or leak logins.
+const loadSession = <T,>(key: string, fallback: T): T => {
+  try {
+    const v = sessionStorage.getItem(key);
+    return v ? (JSON.parse(v) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+const saveSession = (key: string, v: unknown) => {
+  try {
+    if (v == null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(v));
+  } catch {
+    /* ignore */
+  }
+};
 const incrementFor = (amount: number) =>
   amount < 20 ? 1 : amount < 100 ? 2 : amount < 300 ? 5 : 10;
 
@@ -197,30 +199,35 @@ async function fetchBackendOrders(token: string): Promise<Order[]> {
 }
 
 export default function App() {
-  const [accounts, setAccounts] = useState<AccountEntry[]>(loadAccountEntries);
-  const [user, setUser] = useState<User | null>(() => activeAccount(loadAccountEntries())?.user ?? load('bidlive-user', null));
-  const [token, setToken] = useState<string | null>(() => activeAccount(loadAccountEntries())?.token ?? null);
+  const [user, setUser] = useState<User | null>(() => loadSession<User | null>('bidlive-session-user', null));
+  const [token, setToken] = useState<string | null>(() => loadSession<string | null>('bidlive-session-token', null));
   const [backendOrders, setBackendOrders] = useState<Order[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [following, setFollowing] = useState<string[]>(() => load('bidlive-following', []));
   const [view, setView] = useState<View>('home');
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
-  const [authOpen, setAuthOpen] = useState<null | 'signup' | 'login'>(null);
+  const [authOpen, setAuthOpen] = useState<null | 'signup' | 'login'>(() => {
+    const p = new URLSearchParams(window.location.search).get('auth');
+    return p === 'signup' || p === 'login' ? p : null;
+  });
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string>('All');
   const [productLot, setProductLot] = useState<Lot | null>(null);
   const [toast, setToast] = useState('');
   const [accountOpen, setAccountOpen] = useState(false);
+  const openRoomIdRef = useRef<string | null>(null);
+  openRoomIdRef.current = openRoomId;
 
-  useEffect(() => save('bidlive-user', user), [user]);
-  useEffect(() => save('bidlive-token', token), [token]);
-  useEffect(() => save('bidlive-accounts', accounts), [accounts]);
+  useEffect(() => saveSession('bidlive-session-user', user), [user]);
+  useEffect(() => saveSession('bidlive-session-token', token), [token]);
+  // Clear legacy shared-login keys from the previous multi-account version.
   useEffect(() => {
     try {
-      if (user) sessionStorage.setItem('bidlive-active-email', user.email);
-      else sessionStorage.removeItem('bidlive-active-email');
+      localStorage.removeItem('bidlive-accounts');
+      localStorage.removeItem('bidlive-user');
+      localStorage.removeItem('bidlive-token');
     } catch { /* ignore */ }
-  }, [user]);
+  }, []);
   useEffect(() => save('bidlive-following', following), [following]);
 
   // Validate a stored JWT against the backend on load.
@@ -252,6 +259,42 @@ export default function App() {
     if (!token) return;
     fetchBackendOrders(token).then(setBackendOrders).catch(() => {});
   };
+
+  const roomsRefreshing = useRef(false);
+  const refreshRooms = () => {
+    if (roomsRefreshing.current || openRoomIdRef.current !== null) return;
+    roomsRefreshing.current = true;
+    fetchBackendRooms()
+      .then((fresh) => { if (openRoomIdRef.current === null) setRooms(fresh); })
+      .catch(() => {})
+      .finally(() => { roomsRefreshing.current = false; });
+  };
+
+  // Live feed: backend pushes stream/product changes over /ws/feed so the
+  // home list updates without a reload. Polling is a fallback.
+  useEffect(() => {
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const feedTypes = ['stream_created', 'stream_updated', 'product_created', 'product_updated', 'bid_placed', 'auction_ended'];
+    const connect = () => {
+      if (cancelled) return;
+      ws = new WebSocket(`${API_URL.replace(/^http/, 'ws')}/ws/feed`);
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data as string) as { type?: string };
+          if (msg.type && feedTypes.includes(msg.type)) refreshRooms();
+        } catch { /* ignore non-JSON frames */ }
+      };
+      ws.onclose = () => { if (!cancelled) retry = setTimeout(connect, 2000); };
+    };
+    connect();
+    const iv = setInterval(() => {
+      if (document.visibilityState === 'visible') refreshRooms();
+    }, 10000);
+    return () => { cancelled = true; if (retry) clearTimeout(retry); clearInterval(iv); ws?.close(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (token) refreshBackendOrders();
     else setBackendOrders([]);
@@ -268,33 +311,28 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Layout 1 (phone frame) is the default view on wide screens: opening
-  // "/" on desktop shows the app inside a phone frame (see /phone.html).
-  // Phones and the iframe inside the frame are <=640px wide, so they
-  // skip the redirect and run the app full-screen. ?app=1 bypasses it.
+  // Canonical app entry is ?app=1 (no phone-frame page anymore).
+  // Visiting "/" adds app=1 to the URL without reloading the page.
   useEffect(() => {
-    if (
-      window.innerWidth > 640 &&
-      window.location.pathname === '/' &&
-      !new URLSearchParams(window.location.search).has('app')
-    ) {
-      window.location.replace('/phone.html');
+    if (window.location.pathname !== '/') return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has('app')) {
+      params.set('app', '1');
+      window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
     }
   }, []);
 
-  const switchAccount = (entry: AccountEntry) => {
-    setUser(entry.user);
-    setToken(entry.token);
-    setAccountOpen(false);
-    setToast(`Signed in as ${entry.user.email}`);
-  };
-
   const logoutAccount = () => {
-    if (user) setAccounts((prev) => prev.filter((a) => a.user.email !== user.email));
     setUser(null);
     setToken(null);
     setAccountOpen(false);
     setToast('Logged out.');
+  };
+
+  // Open sign-up/log-in in a NEW tab: that tab becomes the new account,
+  // this tab keeps its current account untouched (per-tab session).
+  const openAuthInNewTab = (mode: 'login' | 'signup') => {
+    window.open(`${window.location.origin}/?auth=${mode}`, '_blank', 'noopener');
   };
 
   const requireUser = (action: () => void) => {
@@ -491,28 +529,6 @@ export default function App() {
                           <span className="role-pill">{user.role === 'seller' ? 'Seller' : 'Buyer'}</span>
                         </div>
                       </div>
-                      {accounts.length > 0 && (
-                        <div className="account-switcher">
-                          {accounts.map((a) => (
-                            <button
-                              key={a.user.email}
-                              className="menu-item account-row"
-                              role="menuitem"
-                              onClick={() => switchAccount(a)}
-                            >
-                              <span className="avatar sm" aria-hidden>{a.user.name.slice(0, 1).toUpperCase()}</span>
-                              <span className="seller-meta">
-                                <strong>{a.user.name}</strong>
-                                <span className="muted small block">{a.user.email}</span>
-                              </span>
-                              {a.user.email === user.email && <span className="paid" aria-hidden>✓</span>}
-                            </button>
-                          ))}
-                          <button className="menu-item" role="menuitem" onClick={() => { setAccountOpen(false); setAuthOpen('login'); }}>
-                            + Add account
-                          </button>
-                        </div>
-                      )}
                       <button className="menu-item" role="menuitem" onClick={() => { setAccountOpen(false); go('settings'); }}>Account &amp; settings</button>
                       <button className="menu-item" role="menuitem" onClick={() => { setAccountOpen(false); go('orders'); }}>My Orders</button>
                       {user.role === 'seller' ? (
@@ -530,8 +546,8 @@ export default function App() {
             </>
           ) : (
             <>
-              <button className="linkbtn" onClick={() => setAuthOpen('login')}>Log in</button>
-              <button className="btn primary" onClick={() => setAuthOpen('signup')}>Sign up</button>
+              <button className="linkbtn" onClick={() => openAuthInNewTab('login')}>Log in</button>
+              <button className="btn primary" onClick={() => openAuthInNewTab('signup')}>Sign up</button>
             </>
           )}
         </nav>
@@ -649,7 +665,7 @@ export default function App() {
           onFollow={toggleFollow}
           onProduct={setProductLot}
           onSeller={() => go('seller')}
-          onJoin={() => setAuthOpen('signup')}
+          onJoin={() => openAuthInNewTab('signup')}
         />
       )}
 
@@ -678,8 +694,10 @@ export default function App() {
           onSuccess={(u, tok) => {
             setUser(u);
             setToken(tok);
-            if (tok) {
-              setAccounts((prev) => [...prev.filter((a) => a.user.email !== u.email), { user: u, token: tok }]);
+            if (new URLSearchParams(window.location.search).has('auth')) {
+              const clean = new URL(window.location.href);
+              clean.searchParams.delete('auth');
+              window.history.replaceState({}, '', clean.toString());
             }
             setAuthOpen(null);
             setToast(`Welcome${u.name ? ', ' + u.name.split(' ')[0] : ''}! Signed in as ${u.email}.`);

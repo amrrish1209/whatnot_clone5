@@ -1,0 +1,78 @@
+"""Live feed pub/sub for the home feed.
+
+Stream/product changes made over HTTP (sync endpoints in the threadpool)
+and over the room WebSocket are published here; browsers connected to
+/ws/feed refresh their home feed automatically — no page reload needed
+when a seller creates a new show or lot.
+
+`publish()` is thread-safe: it schedules the async broadcast onto the
+event loop captured when the first feed client connects.
+"""
+
+import asyncio
+
+from fastapi import WebSocket
+
+
+def stream_payload(stream) -> dict:
+    return {
+        "id": stream.id,
+        "seller_id": stream.seller_id,
+        "title": stream.title,
+        "category": stream.category,
+        "status": stream.status.value if hasattr(stream.status, "value") else str(stream.status),
+        "viewer_count": stream.viewer_count,
+    }
+
+
+def product_payload(product) -> dict:
+    return {
+        "id": product.id,
+        "stream_id": product.stream_id,
+        "seller_id": product.seller_id,
+        "title": product.title,
+        "description": product.description,
+        "category": product.category,
+        "condition": product.condition,
+        "starting_price": str(product.starting_price),
+        "buy_now_price": str(product.buy_now_price) if product.buy_now_price is not None else None,
+        "current_price": str(product.current_price),
+        "status": product.status.value if hasattr(product.status, "value") else str(product.status),
+        "queue_position": product.queue_position,
+    }
+
+
+class FeedManager:
+    def __init__(self) -> None:
+        self.sockets: set[WebSocket] = set()
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self.sockets.add(ws)
+        self.loop = asyncio.get_running_loop()
+
+    def disconnect(self, ws: WebSocket) -> None:
+        self.sockets.discard(ws)
+
+    async def broadcast(self, payload: dict) -> None:
+        dead = []
+        for ws in list(self.sockets):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.sockets.discard(ws)
+
+    def publish(self, payload: dict) -> None:
+        """Sync-safe publish from threadpool endpoints / WS handlers."""
+        if not self.sockets or self.loop is None:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self.broadcast(payload), self.loop)
+        except RuntimeError:
+            pass
+
+
+feed_manager = FeedManager()

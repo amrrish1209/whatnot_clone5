@@ -177,6 +177,34 @@ def test_pin_default_duration_is_30_seconds(client, accounts):
         assert 29.0 < started["remaining_seconds"] <= 30.0, started
 
 
+def test_feed_broadcasts_stream_and_product_created(client, accounts):
+    seller_tok, _ = accounts["seller"]
+    with client.websocket_connect("/ws/feed") as feed:
+        hello = feed.receive_json()
+        assert hello["type"] == "feed_connected"
+        r = client.post(
+            "/streams",
+            json={"title": "Feed Room", "category": "Sneakers"},
+            headers=auth(seller_tok),
+        )
+        assert r.status_code == 201, r.text
+        stream = r.json()
+        msg = feed.receive_json()
+        assert msg["type"] == "stream_created"
+        assert msg["stream"]["id"] == stream["id"]
+        assert msg["stream"]["title"] == "Feed Room"
+        r = client.post(
+            f"/streams/{stream['id']}/products",
+            json={"title": "Feed Lot", "starting_price": "10"},
+            headers=auth(seller_tok),
+        )
+        assert r.status_code == 201, r.text
+        msg = feed.receive_json()
+        assert msg["type"] == "product_created"
+        assert msg["product"]["title"] == "Feed Lot"
+        assert msg["product"]["stream_id"] == stream["id"]
+
+
 def test_anti_sniping_extension_and_winner_at_expiry(client, accounts):
     stream, product = make_live_stream_and_product(client, accounts, start="100")
     seller_tok, _ = accounts["seller"]

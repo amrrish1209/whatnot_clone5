@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.events import feed_manager, stream_payload
 from app.models import Role, Stream, StreamStatus, User, utcnow
 from app.schemas import StreamCreate, StreamOut, StreamStatusUpdate
 from app.security import require_role
@@ -28,6 +29,7 @@ def create_stream(
     db.add(stream)
     db.commit()
     db.refresh(stream)
+    feed_manager.publish({"type": "stream_created", "stream": stream_payload(stream)})
     return stream
 
 
@@ -69,4 +71,5 @@ def update_stream_status(
         stream.ended_at = utcnow()
     db.commit()
     db.refresh(stream)
+    feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})
     return stream

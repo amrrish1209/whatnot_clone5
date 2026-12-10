@@ -53,6 +53,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy import select, update
 
 from app.database import get_session_factory
+from app.events import feed_manager, product_payload
 from app.models import Bid, PaymentMethod, Product, ProductStatus, Role, Stream, User
 from app.payments import charge_winner
 from app.routers.auction import _close_product
@@ -243,6 +244,10 @@ async def _countdown(stream_id: int, product_id: int, session_factory) -> None:
             payload = _settle_product(session_factory, product_id)
         if payload:
             await manager.broadcast(stream_id, {"type": "auction_ended", **payload})
+            feed_manager.publish({
+                "type": "product_updated",
+                "product": {"id": payload["product_id"], "status": payload["status"]},
+            })
     except asyncio.CancelledError:
         return
 
@@ -250,6 +255,23 @@ async def _countdown(stream_id: int, product_id: int, session_factory) -> None:
 # --------------------------------------------------------------------------
 # WebSocket endpoint
 # --------------------------------------------------------------------------
+
+@router.websocket("/ws/feed")
+async def feed_socket(websocket: WebSocket):
+    """Public home-feed channel: stream/product changes are pushed here
+    so open home pages refresh without a manual reload."""
+    await feed_manager.connect(websocket)
+    try:
+        await websocket.send_json({"type": "feed_connected"})
+        while True:
+            msg = await websocket.receive_json()
+            if isinstance(msg, dict) and msg.get("type") == "ping":
+                await websocket.send_json({"type": "pong"})
+    except Exception:
+        pass
+    finally:
+        feed_manager.disconnect(websocket)
+
 
 def _auction_payload(state: AuctionState, product: Product) -> dict:
     return {
@@ -379,6 +401,7 @@ async def stream_socket(
                     finally:
                         db.close()
                 await manager.broadcast(stream_id, payload)
+                feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
 
             # ------------------------------------------------------ bids
             elif mtype in ("place_bid", "bid"):
@@ -453,6 +476,7 @@ async def stream_socket(
                     })
                 if ended_payload:
                     await manager.broadcast(stream_id, ended_payload)
+                feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
 
             else:
                 await send_error(f"Unknown message type: {mtype!r}")

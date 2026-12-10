@@ -28,6 +28,7 @@ from app.schemas import (
     ProductOut,
     ProductStatusUpdate,
 )
+from app.events import feed_manager, product_payload
 from app.payments import charge_winner, has_payment_method
 from app.security import get_current_user, require_role
 
@@ -129,6 +130,7 @@ def create_product(
             detail=f"Queue position {position} is already taken in this stream",
         )
     db.refresh(product)
+    feed_manager.publish({"type": "product_created", "product": product_payload(product)})
     return product
 
 
@@ -172,6 +174,7 @@ def update_product_status(
         product.closed_at = utcnow()
     db.commit()
     db.refresh(product)
+    feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
     return product
 
 
@@ -226,6 +229,8 @@ def place_bid(
     db.refresh(bid)
     if order is not None:
         charge_winner(db, order)  # automatic charge off the saved card
+    db.refresh(product)
+    feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
     return bid
 
 
@@ -257,6 +262,8 @@ def close_auction(
     db.refresh(product)
     if order is not None:
         order = charge_winner(db, order)
+    db.refresh(product)
+    feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
     return CloseOut(product=ProductOut.model_validate(product),
                     order=OrderOut.model_validate(order) if order else None)
 
