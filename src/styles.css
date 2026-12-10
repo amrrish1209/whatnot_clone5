@@ -305,6 +305,7 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .chat-form input:focus { outline: none; border-color: #000; background: #fff; }
 .chat-msg { display: flex; gap: 8px; align-items: flex-start; font-size: 0.93rem; line-height: 1.35; }
 .chat-msg.sys { color: #ffb020; font-weight: 600; }
+.chat-msg.assistant .chat-body { background: rgba(255, 45, 85, 0.14); border-radius: 8px; padding: 2px 8px; }
 .chat-avatar {
   flex: 0 0 auto; width: 26px; height: 26px; border-radius: 999px; color: #fff;
   display: inline-flex; align-items: center; justify-content: center;

@@ -141,6 +141,39 @@ def test_chat_history_sent_to_late_joiner(client, accounts):
         assert b1["username"] in usernames
 
 
+def test_product_qa_assistant_answers_in_room(client, accounts):
+    stream, _product = make_live_stream_and_product(client, accounts)
+    t1, b1 = accounts["buyer1"]
+    t2, b2 = accounts["buyer2"]
+    with ws(client, stream["id"], t1) as a, ws(client, stream["id"], t2) as b:
+        assert a.receive_json()["type"] == "connected"
+        assert b.receive_json()["type"] == "connected"
+
+        def exchange(sender, other, text):
+            sender.send_json({"type": "chat", "text": text})
+            for conn in (a, b):
+                got = conn.receive_json()
+                assert got["type"] == "chat" and got["text"] == text
+            replies = [a.receive_json(), b.receive_json()]
+            for reply in replies:
+                assert reply["type"] == "chat"
+                assert reply["username"] == "Product Assistant"
+            return replies[0]["text"]
+
+        # On-topic price question -> answer from the listing (starts at 100).
+        ans = exchange(a, b, "What is the price?")
+        assert "£100" in ans
+        # Off-topic question -> polite redirect back to the product.
+        ans = exchange(b, a, "What is your favourite food?")
+        assert "only help with questions about this product" in ans
+        # Plain chat -> no assistant reply (next message is our pong).
+        a.send_json({"type": "chat", "text": "hello room"})
+        assert a.receive_json()["text"] == "hello room"
+        assert b.receive_json()["text"] == "hello room"
+        a.send_json({"type": "ping"})
+        assert a.receive_json()["type"] == "pong"
+
+
 def test_pin_starts_countdown_and_expiry_settles_unsold(client, accounts):
     stream, product = make_live_stream_and_product(client, accounts)
     seller_tok, _ = accounts["seller"]

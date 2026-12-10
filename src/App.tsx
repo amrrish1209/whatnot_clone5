@@ -1221,7 +1221,7 @@ function LiveRoom(props: {
           <h3>Chat</h3>
           <div className="chat" ref={chatRef} aria-live="polite">
             {room.chat.map((m, i) => (
-              <div key={i} className={'chat-msg' + (m.user === 'System' ? ' sys' : '')}>
+              <div key={i} className={'chat-msg' + (m.user === 'System' ? ' sys' : '') + (m.user === 'Product Assistant' ? ' assistant' : '')}>
                 <span
                   className="chat-avatar"
                   style={{ background: `hsl(${hueForString(m.user)} 70% 45%)` }}

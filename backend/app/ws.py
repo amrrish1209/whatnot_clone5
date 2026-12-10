@@ -56,6 +56,7 @@ from app.database import get_session_factory
 from app.events import feed_manager, product_payload
 from app.models import Bid, PaymentMethod, Product, ProductStatus, Role, Stream, User
 from app.payments import charge_winner
+from app.product_qa import PRODUCT_QA_USERNAME, answer_product_question, is_product_question
 from app.routers.auction import _close_product
 from app.security import user_from_token
 
@@ -130,6 +131,47 @@ class ConnectionManager:
 manager = ConnectionManager()
 _auctions: dict[int, AuctionState] = {}
 _stream_locks: dict[int, asyncio.Lock] = {}
+_product_qa_last: dict[tuple[int, int], float] = {}  # (stream_id, user_id) -> monotonic time
+
+
+def _current_product_dict(session_factory, stream_id: int) -> dict | None:
+    """Listing fields for the lot the Product Assistant should talk about:
+    the pinned auction product if any, else the first live/queued lot."""
+    db = session_factory()
+    try:
+        stream = db.get(Stream, stream_id)
+        if stream is None:
+            return None
+        products = db.scalars(
+            select(Product)
+            .where(Product.stream_id == stream_id)
+            .order_by(Product.queue_position)
+        ).all()
+        if not products:
+            return None
+        product = None
+        state = _auctions.get(stream_id)
+        if state is not None:
+            product = next((p for p in products if p.id == state.product_id), None)
+        if product is None:
+            product = (
+                next((p for p in products if p.status == ProductStatus.LIVE), None)
+                or next((p for p in products if p.status == ProductStatus.QUEUED), None)
+                or products[0]
+            )
+        seller = db.get(User, stream.seller_id)
+        return {
+            "title": product.title,
+            "description": product.description,
+            "category": product.category,
+            "condition": product.condition,
+            "current_price": str(product.current_price),
+            "buy_now_price": str(product.buy_now_price) if product.buy_now_price is not None else None,
+            "status": product.status.value,
+            "seller_name": (seller.full_name or seller.username) if seller else None,
+        }
+    finally:
+        db.close()
 
 
 def _stream_lock(stream_id: int) -> asyncio.Lock:
@@ -367,6 +409,26 @@ async def stream_socket(
                 }
                 manager.append_chat(stream_id, payload)
                 await manager.broadcast(stream_id, payload)
+
+                # Product-only Q&A: answer questions about the current lot
+                # from its listing data (per-user cooldown avoids chat spam).
+                if user.username != PRODUCT_QA_USERNAME and is_product_question(text):
+                    now = time.monotonic()
+                    key = (stream_id, user.id)
+                    if now - _product_qa_last.get(key, 0.0) >= 5.0:
+                        _product_qa_last[key] = now
+                        product = _current_product_dict(session_factory, stream_id)
+                        answer = answer_product_question(text, product) if product else None
+                        if answer:
+                            apayload = {
+                                "type": "chat",
+                                "user_id": 0,
+                                "username": PRODUCT_QA_USERNAME,
+                                "text": answer,
+                                "created_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                            manager.append_chat(stream_id, apayload)
+                            await manager.broadcast(stream_id, apayload)
 
             # ------------------------------------------------------ ping
             elif mtype == "ping":
