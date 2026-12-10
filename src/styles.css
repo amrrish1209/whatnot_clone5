@@ -319,17 +319,6 @@ h1, h2, h3 { letter-spacing: -0.02em; }
   padding: 4px 11px; font-size: 1rem; cursor: pointer;
 }
 .chat-reactions button:hover { border-color: #ff2d55; }
-.stage-media-wrap { position: relative; width: min(560px, 100%); margin: auto auto 12px; }
-.chat-overlay {
-  position: absolute; left: 10px; bottom: 10px; z-index: 4; pointer-events: none;
-  display: flex; flex-direction: column; gap: 6px; max-width: min(430px, 82%);
-}
-.chat-overlay-msg {
-  display: flex; gap: 8px; width: fit-content; max-width: 100%;
-  background: rgba(0, 0, 0, 0.55); border-radius: 999px; padding: 5px 12px;
-  font-size: 0.85rem; color: #fff;
-}
-.chat-overlay-msg span { overflow-wrap: anywhere; }
 
 /* ---------- Seller / orders / dashboard ---------- */
 .story-card { border: 1.5px solid #000; border-radius: 22px; padding: 26px; max-width: 780px; background: #fff; }

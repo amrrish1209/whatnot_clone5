@@ -1050,7 +1050,6 @@ function LiveRoom(props: {
             <span className="live-pill">{showEnded ? 'SHOW ENDED' : '● LIVE'}</span>
             <span className="viewers">👁 {room.viewers.toLocaleString()} watching</span>
           </div>
-          <div className="stage-media-wrap">
           <Suspense fallback={<LotMedia lot={lot} variant="stage" />}>
             <LiveKitStage
               streamId={room.backendId}
@@ -1063,20 +1062,6 @@ function LiveRoom(props: {
               fallback={<LotMedia lot={lot} variant="stage" />}
             />
           </Suspense>
-          {room.chat.filter((m) => m.user !== 'System').slice(-4).length > 0 && (
-            <div className="chat-overlay" aria-hidden="true">
-              {room.chat
-                .filter((m) => m.user !== 'System')
-                .slice(-4)
-                .map((m, i) => (
-                  <div key={i} className="chat-overlay-msg">
-                    <strong style={{ color: `hsl(${hueForString(m.user)} 90% 74%)` }}>{m.user}</strong>
-                    <span>{m.text}</span>
-                  </div>
-                ))}
-            </div>
-          )}
-          </div>
           <strong className="stage-lot">{lot.title}</strong>
           <span className="stage-detail">{lot.detail}</span>
           <div className="stage-upnext">
