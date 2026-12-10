@@ -144,6 +144,74 @@ def product_image_url(
     return pollinations_image_url(prompt, seed, base_url, width, height)
 
 
+# Well-known Pokemon names, checked in the listing title/description.
+_POKEMON_NAMES = [
+    "pikachu", "charizard", "bulbasaur", "ivysaur", "venusaur", "squirtle",
+    "wartortle", "blastoise", "gengar", "eevee", "snorlax", "mewtwo", "mew",
+    "lucario", "greninja", "garchomp", "dragonite", "gyarados", "lapras", "ditto",
+]
+_POKEMON_CACHE: dict[str, str | None] = {}
+
+
+def pokemon_tcg_image_url(term: str) -> str | None:
+    """Real Pokemon TCG card scan URL for a Pokemon name (official card API).
+
+    Returns the large scan image hosted on images.pokemontcg.io, or None
+    when the API has no match / is unreachable (callers fall back to AI).
+    Results are cached per term for the life of the process.
+    """
+    key = term.strip().lower()
+    if key in _POKEMON_CACHE:
+        return _POKEMON_CACHE[key]
+    result: str | None = None
+    cacheable = False  # only cache definitive 200 answers, not transient failures
+    try:
+        with httpx.Client(
+            timeout=10.0,
+            headers={"User-Agent": "WhatnotClone/1.0 (+https://github.com/amrrish1209/whatnot_clone5)"},
+        ) as client:
+            for attempt in (1, 2):
+                r = client.get(
+                    "https://api.pokemontcg.io/v2/cards",
+                    params={"q": f"name:{term.strip()}*", "pageSize": 5, "select": "images"},
+                )
+                if (r.status_code == 429 or r.status_code >= 500) and attempt == 1:
+                    time.sleep(2)  # anonymous API rate limit / flaky 5xx: one retry
+                    continue
+                if r.status_code == 200:
+                    cacheable = True
+                    # First result(s) may have no scan; take the first with an image.
+                    for card in r.json().get("data") or []:
+                        images = card.get("images") or {}
+                        url = images.get("large") or images.get("small")
+                        if url and len(url) <= 500:
+                            result = url
+                            break
+                break
+    except Exception:
+        result = None
+    if cacheable:
+        _POKEMON_CACHE[key] = result
+    return result
+
+
+def find_real_card_image(title: str, category: str = "", description: str = "") -> str | None:
+    """Official Pokemon TCG scan for Pokemon listings; None for everything
+    else (non-Pokemon products fall through to AI generation). Generic
+    "Pokemon" listings use an iconic Pikachu scan."""
+    text = f"{title} {description}".lower()
+    term: str | None = None
+    for name in _POKEMON_NAMES:
+        if name in text:
+            term = name.capitalize()
+            break
+    if term is None and ("pokemon" in text or "pokeman" in text):
+        term = "Pikachu"
+    if term is None:
+        return None
+    return pokemon_tcg_image_url(term)
+
+
 def image_dimensions(data: bytes) -> tuple[int, int] | None:
     """(width, height) of a JPEG/PNG byte string, without decoding it."""
     if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:

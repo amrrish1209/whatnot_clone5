@@ -33,7 +33,12 @@ from app.schemas import (
 )
 from app.config import settings
 from app.events import feed_manager, product_payload
-from app.imagegen import fetch_generated_image, find_sample_image, product_image_url
+from app.imagegen import (
+    fetch_generated_image,
+    find_real_card_image,
+    find_sample_image,
+    product_image_url,
+)
 from app.payments import charge_winner, has_payment_method
 from app.routers.media import UPLOAD_DIR
 from app.security import get_current_user, require_role
@@ -78,6 +83,76 @@ def _close_product(db: Session, product: Product) -> Order | None:
     )
     db.add(order)
     return order
+
+
+def _apply_product_image(product: Product) -> None:
+    """Fill a blank product image, in order: stored sample (instant) ->
+    real Pokemon TCG scan for Pokemon listings -> AI generation fetched
+    and self-hosted. Leaves image_url blank if AI generation stays busy
+    (the UI then shows an emoji tile, never the busy placeholder).
+
+    The product id must already be assigned (flush first / existing row).
+    """
+    if not settings.AI_PRODUCT_IMAGES:
+        return
+    sample = find_sample_image(product.title, product.category, product.description)
+    if sample is not None:
+        # Stored sample for these typed words: reuse it instantly instead
+        # of waiting for a fresh generation.
+        try:
+            ai_dir = UPLOAD_DIR / "ai"
+            ai_dir.mkdir(parents=True, exist_ok=True)
+            (ai_dir / f"product-{product.id}.jpg").write_bytes(sample.read_bytes())
+            product.image_url = f"/media/ai/product-{product.id}.jpg"
+            return
+        except OSError:
+            logger.warning("Could not reuse sample image for product %s", product.id)
+    real = find_real_card_image(product.title, product.category, product.description)
+    if real:
+        # Official card scan (Pokemon TCG) — real product picture, no
+        # generation wait and no self-hosting needed.
+        product.image_url = real
+        return
+    # Stable prompt-based seed: the same typed words reuse the
+    # already-generated (cached) Pollinations image on repeats.
+    generated_url = product_image_url(
+        product.title,
+        product.category,
+        product.description,
+        product.condition,
+        seed=None,
+        base_url=settings.POLLINATIONS_BASE_URL,
+        width=settings.AI_IMAGE_WIDTH,
+        height=settings.AI_IMAGE_HEIGHT,
+    )
+    product.image_url = generated_url
+    if not settings.AI_IMAGE_PREFETCH:
+        return
+    # Fetch + self-host once, so viewers never see Pollinations' "busy"
+    # placeholder. Still busy after retries -> blank rather than placeholder.
+    data = fetch_generated_image(
+        generated_url,
+        attempts=settings.AI_IMAGE_FETCH_ATTEMPTS,
+        timeout=settings.AI_IMAGE_FETCH_TIMEOUT_SECONDS,
+        delay=settings.AI_IMAGE_RETRY_DELAY_SECONDS,
+    )
+    if data:
+        try:
+            ai_dir = UPLOAD_DIR / "ai"
+            ai_dir.mkdir(parents=True, exist_ok=True)
+            (ai_dir / f"product-{product.id}.jpg").write_bytes(data)
+            product.image_url = f"/media/ai/product-{product.id}.jpg"
+        except OSError:
+            logger.warning(
+                "Could not save AI image for product %s; keeping generated URL",
+                product.id,
+            )
+    else:
+        logger.warning(
+            "AI image generation busy/failed for product %s; leaving image blank",
+            product.id,
+        )
+        product.image_url = ""
 
 
 # ------------------------------------------------------------------ products
@@ -131,61 +206,8 @@ def create_product(
     db.add(product)
     try:
         db.flush()  # assign the product id (used in the saved image filename)
-        if settings.AI_PRODUCT_IMAGES and not (payload.image_url or "").strip():
-            stored = False
-            sample = find_sample_image(payload.title, product.category, payload.description)
-            if sample is not None:
-                # Stored sample for these typed words: reuse it instantly
-                # instead of waiting for a fresh generation.
-                try:
-                    ai_dir = UPLOAD_DIR / "ai"
-                    ai_dir.mkdir(parents=True, exist_ok=True)
-                    (ai_dir / f"product-{product.id}.jpg").write_bytes(sample.read_bytes())
-                    product.image_url = f"/media/ai/product-{product.id}.jpg"
-                    stored = True
-                except OSError:
-                    logger.warning("Could not reuse sample image for product %s", product.id)
-            if not stored:
-                # Stable prompt-based seed: the same typed words reuse the
-                # already-generated (cached) Pollinations image on repeats.
-                generated_url = product_image_url(
-                    payload.title,
-                    product.category,
-                    payload.description,
-                    payload.condition,
-                    seed=None,
-                    base_url=settings.POLLINATIONS_BASE_URL,
-                    width=settings.AI_IMAGE_WIDTH,
-                    height=settings.AI_IMAGE_HEIGHT,
-                )
-                product.image_url = generated_url
-                if settings.AI_IMAGE_PREFETCH:
-                    # Fetch + self-host once, so viewers never see Pollinations'
-                    # "busy" placeholder. Still busy after retries -> blank
-                    # (the UI shows an emoji tile) rather than the placeholder.
-                    data = fetch_generated_image(
-                        generated_url,
-                        attempts=settings.AI_IMAGE_FETCH_ATTEMPTS,
-                        timeout=settings.AI_IMAGE_FETCH_TIMEOUT_SECONDS,
-                        delay=settings.AI_IMAGE_RETRY_DELAY_SECONDS,
-                    )
-                    if data:
-                        try:
-                            ai_dir = UPLOAD_DIR / "ai"
-                            ai_dir.mkdir(parents=True, exist_ok=True)
-                            (ai_dir / f"product-{product.id}.jpg").write_bytes(data)
-                            product.image_url = f"/media/ai/product-{product.id}.jpg"
-                        except OSError:
-                            logger.warning(
-                                "Could not save AI image for product %s; keeping generated URL",
-                                product.id,
-                            )
-                    else:
-                        logger.warning(
-                            "AI image generation busy/failed for product %s; leaving image blank",
-                            product.id,
-                        )
-                        product.image_url = ""
+        if not (payload.image_url or "").strip():
+            _apply_product_image(product)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -196,6 +218,44 @@ def create_product(
     db.refresh(product)
     feed_manager.publish({"type": "product_created", "product": product_payload(product)})
     return product
+
+
+@router.post("/streams/{stream_id}/backfill-images")
+def backfill_stream_images(
+    stream_id: int,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Fill blank product images in this room (owner seller only).
+
+    Listed products created before automatic images existed have an empty
+    image_url (emoji tile in the UI). This applies the same matching-image
+    logic as product creation: stored sample -> real Pokemon TCG scan ->
+    AI generation (self-hosted). Returns the product ids that were filled.
+    """
+    stream = get_stream_or_404(db, stream_id)
+    if stream.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this stream")
+    products = db.scalars(
+        select(Product)
+        .where(Product.stream_id == stream_id)
+        .order_by(Product.queue_position)
+    ).all()
+    updated: list[int] = []
+    for product in products:
+        if (product.image_url or "").strip():
+            continue
+        _apply_product_image(product)
+        if (product.image_url or "").strip():
+            updated.append(product.id)
+    db.commit()
+    for pid in updated:
+        refreshed = db.get(Product, pid)
+        if refreshed is not None:
+            feed_manager.publish(
+                {"type": "product_updated", "product": product_payload(refreshed)}
+            )
+    return {"updated": updated, "count": len(updated)}
 
 
 @router.get("/streams/{stream_id}/products", response_model=list[ProductOut])

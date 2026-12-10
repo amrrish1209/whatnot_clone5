@@ -22,6 +22,11 @@ def client():
     from app.config import settings
 
     settings.AI_IMAGE_PREFETCH = False
+    # Real-card (Pokemon TCG) lookup is also networked: disable it for the
+    # suite; dedicated tests monkeypatch it per-test.
+    import app.imagegen as _imagegen
+
+    _imagegen.pokemon_tcg_image_url = lambda term: None
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -692,6 +697,115 @@ def test_product_with_sample_words_uses_stored_image_instantly(client, accounts,
     finally:
         if saved is not None:
             saved.unlink(missing_ok=True)
+
+
+def test_find_real_card_image_uses_pokemon_tcg(monkeypatch):
+    from app.imagegen import find_real_card_image
+
+    seen = []
+
+    def fake(term):
+        seen.append(term)
+        return f"https://images.pokemontcg.io/test/{term.lower()}_hires.png"
+
+    monkeypatch.setattr("app.imagegen.pokemon_tcg_image_url", fake)
+    # Generic Pokemon listing -> iconic Pikachu scan.
+    assert find_real_card_image("Pokemon", "Trading Cards", "Classic card") == (
+        "https://images.pokemontcg.io/test/pikachu_hires.png"
+    )
+    # Specific names win over the generic default (incl. common misspelling).
+    assert "charizard" in find_real_card_image("Charizard Pokemon card", "Trading Cards", "")
+    assert "pikachu" in find_real_card_image("pokeman card", "Trading Cards", "")
+    # Non-Pokemon products do not trigger a lookup (AI fallback handles them).
+    before = list(seen)
+    assert find_real_card_image("Nike running shoes", "Shoes", "Lightweight shoes") is None
+    assert seen == before
+
+
+def test_create_pokemon_product_uses_real_card_image(client, accounts, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "AI_IMAGE_PREFETCH", True)
+    monkeypatch.setattr(
+        "app.routers.auction.find_real_card_image",
+        lambda *a, **k: "https://images.pokemontcg.io/base1/4_hires.png",
+    )
+
+    def boom(*a, **k):
+        raise AssertionError("AI generation must not run when a real card image exists")
+
+    monkeypatch.setattr("app.routers.auction.fetch_generated_image", boom)
+    seller_token, _ = accounts["seller"]
+    stream = _make_stream(client, seller_token)
+    r = client.post(
+        f"/streams/{stream['id']}/products",
+        json={
+            "title": "Pokemon",
+            "category": "Trading Cards",
+            "description": "Classic Pokemon card",
+            "starting_price": "25.00",
+        },
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["image_url"] == "https://images.pokemontcg.io/base1/4_hires.png"
+
+
+def test_backfill_stream_images_fills_blank_products(client, accounts, monkeypatch):
+    from app.config import settings
+    from app.routers.media import UPLOAD_DIR
+
+    seller_token, _ = accounts["seller"]
+    buyer_token, _ = accounts["buyer"]
+    stream = _make_stream(client, seller_token)
+
+    # Create two blank-image products (images disabled at creation time).
+    monkeypatch.setattr(settings, "AI_PRODUCT_IMAGES", False)
+    ids = {}
+    for key, body in {
+        "pokemon": {"title": "Pokemon", "category": "Trading Cards",
+                    "description": "Classic Pokemon card", "starting_price": "25.00"},
+        "shoes": {"title": "Nike Air shoes", "category": "Shoes",
+                  "description": "Colorful Nike Air shoes", "starting_price": "60.00"},
+    }.items():
+        r = client.post(f"/streams/{stream['id']}/products", json=body, headers=auth(seller_token))
+        assert r.status_code == 201, r.text
+        assert r.json()["image_url"] == ""
+        ids[key] = r.json()["id"]
+
+    # Backfill: Pokemon -> real card scan; shoes -> AI/self-hosted image.
+    monkeypatch.setattr(settings, "AI_PRODUCT_IMAGES", True)
+    monkeypatch.setattr(settings, "AI_IMAGE_PREFETCH", True)
+    monkeypatch.setattr(
+        "app.routers.auction.find_real_card_image",
+        lambda title, *a, **k: (
+            "https://images.pokemontcg.io/base1/58_hires.png" if "pokemon" in title.lower() else None
+        ),
+    )
+    monkeypatch.setattr(
+        "app.routers.auction.fetch_generated_image", lambda *a, **k: _fake_jpeg(768, 768)
+    )
+
+    saved = UPLOAD_DIR / "ai" / f"product-{ids['shoes']}.jpg"
+    try:
+        # Buyers cannot backfill someone else's room.
+        r = client.post(f"/streams/{stream['id']}/backfill-images", headers=auth(buyer_token))
+        assert r.status_code == 403, r.text
+
+        r = client.post(f"/streams/{stream['id']}/backfill-images", headers=auth(seller_token))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["count"] == 2
+        assert set(body["updated"]) == {ids["pokemon"], ids["shoes"]}
+
+        products = {p["id"]: p for p in client.get(f"/streams/{stream['id']}/products").json()}
+        assert products[ids["pokemon"]]["image_url"] == (
+            "https://images.pokemontcg.io/base1/58_hires.png"
+        )
+        assert products[ids["shoes"]]["image_url"] == f"/media/ai/product-{ids['shoes']}.jpg"
+        assert saved.is_file()
+    finally:
+        saved.unlink(missing_ok=True)
 # ---------------------------------------------------------------- LiveKit
 
 LK_SECRET = "test-livekit-secret-at-least-32-bytes"
