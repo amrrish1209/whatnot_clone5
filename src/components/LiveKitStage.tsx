@@ -33,6 +33,11 @@ export default function LiveKitStage(props: {
   authToken: string | null;
   /** True only for the seller who owns this room. */
   isPublisher: boolean;
+  /**
+   * Seller chose "camera" before going live: start publishing right away
+   * so they can preview/check their camera before starting the auction.
+   */
+  cameraFirst?: boolean;
   enabled: boolean;
   apiUrl: string;
   title: string;
@@ -52,7 +57,9 @@ export default function LiveKitStage(props: {
 
   useEffect(() => {
     if (!props.isPublisher) setStarted(true);
-  }, [props.isPublisher]);
+    // Pre-live camera choice: preview/publish before the auction starts.
+    if (props.isPublisher && props.cameraFirst) setStarted(true);
+  }, [props.isPublisher, props.cameraFirst]);
 
   useEffect(() => {
     if (!props.enabled || !props.streamId || !props.authToken || !started) {
@@ -201,9 +208,16 @@ export default function LiveKitStage(props: {
 
   return (
     <div className="stage-video-wrap lk-stage-wrap">
+      {/* Until a camera track arrives, buyers/sellers keep seeing the
+          product stage (image/video) underneath the empty video element. */}
+      {!hasVideo && props.fallback}
       <video
         ref={videoRef}
-        className={'stage-video lk-video' + (props.isPublisher ? ' lk-local' : '')}
+        className={
+          'stage-video lk-video' +
+          (props.isPublisher ? ' lk-local' : '') +
+          (hasVideo ? '' : ' lk-video-empty')
+        }
         autoPlay
         playsInline
         muted={props.isPublisher}
@@ -211,12 +225,16 @@ export default function LiveKitStage(props: {
       />
       <audio ref={audioRef} className="lk-audio" autoPlay />
       <span className="live-video-badge">
-        {status === 'live' ? (props.isPublisher ? '● YOU ARE LIVE' : '● LIVE · WEBRTC') : 'Connecting…'}
+        {status === 'live'
+          ? props.isPublisher
+            ? '● YOU ARE LIVE'
+            : hasVideo
+              ? '● LIVE · WEBRTC'
+              : '● LIVE'
+          : 'Connecting…'}
       </span>
-      {status === 'live' && !hasVideo && (
-        <div className="lk-waiting">
-          {props.isPublisher ? 'Camera starting…' : 'Connected — waiting for the seller’s camera…'}
-        </div>
+      {status === 'live' && !hasVideo && props.isPublisher && (
+        <div className="lk-waiting">Camera starting…</div>
       )}
       {status !== 'live' && <div className="lk-waiting">Connecting live video…</div>}
       {props.isPublisher && status === 'live' && (

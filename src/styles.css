@@ -256,6 +256,9 @@ h1, h2, h3 { letter-spacing: -0.02em; }
   background: rgba(0, 0, 0, .7); color: #fff; font-weight: 800; font-size: .78rem;
 }
 .lk-error-inline { color: #ffb3c1; font-size: .82rem; margin: 0 auto 10px; max-width: 560px; text-align: center; }
+.lk-video-empty { position: absolute; inset: 0; background: transparent; box-shadow: none; }
+.stage-mode-toggle { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.stage-mode-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .stage-lot { font-size: 1.4rem; letter-spacing: -0.01em; }
 .stage-detail { opacity: .88; max-width: 52ch; }
 .stage-upnext { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }

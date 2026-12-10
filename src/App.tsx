@@ -953,6 +953,12 @@ function LiveRoom(props: {
   const [wsOpen, setWsOpen] = useState(false);
   const [endsAtMs, setEndsAtMs] = useState<number | null>(null);
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
+  // Seller's before-you-go-live choice for this lot: show the product
+  // image, or preview their camera first and then start the bidding.
+  const [stageMode, setStageMode] = useState<'image' | 'camera'>('image');
+  useEffect(() => {
+    setStageMode('image');
+  }, [lot.backendId]);
   const onWsEventRef = useRef(props.onWsEvent);
   onWsEventRef.current = props.onWsEvent;
 
@@ -1036,7 +1042,8 @@ function LiveRoom(props: {
               streamId={room.backendId}
               authToken={props.token}
               isPublisher={isOwner}
-              enabled={!showEnded}
+              cameraFirst={stageMode === 'camera'}
+              enabled={!showEnded && (!isOwner || stageMode === 'camera')}
               apiUrl={API_URL}
               title={lot.title}
               fallback={<LotMedia lot={lot} variant="stage" />}
@@ -1082,9 +1089,37 @@ function LiveRoom(props: {
             {lot.sold && <p className="winning">🎉 Sold to {lot.bids[0]?.user} for {fmt(lot.currentBid)}</p>}
 
             {isOwner && lot.backendId !== undefined && !lot.sold && (
-              <button className="btn yellow full" onClick={handlePin}>
-                {lot.backendStatus === 'live' ? `↻ Restart countdown · ${AUCTION_SECONDS}s` : `▶ Start auction · ${AUCTION_SECONDS}s`}
-              </button>
+              <>
+                <div className="stage-mode-toggle">
+                  <span className="muted small block">Before you go live — bidding people will see:</span>
+                  <div className="stage-mode-row">
+                    <button
+                      type="button"
+                      className={'btn small' + (stageMode === 'image' ? ' primary' : ' ghost')}
+                      disabled={remainingSec !== null && remainingSec > 0}
+                      onClick={() => setStageMode('image')}
+                    >
+                      🖼️ Product image
+                    </button>
+                    <button
+                      type="button"
+                      className={'btn small' + (stageMode === 'camera' ? ' primary' : ' ghost')}
+                      disabled={remainingSec !== null && remainingSec > 0}
+                      onClick={() => setStageMode('camera')}
+                    >
+                      🎥 My camera — preview first
+                    </button>
+                  </div>
+                  {stageMode === 'camera' && (
+                    <span className="muted small block">
+                      Check yourself in the camera preview above, then press the countdown button to start bidding.
+                    </span>
+                  )}
+                </div>
+                <button className="btn yellow full" onClick={handlePin}>
+                  {lot.backendStatus === 'live' ? `↻ Restart countdown · ${AUCTION_SECONDS}s` : `▶ Start auction · ${AUCTION_SECONDS}s`}
+                </button>
+              </>
             )}
             {!lot.sold && (
               lot.backendId !== undefined && lot.backendStatus !== 'live' ? (
