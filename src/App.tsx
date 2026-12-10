@@ -1536,6 +1536,43 @@ function Dashboard({ user, token, onCreate }: { user: User | null; token: string
   const [imageUrl, setImageUrl] = useState('');
   const [uploadState, setUploadState] = useState<'idle' | 'uploading' | 'done' | 'error'>('idle');
   const [uploadMsg, setUploadMsg] = useState('');
+  const [fillBusy, setFillBusy] = useState(false);
+  const [fillMsg, setFillMsg] = useState('');
+
+  // One click repairs this seller's listings: blank images get a matching
+  // picture (real Pokemon TCG scan / stored sample / AI image) and any
+  // self-hosted copies lost in a server redeploy are recreated.
+  const fillMissingImages = async () => {
+    if (!token) {
+      setFillMsg('Log in as a seller first.');
+      return;
+    }
+    setFillBusy(true);
+    setFillMsg('Checking your shows…');
+    try {
+      const streams = await apiJson<ApiStream[]>('/streams', { token });
+      const mine = streams.filter((s) => s.seller_id === user?.id);
+      let updatedTotal = 0;
+      for (const s of mine) {
+        const res = await apiJson<{ updated: number[]; count: number }>(
+          `/streams/${s.id}/backfill-images`,
+          { method: 'POST', token },
+        );
+        updatedTotal += res.count;
+      }
+      setFillMsg(
+        mine.length === 0
+          ? 'No shows found for your account yet.'
+          : updatedTotal > 0
+            ? `Done ✓ Filled/restored ${updatedTotal} product image(s) across ${mine.length} show(s). Refresh the home feed to see them.`
+            : `Done ✓ Checked ${mine.length} show(s) — all product images already present.`,
+      );
+    } catch (err) {
+      setFillMsg(err instanceof ApiError ? err.message : 'Could not fill images — try again.');
+    } finally {
+      setFillBusy(false);
+    }
+  };
 
   const handleVideoFile = async (file: File | undefined) => {
     if (!file) return;
@@ -1596,6 +1633,17 @@ function Dashboard({ user, token, onCreate }: { user: User | null; token: string
     <main>
       <h1>Seller Studio</h1>
       <p className="muted">Create a show and it goes live at the top of the feed instantly. Pin each lot in the room to start its 30-second auction.</p>
+      <section className="form-card">
+        <h3>Missing or blank product images?</h3>
+        <p className="muted small">
+          One click fills blank listings and repairs images lost after server restarts — real Pokemon
+          card scans for Pokemon items, stored samples, or a matching AI image for everything else.
+        </p>
+        <button className="btn yellow" type="button" disabled={fillBusy} onClick={() => void fillMissingImages()}>
+          {fillBusy ? 'Filling images…' : '🖼️ Fill missing images for all my shows'}
+        </button>
+        {fillMsg && <p className="muted small" role="status">{fillMsg}</p>}
+      </section>
       <form className="form-card" onSubmit={submit}>
         <label>Show title<input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Friday night grails — everything auctioned" /></label>
         <label>Category
