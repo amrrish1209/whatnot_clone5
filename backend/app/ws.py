@@ -94,6 +94,19 @@ class AuctionState:
 class ConnectionManager:
     def __init__(self) -> None:
         self._rooms: dict[int, set[WebSocket]] = {}
+        # Recent chat per room (in-memory, like the auction timers): a
+        # late joiner is replayed the last CHAT_HISTORY_LIMIT messages so
+        # they can see what was said before they arrived.
+        self._chat_history: dict[int, list[dict]] = {}
+
+    def append_chat(self, stream_id: int, payload: dict) -> None:
+        history = self._chat_history.setdefault(stream_id, [])
+        history.append(payload)
+        if len(history) > 100:
+            self._chat_history[stream_id] = history[-100:]
+
+    def chat_history(self, stream_id: int) -> list[dict]:
+        return list(self._chat_history.get(stream_id, []))
 
     async def connect(self, stream_id: int, ws: WebSocket) -> None:
         await ws.accept()
@@ -317,6 +330,10 @@ async def stream_socket(
             if state else None
         ),
     })
+    # Replay recent chat so late joiners see the conversation so far.
+    history = manager.chat_history(stream_id)
+    if history:
+        await websocket.send_json({"type": "chat_history", "messages": history})
 
     async def send_error(detail: str) -> None:
         await websocket.send_json({"type": "error", "detail": detail})
@@ -341,13 +358,15 @@ async def stream_socket(
                 if len(text) > 1000:
                     await send_error("Chat text is too long (max 1000 characters)")
                     continue
-                await manager.broadcast(stream_id, {
+                payload = {
                     "type": "chat",
                     "user_id": user.id,
                     "username": user.username,
                     "text": text,
                     "created_at": datetime.now(timezone.utc).isoformat(),
-                })
+                }
+                manager.append_chat(stream_id, payload)
+                await manager.broadcast(stream_id, payload)
 
             # ------------------------------------------------------ ping
             elif mtype == "ping":

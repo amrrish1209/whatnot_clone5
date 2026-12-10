@@ -121,6 +121,26 @@ def test_chat_broadcasts_to_whole_room(client, accounts):
             assert got["username"] == b1["username"]
 
 
+def test_chat_history_sent_to_late_joiner(client, accounts):
+    stream, _ = make_live_stream_and_product(client, accounts)
+    t1, b1 = accounts["buyer1"]
+    seller_tok, _ = accounts["seller"]
+    with ws(client, stream["id"], t1) as a:
+        assert a.receive_json()["type"] == "connected"
+        a.send_json({"type": "chat", "text": "before you arrived!"})
+        got = a.receive_json()
+        assert got["type"] == "chat" and got["text"] == "before you arrived!"
+    # A user joining after that message still sees it via chat_history.
+    with ws(client, stream["id"], seller_tok) as late:
+        assert late.receive_json()["type"] == "connected"
+        hist = late.receive_json()
+        assert hist["type"] == "chat_history"
+        texts = [m["text"] for m in hist["messages"]]
+        usernames = [m["username"] for m in hist["messages"]]
+        assert "before you arrived!" in texts
+        assert b1["username"] in usernames
+
+
 def test_pin_starts_countdown_and_expiry_settles_unsold(client, accounts):
     stream, product = make_live_stream_and_product(client, accounts)
     seller_tok, _ = accounts["seller"]

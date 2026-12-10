@@ -27,6 +27,8 @@ type View = 'home' | 'seller' | 'orders' | 'dashboard' | 'settings';
 type WsEventMsg = {
   type?: string; product_id?: number; amount?: string; current_price?: string;
   remaining_seconds?: number; username?: string; user_id?: number; text?: string; status?: string; detail?: string;
+  created_at?: string;
+  messages?: { username?: string; user_id?: number; text?: string; created_at?: string }[];
 };
 
 const load = <T,>(key: string, fallback: T): T => {
@@ -420,10 +422,21 @@ export default function App() {
       setToast(msg.detail || 'Something went wrong');
       return;
     }
+    if (msg.type === 'chat_history') {
+      const messages = (msg.messages ?? []).map((m) => ({
+        user: m.username || `user-${m.user_id}`,
+        text: m.text ?? '',
+        at: m.created_at,
+      }));
+      if (messages.length) {
+        setRooms((prev) => prev.map((r) => r.id !== roomId ? r : { ...r, chat: messages.slice(-100) }));
+      }
+      return;
+    }
     if (msg.type === 'chat') {
       setRooms((prev) => prev.map((r) => r.id !== roomId ? r : {
         ...r,
-        chat: [...r.chat.slice(-39), { user: msg.username || `user-${msg.user_id}`, text: msg.text ?? '' }],
+        chat: [...r.chat.slice(-99), { user: msg.username || `user-${msg.user_id}`, text: msg.text ?? '', at: msg.created_at }],
       }));
       return;
     }
@@ -450,7 +463,7 @@ export default function App() {
         return {
           ...r, lots,
           lotIndex: next >= 0 ? next : idx,
-          chat: [...r.chat.slice(-39), { user: 'System', text: msg.status === 'sold' ? `Sold for ${fmt(Number(msg.amount ?? 0))}!` : 'Auction ended — no winning bid.' }],
+          chat: [...r.chat.slice(-99), { user: 'System', text: msg.status === 'sold' ? `Sold for ${fmt(Number(msg.amount ?? 0))}!` : 'Auction ended — no winning bid.' }],
         };
       }
       return { ...r, lots };
@@ -485,7 +498,7 @@ export default function App() {
               ? r
               : {
                   ...r,
-                  chat: [...r.chat.slice(-39), { user: 'System', text: soldNow ? `Sold to you for ${fmt(Number(p.current_price))}!` : `You bid ${fmt(amount)} — confirmed by the backend.` }],
+                  chat: [...r.chat.slice(-99), { user: 'System', text: soldNow ? `Sold to you for ${fmt(Number(p.current_price))}!` : `You bid ${fmt(amount)} — confirmed by the backend.` }],
                   lots: r.lots.map((l, i) =>
                     i === r.lotIndex
                       ? { ...l, currentBid: Number(p.current_price), sold: soldNow, backendStatus: p.status, bids: [{ user: user.name, amount: Number(p.current_price), at: 'now' }, ...l.bids] }
@@ -636,7 +649,7 @@ export default function App() {
             setRooms((prev) =>
               prev.map((r) =>
                 r.id === openRoom.id
-                  ? { ...r, chat: [...r.chat.slice(-39), { user: user?.name ?? 'Guest', text }] }
+                  ? { ...r, chat: [...r.chat.slice(-99), { user: user?.name ?? 'Guest', text, at: new Date().toISOString() }] }
                   : r,
               ),
             )
@@ -1037,6 +1050,7 @@ function LiveRoom(props: {
             <span className="live-pill">{showEnded ? 'SHOW ENDED' : '● LIVE'}</span>
             <span className="viewers">👁 {room.viewers.toLocaleString()} watching</span>
           </div>
+          <div className="stage-media-wrap">
           <Suspense fallback={<LotMedia lot={lot} variant="stage" />}>
             <LiveKitStage
               streamId={room.backendId}
@@ -1049,6 +1063,20 @@ function LiveRoom(props: {
               fallback={<LotMedia lot={lot} variant="stage" />}
             />
           </Suspense>
+          {room.chat.filter((m) => m.user !== 'System').slice(-4).length > 0 && (
+            <div className="chat-overlay" aria-hidden="true">
+              {room.chat
+                .filter((m) => m.user !== 'System')
+                .slice(-4)
+                .map((m, i) => (
+                  <div key={i} className="chat-overlay-msg">
+                    <strong style={{ color: `hsl(${hueForString(m.user)} 90% 74%)` }}>{m.user}</strong>
+                    <span>{m.text}</span>
+                  </div>
+                ))}
+            </div>
+          )}
+          </div>
           <strong className="stage-lot">{lot.title}</strong>
           <span className="stage-detail">{lot.detail}</span>
           <div className="stage-upnext">
@@ -1193,9 +1221,31 @@ function LiveRoom(props: {
           <h3>Chat</h3>
           <div className="chat" ref={chatRef} aria-live="polite">
             {room.chat.map((m, i) => (
-              <p key={i} className={m.user === 'System' ? 'sys' : ''}>
-                <strong>{m.user}</strong> <span>{m.text}</span>
-              </p>
+              <div key={i} className={'chat-msg' + (m.user === 'System' ? ' sys' : '')}>
+                <span
+                  className="chat-avatar"
+                  style={{ background: `hsl(${hueForString(m.user)} 70% 45%)` }}
+                  aria-hidden
+                >
+                  {m.user.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="chat-body">
+                  <strong style={{ color: `hsl(${hueForString(m.user)} 90% 65%)` }}>{m.user}</strong>{' '}
+                  <span>{m.text}</span>
+                  {m.at && (
+                    <span className="chat-time">
+                      {new Date(m.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="chat-reactions">
+            {['🔥', '👏', '❤️', '😂', '👍'].map((e) => (
+              <button key={e} type="button" onClick={() => handleChat(e)} aria-label={`Send ${e}`}>
+                {e}
+              </button>
             ))}
           </div>
           <form

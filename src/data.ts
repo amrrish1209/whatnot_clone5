@@ -34,7 +34,7 @@ export type Room = {
   emoji: string;
   lots: Lot[];
   lotIndex: number;
-  chat: { user: string; text: string }[];
+  chat: { user: string; text: string; at?: string }[];
   endedLots: string[];
   /** Set when this room mirrors a backend Stream (FastAPI). */
   backendId?: number;
