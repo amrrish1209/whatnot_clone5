@@ -263,6 +263,11 @@ async function fetchBackendOrders(token: string): Promise<Order[]> {
   return orders;
 }
 
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+};
+
 export default function App() {
   const [user, setUser] = useState<User | null>(() => loadSession<User | null>('bidlive-session-user', null));
   const [token, setToken] = useState<string | null>(() => loadSession<string | null>('bidlive-session-token', null));
@@ -280,6 +285,45 @@ export default function App() {
   const [productLot, setProductLot] = useState<Lot | null>(null);
   const [toast, setToast] = useState('');
   const [accountOpen, setAccountOpen] = useState(false);
+  // PWA install (phone app): capture Chrome's install prompt; hide the
+  // banner entirely when already running installed/standalone.
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [installDismissed, setInstallDismissed] = useState(() => {
+    try { return localStorage.getItem('bidlive-install-dismissed') === '1'; } catch { return false; }
+  });
+  const [isStandalone] = useState(
+    () =>
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true,
+  );
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setInstallPrompt(null);
+      setInstallDismissed(true);
+    };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+  const dismissInstall = () => {
+    setInstallDismissed(true);
+    try { localStorage.setItem('bidlive-install-dismissed', '1'); } catch { /* ignore */ }
+  };
+  const promptInstall = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice.catch(() => null);
+    if (choice?.outcome === 'accepted') setInstallPrompt(null);
+  };
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const showInstallBanner = !isStandalone && !installDismissed && (!!installPrompt || isIOS);
   const openRoomIdRef = useRef<string | null>(null);
   openRoomIdRef.current = openRoomId;
 
@@ -617,6 +661,27 @@ export default function App() {
           )}
         </nav>
       </header>
+
+      {showInstallBanner && (
+        <div className="pwa-install-banner" role="region" aria-label="Install Whatnot app">
+          <div className="pwa-install-text">
+            <strong>📱 Install Whatnot as an app</strong>
+            <span>
+              {installPrompt
+                ? 'Full-screen phone app — no browser bars.'
+                : 'Tap Share, then “Add to Home Screen”.'}
+            </span>
+          </div>
+          {installPrompt && (
+            <button className="btn primary small" onClick={() => void promptInstall()}>
+              Install
+            </button>
+          )}
+          <button className="pwa-install-close" onClick={dismissInstall} aria-label="Dismiss install banner">
+            ✕
+          </button>
+        </div>
+      )}
 
       {openRoom ? (
         <LiveRoom
