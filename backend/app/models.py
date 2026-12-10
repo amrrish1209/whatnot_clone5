@@ -160,6 +160,9 @@ class Product(Base):
     category: Mapped[str] = mapped_column(String(80), nullable=False, default="", index=True)
     condition: Mapped[str] = mapped_column(String(80), nullable=False, default="")
     image_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    # Optional product video (direct MP4/WebM link, or an uploaded file served
+    # from /media/...). Played in the live room while the lot is being bid on.
+    video_url: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
 
     starting_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     buy_now_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)

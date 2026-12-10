@@ -34,6 +34,8 @@ def product_payload(product) -> dict:
         "description": product.description,
         "category": product.category,
         "condition": product.condition,
+        "image_url": product.image_url,
+        "video_url": product.video_url,
         "starting_price": str(product.starting_price),
         "buy_now_price": str(product.buy_now_price) if product.buy_now_price is not None else None,
         "current_price": str(product.current_price),

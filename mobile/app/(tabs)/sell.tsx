@@ -12,6 +12,7 @@ export default function SellScreen() {
   const [lotTitle, setLotTitle] = useState('');
   const [startPrice, setStartPrice] = useState('10');
   const [buyNow, setBuyNow] = useState('');
+  const [videoUrl, setVideoUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [token, setToken] = useState<string | null>(null);
@@ -75,6 +76,7 @@ export default function SellScreen() {
           title: lotTitle.trim() || 'Opening lot',
           description: 'Listed from the mobile app.',
           category,
+          video_url: videoUrl.trim(),
           starting_price: String(Math.max(1, Number(startPrice) || 1)),
           buy_now_price: buyNow ? String(Number(buyNow)) : null,
         },
@@ -116,6 +118,9 @@ export default function SellScreen() {
         <TextInput style={styles.input} keyboardType="numeric" value={startPrice} onChangeText={setStartPrice} />
         <Text style={styles.label}>Buy Now price (£, optional)</Text>
         <TextInput style={styles.input} keyboardType="numeric" value={buyNow} onChangeText={setBuyNow} placeholder="Leave blank for auction only" placeholderTextColor={C.muted} />
+        <Text style={styles.label}>Product video link (MP4/WebM, optional)</Text>
+        <TextInput style={styles.input} autoCapitalize="none" autoCorrect={false} value={videoUrl} onChangeText={setVideoUrl} placeholder="https://…/product-video.mp4" placeholderTextColor={C.muted} />
+        <Text style={styles.muted}>🎥 The video plays for viewers in the room while this lot is being auctioned.</Text>
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <Pressable style={styles.btn} onPress={goLive} disabled={busy}>
           {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>🔴 Go live</Text>}

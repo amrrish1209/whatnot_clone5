@@ -25,6 +25,7 @@ from app.schemas import (
     OrderOut,
     OrderStatusUpdate,
     ProductCreate,
+    ProductMediaUpdate,
     ProductOut,
     ProductStatusUpdate,
 )
@@ -115,6 +116,7 @@ def create_product(
         category=payload.category or stream.category,
         condition=payload.condition,
         image_url=payload.image_url,
+        video_url=payload.video_url,
         starting_price=payload.starting_price,
         buy_now_price=payload.buy_now_price,
         current_price=payload.starting_price,
@@ -172,6 +174,30 @@ def update_product_status(
     product.status = payload.status
     if payload.status == ProductStatus.UNSOLD:
         product.closed_at = utcnow()
+    db.commit()
+    db.refresh(product)
+    feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
+    return product
+
+
+@router.patch("/products/{product_id}/media", response_model=ProductOut)
+def update_product_media(
+    product_id: int,
+    payload: ProductMediaUpdate,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Attach or replace a product's image/video (e.g. add a product video
+    after the lot was queued). Only fields sent are changed."""
+    product = get_product_or_404(db, product_id)
+    if product.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this product")
+    if product.status in (ProductStatus.SOLD, ProductStatus.UNSOLD):
+        raise HTTPException(status_code=409, detail="This product is already closed")
+    if payload.image_url is not None:
+        product.image_url = payload.image_url
+    if payload.video_url is not None:
+        product.video_url = payload.video_url
     db.commit()
     db.refresh(product)
     feed_manager.publish({"type": "product_updated", "product": product_payload(product)})

@@ -85,6 +85,7 @@ class ProductCreate(BaseModel):
     category: str = Field(default="", max_length=80)
     condition: str = Field(default="", max_length=80)
     image_url: str = Field(default="", max_length=500)
+    video_url: str = Field(default="", max_length=1000)
     starting_price: Decimal = Field(gt=0)
     buy_now_price: Decimal | None = Field(default=None, gt=0)
     queue_position: int | None = Field(default=None, ge=0)
@@ -92,6 +93,13 @@ class ProductCreate(BaseModel):
 
 class ProductStatusUpdate(BaseModel):
     status: ProductStatus
+
+
+class ProductMediaUpdate(BaseModel):
+    """Attach/replace a product's image and/or video (owner seller only)."""
+
+    image_url: str | None = Field(default=None, max_length=500)
+    video_url: str | None = Field(default=None, max_length=1000)
 
 
 class ProductOut(BaseModel):
@@ -105,6 +113,7 @@ class ProductOut(BaseModel):
     category: str
     condition: str
     image_url: str
+    video_url: str
     starting_price: Decimal
     buy_now_price: Decimal | None
     current_price: Decimal

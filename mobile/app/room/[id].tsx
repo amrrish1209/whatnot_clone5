@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useVideoPlayer, VideoView } from 'expo-video';
 
 import {
   AUCTION_SECONDS,
@@ -21,12 +23,32 @@ import {
   emojiFor,
   fmtTime,
   loadSession,
+  mediaSrc,
   money,
   wsBase,
 } from '../../lib/api';
 
 type ChatMsg = { user: string; text: string; sys?: boolean };
 type BidRow = { user: string; amount: string };
+
+/** Auto-playing product video for the current lot (expo-video, SDK 58). */
+function LotVideo({ source }: { source: string }) {
+  const player = useVideoPlayer(source, (p) => {
+    p.loop = true;
+    p.muted = true;
+    p.play();
+  });
+  return <VideoView player={player} style={styles.stageVideo} contentFit="cover" nativeControls={false} />;
+}
+
+/** Lot visual: product video → product image → emoji tile. */
+function LotVisual({ product }: { product: ProductRaw }) {
+  const video = mediaSrc(product.video_url);
+  const image = mediaSrc(product.image_url);
+  if (video) return <LotVideo source={video} />;
+  if (image) return <Image source={{ uri: image }} style={styles.stageImage} resizeMode="cover" />;
+  return <Text style={styles.stageEmoji}>{emojiFor(product.category, product.title)}</Text>;
+}
 
 export default function RoomScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -282,7 +304,7 @@ export default function RoomScreen() {
           <View style={styles.livePill}>
             <Text style={styles.livePillText}>{lot.status === 'live' ? '● LIVE' : lot.status.toUpperCase()}</Text>
           </View>
-          <Text style={styles.stageEmoji}>{emojiFor(lot.category, lot.title)}</Text>
+          <LotVisual key={lot.id} product={lot} />
           <Text style={styles.stageTitle}>{lot.title}</Text>
           <Text style={styles.stageDetail}>{lot.description || lot.condition}</Text>
         </View>
@@ -431,6 +453,8 @@ const styles = StyleSheet.create({
   },
   livePillText: { color: '#fff', fontSize: 11, fontWeight: '800' },
   stageEmoji: { fontSize: 76, marginBottom: 10 },
+  stageVideo: { width: '100%', aspectRatio: 16 / 9, borderRadius: 14, marginBottom: 10, backgroundColor: '#000' },
+  stageImage: { width: '100%', aspectRatio: 16 / 9, borderRadius: 14, marginBottom: 10, backgroundColor: '#000' },
   stageTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
   stageDetail: { color: '#e5e7eb', marginTop: 4 },
   lotChips: { gap: 8, paddingVertical: 2 },

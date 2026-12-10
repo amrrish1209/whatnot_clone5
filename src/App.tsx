@@ -87,6 +87,31 @@ class ApiError extends Error {
   }
 }
 
+/** Resolve a stored media path (uploaded "/media/..." or a pasted link) to a playable URL. */
+function mediaSrc(url?: string): string | undefined {
+  const u = (url ?? '').trim();
+  if (!u) return undefined;
+  if (/^(https?:|blob:|data:)/i.test(u)) return u;
+  return u.startsWith('/') ? `${API_URL}${u}` : `${API_URL}/${u}`;
+}
+
+/** Upload a product video file (seller token required); returns its "/media/..." path. */
+async function uploadVideo(file: File, token: string | null): Promise<string> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(`${API_URL}/media/video`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: form,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const detail = (data as { detail?: unknown } | null)?.detail;
+    throw new ApiError(res.status, typeof detail === 'string' ? detail : `Upload failed (${res.status})`);
+  }
+  return String((data as { url: string }).url);
+}
+
 async function apiJson<T>(path: string, opts: { method?: string; body?: unknown; token?: string | null } = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   // Network failures (e.g. free-tier backend still waking up) are retried
@@ -146,7 +171,8 @@ const hueForString = (s: string) => {
 type ApiStream = { id: number; seller_id: number; title: string; category: string; status: string; viewer_count: number };
 type ApiProduct = {
   id: number; stream_id: number; seller_id: number; title: string; description: string;
-  category: string; condition: string; starting_price: string; buy_now_price: string | null;
+  category: string; condition: string; image_url: string; video_url: string;
+  starting_price: string; buy_now_price: string | null;
   current_price: string; status: string; queue_position: number;
 };
 type ApiPaymentMethod = { id: number; brand: string; last4: string; is_default: boolean };
@@ -168,6 +194,8 @@ async function fetchBackendRooms(): Promise<Room[]> {
       detail: p.description || 'Listed via the backend API.',
       condition: p.condition || 'See seller',
       emoji: emojiForCategory(p.category),
+      videoUrl: p.video_url || undefined,
+      imageUrl: p.image_url || undefined,
       hue: hueForString(p.title),
       startPrice: Number(p.starting_price),
       currentBid: Number(p.current_price),
@@ -640,6 +668,7 @@ export default function App() {
       ) : view === 'dashboard' ? (
         <Dashboard
           user={user}
+          token={token}
           onCreate={async (room) => {
             if (token) {
               try {
@@ -656,6 +685,8 @@ export default function App() {
                     description: lot0.detail,
                     category: room.category,
                     condition: lot0.condition,
+                    image_url: lot0.imageUrl ?? '',
+                    video_url: lot0.videoUrl ?? '',
                     starting_price: String(lot0.startPrice),
                     buy_now_price: lot0.buyNow ? String(lot0.buyNow) : null,
                   },
@@ -809,7 +840,7 @@ function Home(props: {
                   >
                     <span className="live-pill">{ended ? 'ENDED' : '● LIVE'}</span>
                     <span className="viewers">👁 {room.viewers.toLocaleString()}</span>
-                    <span className="cover-emoji">{room.emoji}</span>
+                    {lot ? <LotMedia lot={lot} variant="cover" /> : <span className="cover-emoji">{room.emoji}</span>}
                     {lot && (
                       <span
                         className="card-lot-overlay"
@@ -992,7 +1023,7 @@ function LiveRoom(props: {
             <span className="live-pill">{showEnded ? 'SHOW ENDED' : '● LIVE'}</span>
             <span className="viewers">👁 {room.viewers.toLocaleString()} watching</span>
           </div>
-          <span className="stage-emoji">{lot.emoji}</span>
+          <LotMedia lot={lot} variant="stage" />
           <strong className="stage-lot">{lot.title}</strong>
           <span className="stage-detail">{lot.detail}</span>
           <div className="stage-upnext">
@@ -1481,12 +1512,31 @@ function OrdersPage({ token, userId, role, orders, onPay, onBrowse }: { token: s
 
 /* -------------------------------- Dashboard --------------------------------- */
 
-function Dashboard({ user, onCreate }: { user: User | null; onCreate: (r: Room) => void }) {
+function Dashboard({ user, token, onCreate }: { user: User | null; token: string | null; onCreate: (r: Room) => void }) {
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('Collectibles');
   const [lotTitle, setLotTitle] = useState('');
   const [startPrice, setStartPrice] = useState('10');
   const [buyNow, setBuyNow] = useState('');
+  const [videoUrl, setVideoUrl] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
+  const [uploadState, setUploadState] = useState<'idle' | 'uploading' | 'done' | 'error'>('idle');
+  const [uploadMsg, setUploadMsg] = useState('');
+
+  const handleVideoFile = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadState('uploading');
+    setUploadMsg(`Uploading “${file.name}”…`);
+    try {
+      const url = await uploadVideo(file, token);
+      setVideoUrl(url);
+      setUploadState('done');
+      setUploadMsg('Video uploaded ✓ — it will play in the live room while bidding.');
+    } catch (err) {
+      setUploadState('error');
+      setUploadMsg(err instanceof ApiError ? err.message : 'Upload failed — check your connection and try again.');
+    }
+  };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1513,6 +1563,8 @@ function Dashboard({ user, onCreate }: { user: User | null; onCreate: (r: Room) 
           detail: 'Listed from your studio. Describe condition honestly — buyers reward it.',
           condition: 'As described',
           emoji,
+          videoUrl: videoUrl.trim() || undefined,
+          imageUrl: imageUrl.trim() || undefined,
           hue: Math.floor(Math.random() * 360),
           startPrice: sp,
           currentBid: sp,
@@ -1542,6 +1594,22 @@ function Dashboard({ user, onCreate }: { user: User | null; onCreate: (r: Room) 
           <label>Starting price (£)<input type="number" min="1" value={startPrice} onChange={(e) => setStartPrice(e.target.value)} /></label>
           <label>Buy Now price (£, optional)<input type="number" min="1" value={buyNow} onChange={(e) => setBuyNow(e.target.value)} placeholder="Leave blank for auction only" /></label>
         </div>
+        <label>Product video link (MP4/WebM, optional)
+          <input type="url" value={videoUrl} onChange={(e) => { setVideoUrl(e.target.value); setUploadState('idle'); setUploadMsg(''); }} placeholder="https://…/product-video.mp4" />
+        </label>
+        <label>…or upload a video from this device
+          <input
+            type="file"
+            accept="video/*"
+            disabled={uploadState === 'uploading'}
+            onChange={(e) => { void handleVideoFile(e.target.files?.[0]); e.target.value = ''; }}
+          />
+        </label>
+        {uploadMsg && <p className="muted small" role="status">{uploadMsg}</p>}
+        <label>Product image link (optional, shown if no video)
+          <input type="url" value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} placeholder="https://…/product.jpg" />
+        </label>
+        <p className="muted small">🎥 The video plays for every viewer in the live room while this lot is being auctioned.</p>
         <p className="muted small">Commission at this volume is 8.0% — see the seller page fee tiers.</p>
         <button className="btn primary big" type="submit">🔴 Go live</button>
       </form>
@@ -1672,6 +1740,32 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
   );
 }
 
+/** Lot visual: product video (auto-playing) → product image → emoji tile. */
+function LotMedia({ lot, variant }: { lot: Lot; variant: 'stage' | 'cover' | 'modal' }) {
+  const video = mediaSrc(lot.videoUrl);
+  const image = mediaSrc(lot.imageUrl);
+  if (variant === 'cover') {
+    if (video) return <video key={video} className="cover-video" src={video} autoPlay muted loop playsInline preload="metadata" aria-label={lot.title} />;
+    if (image) return <img className="cover-img" src={image} alt={lot.title} />;
+    return <span className="cover-emoji">{lot.emoji}</span>;
+  }
+  if (variant === 'modal') {
+    if (video) return <video key={video} className="modal-video" src={video} controls autoPlay muted loop playsInline preload="auto" aria-label={lot.title} />;
+    if (image) return <img className="modal-img" src={image} alt={lot.title} />;
+    return <span>{lot.emoji}</span>;
+  }
+  if (video) {
+    return (
+      <div className="stage-video-wrap">
+        <video key={video} className="stage-video" src={video} autoPlay muted loop playsInline preload="auto" aria-label={lot.title} />
+        <span className="live-video-badge">▶ LIVE VIDEO</span>
+      </div>
+    );
+  }
+  if (image) return <img className="stage-img" src={image} alt={lot.title} />;
+  return <span className="stage-emoji">{lot.emoji}</span>;
+}
+
 function ProductModal({ lot, onClose }: { lot: Lot; onClose: () => void }) {
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label={lot.title}>
@@ -1681,7 +1775,7 @@ function ProductModal({ lot, onClose }: { lot: Lot; onClose: () => void }) {
           <button className="iconbtn" onClick={onClose} aria-label="Close">✕</button>
         </div>
         <div className="product-hero" style={{ background: `linear-gradient(135deg, hsl(${lot.hue} 75% 70%), hsl(${(lot.hue + 60) % 360} 75% 45%))` }}>
-          <span>{lot.emoji}</span>
+          <LotMedia lot={lot} variant="modal" />
         </div>
         <h3>{lot.title}</h3>
         <p>{lot.detail}</p>

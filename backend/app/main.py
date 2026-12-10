@@ -2,10 +2,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import Base, engine
-from app.routers import auction, auth, payments, streams
+from app.routers import auction, auth, media, payments, streams
+from app.routers.media import UPLOAD_DIR
 from app.ws import router as ws_router
 
 
@@ -39,7 +41,12 @@ app.include_router(auth.router)
 app.include_router(streams.router)
 app.include_router(auction.router)
 app.include_router(payments.router)
+app.include_router(media.router)
 app.include_router(ws_router)
+
+# Serve uploaded product videos (POST /media/video) at /media/<filename>.
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/media", StaticFiles(directory=UPLOAD_DIR), name="media")
 
 
 @app.get("/health", tags=["health"])

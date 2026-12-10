@@ -363,3 +363,65 @@ def test_update_profile_and_change_password(client):
         "/auth/login", json={"email": "settings-user@test.com", "password": "newpassword123"}
     )
     assert new_login.status_code == 200
+
+
+def test_product_video_url_and_upload(client, accounts):
+    seller_token, _ = accounts["seller"]
+    buyer_token, _ = accounts["buyer"]
+    stream = client.post(
+        "/streams",
+        json={"title": "Video Lot Show", "category": "Collectibles"},
+        headers=auth(seller_token),
+    ).json()
+
+    # Product created with a video link round-trips through the API.
+    r = client.post(
+        f"/streams/{stream['id']}/products",
+        json={
+            "title": "Video demo lot",
+            "starting_price": "10.00",
+            "video_url": "https://example.com/product.mp4",
+        },
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    product = r.json()
+    assert product["video_url"] == "https://example.com/product.mp4"
+    assert product["image_url"] == ""
+
+    # Owner can attach/replace media afterwards; buyers cannot.
+    r = client.patch(
+        f"/products/{product['id']}/media",
+        json={"video_url": "/media/abc123.mp4"},
+        headers=auth(buyer_token),
+    )
+    assert r.status_code == 403
+    r = client.patch(
+        f"/products/{product['id']}/media",
+        json={"video_url": "/media/abc123.mp4", "image_url": "https://example.com/p.jpg"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["video_url"] == "/media/abc123.mp4"
+    assert r.json()["image_url"] == "https://example.com/p.jpg"
+
+    # Sellers can upload a video file; it is served back from /media/.
+    r = client.post(
+        "/media/video",
+        files={"file": ("clip.mp4", b"fake-video-bytes", "video/mp4")},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    url = r.json()["url"]
+    assert url.startswith("/media/") and url.endswith(".mp4")
+    served = client.get(url)
+    assert served.status_code == 200
+    assert served.content == b"fake-video-bytes"
+
+    # Buyers cannot upload (seller role required).
+    r = client.post(
+        "/media/video",
+        files={"file": ("clip.mp4", b"x", "video/mp4")},
+        headers=auth(buyer_token),
+    )
+    assert r.status_code == 403

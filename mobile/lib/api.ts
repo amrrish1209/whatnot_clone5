@@ -40,6 +40,8 @@ export type ProductRaw = {
   description: string;
   category: string;
   condition: string;
+  image_url: string;
+  video_url: string;
   starting_price: string;
   buy_now_price: string | null;
   current_price: string;
@@ -78,6 +80,14 @@ export function apiBase(): string {
 }
 
 export const wsBase = () => apiBase().replace(/^http/, 'ws');
+
+/** Resolve a stored media path (uploaded "/media/..." or a pasted link) to a playable URL. */
+export function mediaSrc(url?: string | null): string | undefined {
+  const u = (url ?? '').trim();
+  if (!u) return undefined;
+  if (/^(https?:|blob:|data:)/i.test(u)) return u;
+  return u.startsWith('/') ? `${apiBase()}${u}` : `${apiBase()}/${u}`;
+}
 
 export class ApiError extends Error {
   status: number;

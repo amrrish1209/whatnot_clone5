@@ -11,6 +11,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
+# Uploaded product videos (local dev uploads; production uses MEDIA_UPLOAD_DIR)
+backend/uploads/
+
 # Local database + secrets — never commit (dev.db has test accounts/hashes)
 *.db
 .env
@@ -18,6 +21,7 @@ __pycache__/
 !.env.example
 
 # Logs / OS / editor noise
+.expo/
 *.log
 .DS_Store
 Thumbs.db

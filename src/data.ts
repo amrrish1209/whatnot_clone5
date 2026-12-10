@@ -5,6 +5,11 @@ export type Lot = {
   detail: string;
   condition: string;
   emoji: string;
+  /** Optional product video (MP4/WebM link or uploaded /media/... path).
+      Played in the room while this lot is being bid on, instead of the emoji. */
+  videoUrl?: string;
+  /** Optional product image link; used when there is no video. */
+  imageUrl?: string;
   hue: number;
   startPrice: number;
   currentBid: number;
