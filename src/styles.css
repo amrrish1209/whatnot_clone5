@@ -662,3 +662,39 @@ footer { background: #0b0b0f; border-top: 1px solid #1c1c22; }
 .mobile-nav-icon.nav-avatar { font-size: 1rem; }
 .toast { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
 /* Phone-width app column everywhere (mobile-first layout, ?app=1 entry). */
+
+/* ---------- Native phone-app shell ---------- */
+.pwa-install-banner {
+  display: flex; align-items: center; gap: 10px;
+  margin: 10px 12px 0; padding: 12px 14px;
+  background: #17171c; border: 1px solid #3d1e2b; border-radius: 16px;
+}
+.pwa-install-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.pwa-install-text span { color: #c9cdd4; font-size: 0.82rem; line-height: 1.35; }
+.pwa-install-close {
+  background: none; border: 0; color: #c9cdd4; font-size: 1rem;
+  padding: 6px; line-height: 1; flex: none;
+}
+@media (min-width: 641px) {
+  .pwa-install-banner { display: none !important; }
+}
+@media (max-width: 640px) {
+  html, body { height: 100%; }
+  body {
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .app { min-height: 100dvh; box-shadow: none; }
+  .topbar { padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
+  button, .chip, input, select, a { touch-action: manipulation; }
+  .mobile-nav {
+    background: rgba(11, 11, 15, 0.96);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+}
+@media (display-mode: standalone) {
+  body { overscroll-behavior-y: none; }
+  .pwa-install-banner { display: none !important; }
+  .topbar { padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
+}
