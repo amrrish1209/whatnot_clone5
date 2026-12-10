@@ -69,7 +69,7 @@ export type PaymentMethodRaw = {
 export type FeedRoom = { stream: StreamRaw; products: ProductRaw[] };
 
 export function apiBase(): string {
-  const fromEnv = process.env.EXPO_PUBLIC_API_URL;
+  const fromEnv = (process.env.EXPO_PUBLIC_API_URL || '').trim();
   if (fromEnv) return fromEnv.replace(/\/$/, '');
   const hostUri = Constants.expoConfig?.hostUri as string | undefined;
   const host = hostUri?.split(':')[0];

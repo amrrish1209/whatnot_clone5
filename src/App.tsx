@@ -63,7 +63,7 @@ const incrementFor = (amount: number) =>
   amount < 20 ? 1 : amount < 100 ? 2 : amount < 300 ? 5 : 10;
 
 /* ------------------------- Backend API (FastAPI) ------------------------- */
-const API_URL: string = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API_URL: string = (import.meta.env.VITE_API_URL || '').trim().replace(/\/$/, '') || 'http://localhost:8000';
 
 class ApiError extends Error {
   status: number;
