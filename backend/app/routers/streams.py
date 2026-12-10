@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.events import feed_manager, stream_payload
-from app.models import Role, Stream, StreamStatus, User, utcnow
+from app.models import Bid, Order, Product, Role, Stream, StreamStatus, User, utcnow
 from app.schemas import StreamCreate, StreamOut, StreamStatusUpdate
 from app.security import require_role
 
@@ -73,3 +73,30 @@ def update_stream_status(
     db.refresh(stream)
     feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})
     return stream
+
+
+@router.delete("/{stream_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_stream(
+    stream_id: int,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Delete a room and its lots/bids/orders (room owner seller only).
+
+    Children are removed explicitly (orders, then bids, then products)
+    so no FK ordering issues arise; the row is gone from the feed.
+    """
+    stream = get_stream_or_404(db, stream_id)
+    if stream.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this stream")
+    payload = stream_payload(stream)
+    for order in db.scalars(select(Order).where(Order.stream_id == stream.id)).all():
+        db.delete(order)
+    for bid in db.scalars(select(Bid).where(Bid.stream_id == stream.id)).all():
+        db.delete(bid)
+    for product in db.scalars(select(Product).where(Product.stream_id == stream.id)).all():
+        db.delete(product)
+    db.delete(stream)
+    db.commit()
+    feed_manager.publish({"type": "stream_updated", "stream": payload})
+    return None
