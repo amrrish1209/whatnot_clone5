@@ -62,6 +62,18 @@ class StreamStatusUpdate(BaseModel):
     status: StreamStatus
 
 
+class LiveKitTokenOut(BaseModel):
+    """Short-lived LiveKit join token + the WebSocket URL to connect to."""
+
+    token: str
+    ws_url: str
+    room_name: str
+    identity: str
+    participant_role: str  # "publisher" (owning seller) | "viewer" (buyer)
+    can_publish: bool
+    can_subscribe: bool
+
+
 class StreamOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

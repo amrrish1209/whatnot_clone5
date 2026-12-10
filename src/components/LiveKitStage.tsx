@@ -1,0 +1,234 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Room, RoomEvent, Track } from 'livekit-client';
+
+type LiveKitToken = {
+  token: string;
+  ws_url: string;
+  room_name: string;
+  identity: string;
+  participant_role: 'publisher' | 'viewer';
+  can_publish: boolean;
+  can_subscribe: boolean;
+};
+
+type Status = 'idle' | 'connecting' | 'live' | 'unavailable';
+
+/**
+ * Live WebRTC stage for a room (LiveKit).
+ *
+ * - The owning seller ("publisher") must click "Start camera & go live"
+ *   (camera/mic permission needs a user gesture), then publishes their
+ *   camera + microphone and sees a local preview with mute toggles.
+ * - Buyers ("viewers") connect automatically, subscribe-only, and see
+ *   the seller's video as soon as a video track arrives.
+ * - If LiveKit is not configured on the backend (token endpoint 503),
+ *   the stream has ended, or anything fails, the caller's `fallback`
+ *   (product video / image / emoji stage) is rendered instead, so the
+ *   existing auction room keeps working with no keys set.
+ */
+export default function LiveKitStage(props: {
+  /** Backend stream id; undefined for local/demo rooms. */
+  streamId?: number;
+  /** App JWT used to request the LiveKit token. */
+  authToken: string | null;
+  /** True only for the seller who owns this room. */
+  isPublisher: boolean;
+  enabled: boolean;
+  apiUrl: string;
+  title: string;
+  fallback: ReactNode;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const roomRef = useRef<Room | null>(null);
+  const [status, setStatus] = useState<Status>('idle');
+  const [hasVideo, setHasVideo] = useState(false);
+  const [camOn, setCamOn] = useState(true);
+  const [micOn, setMicOn] = useState(true);
+  const [error, setError] = useState('');
+  // Viewers connect on mount; publishers wait for the explicit click so
+  // the browser's camera/mic prompt is tied to a user gesture.
+  const [started, setStarted] = useState(!props.isPublisher);
+
+  useEffect(() => {
+    if (!props.isPublisher) setStarted(true);
+  }, [props.isPublisher]);
+
+  useEffect(() => {
+    if (!props.enabled || !props.streamId || !props.authToken || !started) {
+      setStatus('idle');
+      return;
+    }
+    let cancelled = false;
+    let room: Room | null = null;
+
+    const connect = async () => {
+      setStatus('connecting');
+      setError('');
+      try {
+        const res = await fetch(`${props.apiUrl}/streams/${props.streamId}/livekit-token`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${props.authToken}` },
+        });
+        const data = (await res.json().catch(() => null)) as LiveKitToken | { detail?: string } | null;
+        // 503 = no LiveKit keys on the server; 409 = not live / ended.
+        // Both quietly fall back to the product-video stage.
+        if (res.status === 503 || res.status === 409) {
+          if (!cancelled) setStatus('unavailable');
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(
+            data && 'detail' in data && typeof data.detail === 'string'
+              ? data.detail
+              : `Live video unavailable (${res.status})`,
+          );
+        }
+        if (cancelled) return;
+        const tokenData = data as LiveKitToken;
+
+        room = new Room({ adaptiveStream: true, dynacast: true });
+        roomRef.current = room;
+
+        room.on(RoomEvent.TrackSubscribed, (track) => {
+          if (track.kind === Track.Kind.Video) {
+            if (videoRef.current) track.attach(videoRef.current);
+            setHasVideo(true);
+          } else if (audioRef.current) {
+            track.attach(audioRef.current);
+          }
+        });
+        room.on(RoomEvent.TrackUnsubscribed, (track) => {
+          if (track.kind === Track.Kind.Video) {
+            if (videoRef.current) track.detach(videoRef.current);
+            setHasVideo(false);
+          }
+        });
+        if (props.isPublisher) {
+          room.on(RoomEvent.LocalTrackPublished, (publication) => {
+            if (publication.source === Track.Source.Camera && publication.track && videoRef.current) {
+              publication.track.attach(videoRef.current);
+              setHasVideo(true);
+              setCamOn(true);
+            }
+            if (publication.source === Track.Source.Microphone) setMicOn(true);
+          });
+          room.on(RoomEvent.LocalTrackUnpublished, (publication) => {
+            if (publication.source === Track.Source.Camera) {
+              setHasVideo(false);
+              setCamOn(false);
+            }
+            if (publication.source === Track.Source.Microphone) setMicOn(false);
+          });
+        }
+
+        await room.connect(tokenData.ws_url, tokenData.token);
+        if (cancelled) {
+          await room.disconnect();
+          return;
+        }
+        if (props.isPublisher) {
+          await room.localParticipant.setCameraEnabled(true);
+          await room.localParticipant.setMicrophoneEnabled(true);
+          setCamOn(true);
+          setMicOn(true);
+        }
+        if (!cancelled) setStatus('live');
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Could not connect live video');
+          setStatus('unavailable');
+        }
+      }
+    };
+
+    void connect();
+    return () => {
+      cancelled = true;
+      if (roomRef.current === room) roomRef.current = null;
+      void room?.disconnect().catch(() => {});
+      setHasVideo(false);
+    };
+  }, [props.enabled, props.streamId, props.authToken, props.isPublisher, props.apiUrl, started]);
+
+  const toggleCamera = async () => {
+    const room = roomRef.current;
+    if (!room) return;
+    const next = !camOn;
+    await room.localParticipant.setCameraEnabled(next);
+    setCamOn(next);
+  };
+  const toggleMic = async () => {
+    const room = roomRef.current;
+    if (!room) return;
+    const next = !micOn;
+    await room.localParticipant.setMicrophoneEnabled(next);
+    setMicOn(next);
+  };
+
+  if (!props.enabled || !props.streamId || !props.authToken) {
+    return <>{props.fallback}</>;
+  }
+
+  // Publisher gate: show the product stage plus a Start button until
+  // the seller explicitly asks to turn their camera on.
+  if (props.isPublisher && !started) {
+    return (
+      <div className="stage-video-wrap lk-stage-wrap">
+        {props.fallback}
+        <div className="lk-overlay">
+          <button className="btn yellow lk-start" onClick={() => setStarted(true)}>
+            🎥 Start camera &amp; go live
+          </button>
+          <span className="lk-overlay-note">Buyers in this room will see your camera here.</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'unavailable') {
+    return (
+      <>
+        {props.fallback}
+        {error && (
+          <p className="lk-error-inline">
+            Live camera unavailable: {error}. Showing the product video instead.
+          </p>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="stage-video-wrap lk-stage-wrap">
+      <video
+        ref={videoRef}
+        className={'stage-video lk-video' + (props.isPublisher ? ' lk-local' : '')}
+        autoPlay
+        playsInline
+        muted={props.isPublisher}
+        aria-label={props.title}
+      />
+      <audio ref={audioRef} className="lk-audio" autoPlay />
+      <span className="live-video-badge">
+        {status === 'live' ? (props.isPublisher ? '● YOU ARE LIVE' : '● LIVE · WEBRTC') : 'Connecting…'}
+      </span>
+      {status === 'live' && !hasVideo && (
+        <div className="lk-waiting">
+          {props.isPublisher ? 'Camera starting…' : 'Connected — waiting for the seller’s camera…'}
+        </div>
+      )}
+      {status !== 'live' && <div className="lk-waiting">Connecting live video…</div>}
+      {props.isPublisher && status === 'live' && (
+        <div className="lk-controls">
+          <button type="button" onClick={() => void toggleMic()}>
+            🎤 Mic {micOn ? 'on' : 'off'}
+          </button>
+          <button type="button" onClick={() => void toggleCamera()}>
+            🎥 Camera {camOn ? 'on' : 'off'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
