@@ -155,6 +155,34 @@ def _apply_product_image(product: Product) -> None:
         product.image_url = ""
 
 
+def repair_sample_images(session_factory) -> int:
+    """Recreate missing self-hosted sample copies (e.g. after a redeploy
+    wiped the ephemeral uploads folder). Sample files ship with the repo,
+    so this is instant and needs no network. Returns the repaired count."""
+    db = session_factory()
+    try:
+        repaired = 0
+        products = db.scalars(
+            select(Product).where(Product.image_url.startswith("/media/ai/"))
+        ).all()
+        for product in products:
+            local = UPLOAD_DIR / product.image_url.removeprefix("/media/")
+            if local.is_file():
+                continue
+            sample = find_sample_image(product.title, product.category, product.description)
+            if sample is None:
+                continue
+            try:
+                local.parent.mkdir(parents=True, exist_ok=True)
+                local.write_bytes(sample.read_bytes())
+                repaired += 1
+            except OSError:
+                logger.warning("Could not restore sample image for product %s", product.id)
+        return repaired
+    finally:
+        db.close()
+
+
 # ------------------------------------------------------------------ products
 
 
@@ -243,8 +271,14 @@ def backfill_stream_images(
     ).all()
     updated: list[int] = []
     for product in products:
-        if (product.image_url or "").strip():
+        img = (product.image_url or "").strip()
+        if img.startswith("/media/ai/") and (UPLOAD_DIR / img.removeprefix("/media/")).is_file():
             continue
+        if img and not img.startswith("/media/ai/"):
+            continue
+        # Blank, or a self-hosted copy lost when a redeploy wiped the
+        # ephemeral uploads folder: refill/repair it (sample copy, real
+        # card scan, or regenerated AI image).
         _apply_product_image(product)
         if (product.image_url or "").strip():
             updated.append(product.id)

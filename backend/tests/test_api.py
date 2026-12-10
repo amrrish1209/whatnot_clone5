@@ -806,6 +806,53 @@ def test_backfill_stream_images_fills_blank_products(client, accounts, monkeypat
         assert saved.is_file()
     finally:
         saved.unlink(missing_ok=True)
+
+
+def test_backfill_repairs_missing_self_hosted_files(client, accounts, monkeypatch):
+    """Redeploys wipe ephemeral uploads: backfill must recreate lost
+    /media/ai copies (sample copy, or regenerated AI image)."""
+    from app.config import settings
+    from app.imagegen import SAMPLE_DIR
+    from app.routers.media import UPLOAD_DIR
+
+    seller_token, _ = accounts["seller"]
+    stream = _make_stream(client, seller_token)
+
+    # Products pointing at self-hosted files that do not exist (lost copies).
+    ids = {}
+    for key, body in {
+        "sample": {"title": "Red sports car", "category": "Cars",
+                   "description": "Fast luxury sports car",
+                   "image_url": "/media/ai/product-999999.jpg", "starting_price": "9000"},
+        "ai": {"title": "Nike Air shoes", "category": "Shoes",
+               "description": "Colorful Nike Air shoes",
+               "image_url": "/media/ai/product-999998.jpg", "starting_price": "60"},
+    }.items():
+        r = client.post(f"/streams/{stream['id']}/products", json=body, headers=auth(seller_token))
+        assert r.status_code == 201, r.text
+        ids[key] = r.json()["id"]
+
+    fake_ai = _fake_jpeg(768, 768)
+    monkeypatch.setattr(settings, "AI_IMAGE_PREFETCH", True)
+    monkeypatch.setattr("app.routers.auction.fetch_generated_image", lambda *a, **k: fake_ai)
+
+    saved = [
+        UPLOAD_DIR / "ai" / f"product-{ids['sample']}.jpg",
+        UPLOAD_DIR / "ai" / f"product-{ids['ai']}.jpg",
+    ]
+    try:
+        r = client.post(f"/streams/{stream['id']}/backfill-images", headers=auth(seller_token))
+        assert r.status_code == 200, r.text
+        assert {ids["sample"], ids["ai"]} <= set(r.json()["updated"])
+
+        products = {p["id"]: p for p in client.get(f"/streams/{stream['id']}/products").json()}
+        assert products[ids["sample"]]["image_url"] == f"/media/ai/product-{ids['sample']}.jpg"
+        assert saved[0].read_bytes() == (SAMPLE_DIR / "cars-sports-car.jpg").read_bytes()
+        assert products[ids["ai"]]["image_url"] == f"/media/ai/product-{ids['ai']}.jpg"
+        assert saved[1].read_bytes() == fake_ai
+    finally:
+        for path in saved:
+            path.unlink(missing_ok=True)
 # ---------------------------------------------------------------- LiveKit
 
 LK_SECRET = "test-livekit-secret-at-least-32-bytes"
