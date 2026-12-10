@@ -25,6 +25,15 @@ class Settings(BaseSettings):
     STRIPE_PUBLISHABLE_KEY: str = ""
     PAYMENTS_CURRENCY: str = "gbp"
 
+    # Automatic AI product images (Pollinations.ai, no API key needed).
+    # When a seller queues a product without an image_url, the backend
+    # stores a generated-image URL built from the title/category (see
+    # app/imagegen.py). Set AI_PRODUCT_IMAGES=false to disable.
+    AI_PRODUCT_IMAGES: bool = True
+    POLLINATIONS_BASE_URL: str = "https://image.pollinations.ai/prompt"
+    AI_IMAGE_WIDTH: int = 1024
+    AI_IMAGE_HEIGHT: int = 1024
+
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]

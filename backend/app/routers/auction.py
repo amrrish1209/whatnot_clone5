@@ -29,7 +29,9 @@ from app.schemas import (
     ProductOut,
     ProductStatusUpdate,
 )
+from app.config import settings
 from app.events import feed_manager, product_payload
+from app.imagegen import product_image_url
 from app.payments import charge_winner, has_payment_method
 from app.security import get_current_user, require_role
 
@@ -124,6 +126,18 @@ def create_product(
     )
     db.add(product)
     try:
+        db.flush()  # assign the product id, used as the image seed
+        if settings.AI_PRODUCT_IMAGES and not (payload.image_url or "").strip():
+            product.image_url = product_image_url(
+                payload.title,
+                product.category,
+                payload.description,
+                payload.condition,
+                seed=product.id,
+                base_url=settings.POLLINATIONS_BASE_URL,
+                width=settings.AI_IMAGE_WIDTH,
+                height=settings.AI_IMAGE_HEIGHT,
+            )
         db.commit()
     except IntegrityError:
         db.rollback()

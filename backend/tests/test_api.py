@@ -387,7 +387,10 @@ def test_product_video_url_and_upload(client, accounts):
     assert r.status_code == 201, r.text
     product = r.json()
     assert product["video_url"] == "https://example.com/product.mp4"
-    assert product["image_url"] == ""
+    # No image supplied -> automatic AI image (Pollinations) is generated.
+    assert product["image_url"].startswith("https://image.pollinations.ai/prompt/")
+    assert "Video+demo+lot" in product["image_url"]
+    assert len(product["image_url"]) <= 500
 
     # Owner can attach/replace media afterwards; buyers cannot.
     r = client.patch(
@@ -425,3 +428,87 @@ def test_product_video_url_and_upload(client, accounts):
         headers=auth(buyer_token),
     )
     assert r.status_code == 403
+
+
+def _make_stream(client, seller_token, title="AI Image Show"):
+    r = client.post(
+        "/streams",
+        json={"title": title, "category": "Collectibles"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_product_without_image_gets_ai_image(client, accounts):
+    seller_token, _ = accounts["seller"]
+    stream = _make_stream(client, seller_token)
+    r = client.post(
+        f"/streams/{stream['id']}/products",
+        json={
+            "title": "Pikachu Trading Card",
+            "category": "Trading Cards",
+            "description": "Holographic rare card, near mint",
+            "condition": "Excellent",
+            "starting_price": "25.00",
+        },
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    product = r.json()
+    url = product["image_url"]
+    assert url.startswith("https://image.pollinations.ai/prompt/")
+    assert "Pikachu+Trading+Card" in url
+    assert "nologo=true" in url
+    assert f"seed={product['id']}" in url
+    assert len(url) <= 500
+
+
+def test_product_with_image_keeps_seller_image(client, accounts):
+    seller_token, _ = accounts["seller"]
+    stream = _make_stream(client, seller_token)
+    r = client.post(
+        f"/streams/{stream['id']}/products",
+        json={
+            "title": "Seller Photo Lot",
+            "image_url": "https://example.com/seller-photo.jpg",
+            "starting_price": "10.00",
+        },
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["image_url"] == "https://example.com/seller-photo.jpg"
+
+
+def test_product_blank_image_url_gets_ai_image(client, accounts):
+    seller_token, _ = accounts["seller"]
+    stream = _make_stream(client, seller_token)
+    for blank in ("", "   "):
+        r = client.post(
+            f"/streams/{stream['id']}/products",
+            json={"title": "Blank Image Lot", "image_url": blank, "starting_price": "10.00"},
+            headers=auth(seller_token),
+        )
+        assert r.status_code == 201, r.text
+        assert r.json()["image_url"].startswith("https://image.pollinations.ai/prompt/")
+
+
+def test_ai_image_prompt_and_url_helpers():
+    from app.imagegen import build_product_image_prompt, pollinations_image_url, product_image_url
+
+    prompt = build_product_image_prompt(
+        "Retro High Chicago UK 9", "Sneakers", "Classic 2015 reissue", "Excellent"
+    )
+    assert "Retro High Chicago UK 9" in prompt
+    assert "Sneakers product photo" in prompt
+    assert "Excellent condition" in prompt
+
+    url = product_image_url("A", "B", "C", "D", seed=7, base_url="https://image.pollinations.ai/prompt")
+    assert url.startswith("https://image.pollinations.ai/prompt/")
+    assert "seed=7" in url
+
+    # Very long titles still fit the 500-char image_url column.
+    long_url = pollinations_image_url(
+        "word " * 200, seed=1, base_url="https://image.pollinations.ai/prompt"
+    )
+    assert len(long_url) <= 500
