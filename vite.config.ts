@@ -26,8 +26,16 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
-        navigateFallback: 'index.html',
+        // Never precache index.html: a stale cached page references hashed
+        // JS/CSS files that no longer exist after a deploy, leaving the
+        // app unstyled. HTML always comes from the network (must-revalidate);
+        // only content-hashed assets are precached. New service workers
+        // activate and claim clients immediately (see main.tsx reload).
+        globPatterns: ['**/*.{js,css,svg,png,ico}'],
+        navigateFallback: null,
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
       },
     }),
   ],

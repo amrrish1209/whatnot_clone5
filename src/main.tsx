@@ -21,6 +21,16 @@ registerSW({
   },
 });
 
+// When a new service worker takes control (skipWaiting), reload once so
+// this tab switches to the fresh HTML/assets instead of the old shell.
+let swRefreshing = false;
+navigator.serviceWorker?.addEventListener('controllerchange', () => {
+  if (!swRefreshing) {
+    swRefreshing = true;
+    window.location.reload();
+  }
+});
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <App />
