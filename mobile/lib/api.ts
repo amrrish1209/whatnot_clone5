@@ -91,24 +91,43 @@ export async function apiJson<T>(
   path: string,
   opts: { method?: string; body?: unknown; token?: string | null } = {},
 ): Promise<T> {
-  const res = await fetch(`${apiBase()}${path}`, {
-    method: opts.method ?? 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
-    },
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const detail = (data as { detail?: unknown } | null)?.detail;
-    let message = `Request failed (${res.status})`;
-    if (typeof detail === 'string') message = detail;
-    else if (Array.isArray(detail))
-      message = detail.map((d) => (d as { msg?: string })?.msg ?? 'Invalid input').join('; ');
-    throw new ApiError(res.status, message);
+  const method = opts.method ?? 'GET';
+  // Retry network failures with backoff for reads and auth/payment calls
+  // (covers free-tier backends waking from sleep). Other POSTs are not
+  // retried, to avoid duplicating bids/orders.
+  const retryable =
+    method === 'GET' || path.startsWith('/auth/') || path.startsWith('/payments/');
+  const maxAttempts = retryable ? 6 : 1;
+  const delays = [0, 2000, 4000, 8000, 13000, 18000];
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, delays[attempt] ?? 5000));
+    let res: Response;
+    try {
+      res = await fetch(`${apiBase()}${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+        },
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+    } catch (err) {
+      lastError = err;
+      continue;
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const detail = (data as { detail?: unknown } | null)?.detail;
+      let message = `Request failed (${res.status})`;
+      if (typeof detail === 'string') message = detail;
+      else if (Array.isArray(detail))
+        message = detail.map((d) => (d as { msg?: string })?.msg ?? 'Invalid input').join('; ');
+      throw new ApiError(res.status, message);
+    }
+    return data as T;
   }
-  return data as T;
+  throw lastError;
 }
 
 export async function fetchFeed(): Promise<FeedRoom[]> {

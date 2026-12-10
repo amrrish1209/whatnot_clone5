@@ -88,23 +88,42 @@ class ApiError extends Error {
 }
 
 async function apiJson<T>(path: string, opts: { method?: string; body?: unknown; token?: string | null } = {}): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
-    method: opts.method ?? 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
-    },
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const detail = (data as { detail?: unknown } | null)?.detail;
-    let message = `Request failed (${res.status})`;
-    if (typeof detail === 'string') message = detail;
-    else if (Array.isArray(detail)) message = detail.map((d) => (d as { msg?: string })?.msg ?? 'Invalid input').join('; ');
-    throw new ApiError(res.status, message);
+  const method = opts.method ?? 'GET';
+  // Network failures (e.g. free-tier backend still waking up) are retried
+  // with backoff for reads and auth/payment calls. Other POSTs (bids,
+  // orders) are not retried, to avoid duplicating a request whose
+  // response was lost after the server processed it.
+  const retryable = method === 'GET' || path.startsWith('/auth/') || path.startsWith('/payments/');
+  const maxAttempts = retryable ? 6 : 1;
+  const delays = [0, 2000, 4000, 8000, 13000, 18000]; // ~45s total: covers free-tier spin-up
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, delays[attempt] ?? 5000));
+    let res: Response;
+    try {
+      res = await fetch(`${API_URL}${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+        },
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+    } catch (err) {
+      lastError = err;
+      continue;
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const detail = (data as { detail?: unknown } | null)?.detail;
+      let message = `Request failed (${res.status})`;
+      if (typeof detail === 'string') message = detail;
+      else if (Array.isArray(detail)) message = detail.map((d) => (d as { msg?: string })?.msg ?? 'Invalid input').join('; ');
+      throw new ApiError(res.status, message);
+    }
+    return data as T;
   }
-  return data as T;
+  throw lastError;
 }
 
 const emojiForCategory = (cat: string) => {
@@ -444,7 +463,7 @@ export default function App() {
         refreshBackendOrders();
       })
       .catch((err) => {
-        setToast(err instanceof ApiError ? err.message : 'Backend unreachable — is the API running on :8000?');
+        setToast(err instanceof ApiError ? err.message : 'Backend unreachable right now — if the server was asleep, wait a minute and try again.');
       });
   };
 
@@ -654,7 +673,7 @@ export default function App() {
                   return;
                 }
               } catch (err) {
-                setToast(err instanceof ApiError ? err.message : 'Backend unreachable — is the API running on :8000?');
+                setToast(err instanceof ApiError ? err.message : 'Backend unreachable right now — if the server was asleep, wait a minute and try again.');
                 return;
               }
             } else {
@@ -1266,7 +1285,7 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, go }: {
       onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, role: m.role });
       setProfileMsg('Profile saved.');
     } catch (err) {
-      setProfileErr(err instanceof ApiError ? err.message : 'Backend unreachable — is the API running on :8000?');
+      setProfileErr(err instanceof ApiError ? err.message : 'Backend unreachable right now — if the server was asleep, wait a minute and try again.');
     } finally {
       setBusyProfile(false);
     }
@@ -1288,7 +1307,7 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, go }: {
       setPwMsg('Password changed.');
       setCurPw(''); setNewPw(''); setConfirmPw('');
     } catch (err) {
-      setPwErr(err instanceof ApiError ? err.message : 'Backend unreachable — is the API running on :8000?');
+      setPwErr(err instanceof ApiError ? err.message : 'Backend unreachable right now — if the server was asleep, wait a minute and try again.');
     } finally {
       setBusyPw(false);
     }
@@ -1369,7 +1388,7 @@ function PaymentMethodsPanel({ token }: { token: string | null }) {
       await apiJson('/payments/method', { method: 'POST', body: { payment_method_id: cardKind, set_as_default: true }, token });
       loadMethods();
     } catch (err) {
-      setPayError(err instanceof ApiError ? err.message : 'Backend unreachable — is the API running on :8000?');
+      setPayError(err instanceof ApiError ? err.message : 'Backend unreachable right now — if the server was asleep, wait a minute and try again.');
     } finally {
       setBusy(false);
     }
@@ -1577,7 +1596,7 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
       if (err instanceof ApiError) {
         setError(err.message);
       } else {
-        setError(`Cannot reach the backend at ${API_URL}. Start the API (uvicorn on :8000) and try again.`);
+        setError('Cannot reach the backend right now. If the server was asleep (free tier), wait about a minute and try again.');
       }
     } finally {
       setBusy(false);
