@@ -33,6 +33,13 @@ class Settings(BaseSettings):
     POLLINATIONS_BASE_URL: str = "https://image.pollinations.ai/prompt"
     AI_IMAGE_WIDTH: int = 1024
     AI_IMAGE_HEIGHT: int = 1024
+    # Fetch the generated image once at creation and self-host it under
+    # /media/ai/... so viewers never hit Pollinations' busy queue.
+    # Set AI_IMAGE_PREFETCH=false to only store the Pollinations URL.
+    AI_IMAGE_PREFETCH: bool = True
+    AI_IMAGE_FETCH_ATTEMPTS: int = 3
+    AI_IMAGE_FETCH_TIMEOUT_SECONDS: float = 25.0
+    AI_IMAGE_RETRY_DELAY_SECONDS: float = 4.0
 
     @property
     def cors_origins(self) -> list[str]:

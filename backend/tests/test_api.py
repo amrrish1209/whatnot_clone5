@@ -16,6 +16,10 @@ from app.main import app
 
 @pytest.fixture(scope="module")
 def client():
+    # Tests store the Pollinations URL only; they must not hit the network.
+    from app.config import settings
+
+    settings.AI_IMAGE_PREFETCH = False
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -512,3 +516,99 @@ def test_ai_image_prompt_and_url_helpers():
         "word " * 200, seed=1, base_url="https://image.pollinations.ai/prompt"
     )
     assert len(long_url) <= 500
+
+
+def _fake_jpeg(width: int, height: int) -> bytes:
+    """Minimal JPEG header (SOF0) + padding — enough for the dimension parser."""
+    return (
+        b"\xff\xd8\xff\xc0\x00\x11\x08"
+        + height.to_bytes(2, "big")
+        + width.to_bytes(2, "big")
+        + b"\x00" * 2048
+    )
+
+
+def test_image_dimensions_and_placeholder_detection():
+    from app.imagegen import image_dimensions, is_placeholder_image
+
+    assert image_dimensions(_fake_jpeg(768, 768)) == (768, 768)
+    assert image_dimensions(_fake_jpeg(1024, 576)) == (1024, 576)
+    assert is_placeholder_image(_fake_jpeg(1024, 576))
+    assert not is_placeholder_image(_fake_jpeg(768, 768))
+    assert image_dimensions(b"not an image") is None
+    assert not is_placeholder_image(b"not an image")
+
+
+def test_fetch_generated_image_retries_past_busy_placeholder():
+    from app.imagegen import fetch_generated_image
+
+    calls = []
+
+    def transport(url, timeout):
+        calls.append(url)
+        if len(calls) < 3:
+            return 200, "image/jpeg", _fake_jpeg(1024, 576)  # busy placeholder
+        return 200, "image/jpeg", _fake_jpeg(768, 768)
+
+    data = fetch_generated_image(
+        "https://image.pollinations.ai/prompt/x", attempts=3, timeout=1, delay=0, transport=transport
+    )
+    assert data == _fake_jpeg(768, 768)
+    assert len(calls) == 3
+
+
+def test_fetch_generated_image_gives_up_when_always_busy():
+    from app.imagegen import fetch_generated_image
+
+    def transport(url, timeout):
+        return 200, "image/jpeg", _fake_jpeg(1024, 576)
+
+    assert (
+        fetch_generated_image("https://x/y", attempts=2, timeout=1, delay=0, transport=transport)
+        is None
+    )
+
+
+def test_product_without_image_self_hosts_generated_image(client, accounts, monkeypatch):
+    from app.config import settings
+    from app.routers.media import UPLOAD_DIR
+
+    fake = _fake_jpeg(768, 768)
+    monkeypatch.setattr(settings, "AI_IMAGE_PREFETCH", True)
+    monkeypatch.setattr("app.routers.auction.fetch_generated_image", lambda *a, **k: fake)
+
+    seller_token, _ = accounts["seller"]
+    stream = _make_stream(client, seller_token)
+    saved = None
+    try:
+        r = client.post(
+            f"/streams/{stream['id']}/products",
+            json={"title": "Self Hosted Lot", "starting_price": "10.00"},
+            headers=auth(seller_token),
+        )
+        assert r.status_code == 201, r.text
+        product = r.json()
+        assert product["image_url"] == f"/media/ai/product-{product['id']}.jpg"
+        saved = UPLOAD_DIR / "ai" / f"product-{product['id']}.jpg"
+        assert saved.read_bytes() == fake
+    finally:
+        if saved is not None:
+            saved.unlink(missing_ok=True)
+
+
+def test_product_image_busy_fallback_to_blank(client, accounts, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "AI_IMAGE_PREFETCH", True)
+    monkeypatch.setattr("app.routers.auction.fetch_generated_image", lambda *a, **k: None)
+
+    seller_token, _ = accounts["seller"]
+    stream = _make_stream(client, seller_token)
+    r = client.post(
+        f"/streams/{stream['id']}/products",
+        json={"title": "Busy Lot", "starting_price": "10.00"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    # No busy placeholder is ever stored/shown: blank -> emoji tile in the UI.
+    assert r.json()["image_url"] == ""
