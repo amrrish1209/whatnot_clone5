@@ -33,7 +33,7 @@ from app.schemas import (
 )
 from app.config import settings
 from app.events import feed_manager, product_payload
-from app.imagegen import fetch_generated_image, product_image_url
+from app.imagegen import fetch_generated_image, find_sample_image, product_image_url
 from app.payments import charge_winner, has_payment_method
 from app.routers.media import UPLOAD_DIR
 from app.security import get_current_user, require_role
@@ -130,46 +130,62 @@ def create_product(
     )
     db.add(product)
     try:
-        db.flush()  # assign the product id, used as the image seed
+        db.flush()  # assign the product id (used in the saved image filename)
         if settings.AI_PRODUCT_IMAGES and not (payload.image_url or "").strip():
-            generated_url = product_image_url(
-                payload.title,
-                product.category,
-                payload.description,
-                payload.condition,
-                seed=product.id,
-                base_url=settings.POLLINATIONS_BASE_URL,
-                width=settings.AI_IMAGE_WIDTH,
-                height=settings.AI_IMAGE_HEIGHT,
-            )
-            product.image_url = generated_url
-            if settings.AI_IMAGE_PREFETCH:
-                # Fetch + self-host once, so viewers never see Pollinations'
-                # "busy" placeholder. Still busy after retries -> blank
-                # (the UI shows an emoji tile) rather than the placeholder.
-                data = fetch_generated_image(
-                    generated_url,
-                    attempts=settings.AI_IMAGE_FETCH_ATTEMPTS,
-                    timeout=settings.AI_IMAGE_FETCH_TIMEOUT_SECONDS,
-                    delay=settings.AI_IMAGE_RETRY_DELAY_SECONDS,
+            stored = False
+            sample = find_sample_image(payload.title, product.category, payload.description)
+            if sample is not None:
+                # Stored sample for these typed words: reuse it instantly
+                # instead of waiting for a fresh generation.
+                try:
+                    ai_dir = UPLOAD_DIR / "ai"
+                    ai_dir.mkdir(parents=True, exist_ok=True)
+                    (ai_dir / f"product-{product.id}.jpg").write_bytes(sample.read_bytes())
+                    product.image_url = f"/media/ai/product-{product.id}.jpg"
+                    stored = True
+                except OSError:
+                    logger.warning("Could not reuse sample image for product %s", product.id)
+            if not stored:
+                # Stable prompt-based seed: the same typed words reuse the
+                # already-generated (cached) Pollinations image on repeats.
+                generated_url = product_image_url(
+                    payload.title,
+                    product.category,
+                    payload.description,
+                    payload.condition,
+                    seed=None,
+                    base_url=settings.POLLINATIONS_BASE_URL,
+                    width=settings.AI_IMAGE_WIDTH,
+                    height=settings.AI_IMAGE_HEIGHT,
                 )
-                if data:
-                    try:
-                        ai_dir = UPLOAD_DIR / "ai"
-                        ai_dir.mkdir(parents=True, exist_ok=True)
-                        (ai_dir / f"product-{product.id}.jpg").write_bytes(data)
-                        product.image_url = f"/media/ai/product-{product.id}.jpg"
-                    except OSError:
+                product.image_url = generated_url
+                if settings.AI_IMAGE_PREFETCH:
+                    # Fetch + self-host once, so viewers never see Pollinations'
+                    # "busy" placeholder. Still busy after retries -> blank
+                    # (the UI shows an emoji tile) rather than the placeholder.
+                    data = fetch_generated_image(
+                        generated_url,
+                        attempts=settings.AI_IMAGE_FETCH_ATTEMPTS,
+                        timeout=settings.AI_IMAGE_FETCH_TIMEOUT_SECONDS,
+                        delay=settings.AI_IMAGE_RETRY_DELAY_SECONDS,
+                    )
+                    if data:
+                        try:
+                            ai_dir = UPLOAD_DIR / "ai"
+                            ai_dir.mkdir(parents=True, exist_ok=True)
+                            (ai_dir / f"product-{product.id}.jpg").write_bytes(data)
+                            product.image_url = f"/media/ai/product-{product.id}.jpg"
+                        except OSError:
+                            logger.warning(
+                                "Could not save AI image for product %s; keeping generated URL",
+                                product.id,
+                            )
+                    else:
                         logger.warning(
-                            "Could not save AI image for product %s; keeping generated URL",
+                            "AI image generation busy/failed for product %s; leaving image blank",
                             product.id,
                         )
-                else:
-                    logger.warning(
-                        "AI image generation busy/failed for product %s; leaving image blank",
-                        product.id,
-                    )
-                    product.image_url = ""
+                        product.image_url = ""
         db.commit()
     except IntegrityError:
         db.rollback()

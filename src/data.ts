@@ -43,14 +43,15 @@ export type Room = {
 
 export const CATEGORIES = [
   'All',
-  'Trading Cards',
+  'Trending',
+  'Cars',
   'Comics',
-  'Sneakers',
-  'Fashion',
-  'Designer Toys',
-  'Coins & Money',
+  'Shoes',
+  'Dress',
+  'Toys',
+  'Coins',
+  'Money',
   'Beauty',
-  'Collectibles',
 ] as const;
 
 /** Seller-set auction length, in seconds (matches the backend WS default). */

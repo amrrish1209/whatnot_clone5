@@ -464,7 +464,15 @@ def test_product_without_image_gets_ai_image(client, accounts):
     assert url.startswith("https://image.pollinations.ai/prompt/")
     assert "Pikachu+Trading+Card" in url
     assert "nologo=true" in url
-    assert f"seed={product['id']}" in url
+    # Stable prompt-based seed: same typed words -> same cached image.
+    from app.imagegen import build_product_image_prompt, seed_for_prompt
+
+    expected_seed = seed_for_prompt(
+        build_product_image_prompt(
+            "Pikachu Trading Card", "Trading Cards", "Holographic rare card, near mint", "Excellent"
+        )
+    )
+    assert f"seed={expected_seed}" in url
     assert len(url) <= 500
 
 
@@ -612,3 +620,64 @@ def test_product_image_busy_fallback_to_blank(client, accounts, monkeypatch):
     assert r.status_code == 201, r.text
     # No busy placeholder is ever stored/shown: blank -> emoji tile in the UI.
     assert r.json()["image_url"] == ""
+
+
+def test_stable_seed_same_typed_words_same_url():
+    from app.imagegen import build_product_image_prompt, product_image_url, seed_for_prompt
+
+    args = ("Red sports car", "Cars", "Fast luxury sports car", "Excellent")
+    a = product_image_url(*args, seed=None, base_url="https://image.pollinations.ai/prompt")
+    b = product_image_url(*args, seed=None, base_url="https://image.pollinations.ai/prompt")
+    assert a == b
+    assert f"seed={seed_for_prompt(build_product_image_prompt(*args))}" in a
+    # Category prompt hints are included for the new shop categories.
+    assert "automotive vehicle car" in build_product_image_prompt(*args)
+    assert "footwear shoes sneakers" in build_product_image_prompt("Running shoes", "Shoes", "", "New")
+    assert "fashion dress clothing" in build_product_image_prompt("Summer dress", "Dress", "", "New")
+
+
+def test_find_sample_image_matches_typed_words():
+    from app.imagegen import find_sample_image
+
+    hit = find_sample_image("Red sports car", "Cars", "Fast luxury sports car")
+    assert hit is not None and hit.name == "cars-sports-car.jpg" and hit.is_file()
+    # Same words in the wrong category do not match.
+    assert find_sample_image("Red sports car", "Shoes", "Fast luxury sports car") is None
+    # Unknown words fall through to normal generation.
+    assert find_sample_image("Mystery item", "Cars", "nothing known") is None
+
+
+def test_product_with_sample_words_uses_stored_image_instantly(client, accounts, monkeypatch):
+    from app.config import settings
+    from app.imagegen import SAMPLE_DIR
+    from app.routers.media import UPLOAD_DIR
+
+    def boom(*a, **k):
+        raise AssertionError("fresh generation must not be called for a stored sample")
+
+    monkeypatch.setattr(settings, "AI_IMAGE_PREFETCH", True)
+    monkeypatch.setattr("app.routers.auction.fetch_generated_image", boom)
+
+    seller_token, _ = accounts["seller"]
+    stream = _make_stream(client, seller_token)
+    saved = None
+    try:
+        r = client.post(
+            f"/streams/{stream['id']}/products",
+            json={
+                "title": "Red sports car",
+                "category": "Cars",
+                "description": "Fast luxury sports car",
+                "condition": "Excellent",
+                "starting_price": "9000",
+            },
+            headers=auth(seller_token),
+        )
+        assert r.status_code == 201, r.text
+        product = r.json()
+        assert product["image_url"] == f"/media/ai/product-{product['id']}.jpg"
+        saved = UPLOAD_DIR / "ai" / f"product-{product['id']}.jpg"
+        assert saved.read_bytes() == (SAMPLE_DIR / "cars-sports-car.jpg").read_bytes()
+    finally:
+        if saved is not None:
+            saved.unlink(missing_ok=True)

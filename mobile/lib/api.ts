@@ -190,6 +190,10 @@ export function emojiFor(category: string, title = ''): string {
   if (c.includes('comic') || c.includes('charizard') || c.includes('card')) return '🃏';
   if (c.includes('coin')) return '🪙';
   if (c.includes('beauty') || c.includes('lip') || c.includes('skin')) return '💄';
+  if (c.includes('trend')) return '🔥';
+  if (c.includes('car') || c.includes('truck')) return '🚗'; // after the card check above
+  if (c.includes('dress')) return '👗';
+  if (c.includes('money') || c.includes('cash') || c.includes('banknote')) return '💵';
   if (c.includes('toy')) return '🧸';
   if (c.includes('fashion') || c.includes('cloth') || c.includes('jacket')) return '👕';
   if (c.includes('watch')) return '⌚';
@@ -208,14 +212,15 @@ export function colorFor(seed: string | number): string {
 
 export const CATEGORIES = [
   'All',
-  'Trading Cards',
+  'Trending',
+  'Cars',
   'Comics',
-  'Sneakers',
-  'Fashion',
-  'Designer Toys',
-  'Coins & Money',
+  'Shoes',
+  'Dress',
+  'Toys',
+  'Coins',
+  'Money',
   'Beauty',
-  'Collectibles',
 ];
 
 export const AUCTION_SECONDS = 30;

@@ -11,12 +11,74 @@ per product keeps the same image stable across loads.
 
 import struct
 import time
+import zlib
+from pathlib import Path
 from urllib.parse import quote_plus
 
 import httpx
 
 # Products.image_url is String(500); keep generated URLs comfortably under.
 MAX_IMAGE_URL_LEN = 490
+
+# Extra prompt words per shop category, so a typed title in that category
+# generates the right kind of picture (e.g. Cars -> a vehicle, not a toy car
+# model kit). Keys are the lowercase category names used by web/mobile.
+CATEGORY_HINTS = {
+    "trending": "trending popular product",
+    "cars": "automotive vehicle car",
+    "comics": "comic book artwork",
+    "shoes": "footwear shoes sneakers",
+    "dress": "fashion dress clothing",
+    "toys": "toy product",
+    "coins": "collectible coin currency",
+    "money": "paper money banknotes cash",
+    "beauty": "beauty cosmetics makeup",
+}
+
+# Pre-generated sample pictures stored in app/sample_images/. When a seller
+# types words matching a sample (in the same category), that stored image is
+# reused instantly — no waiting for a fresh generation. Each entry is
+# (category, keyword phrases matched against title+description, filename),
+# most specific first within each category.
+SAMPLE_DIR = Path(__file__).with_name("sample_images")
+SAMPLE_IMAGES = [
+    ("trending", ("viral",), "trending-viral.jpg"),
+    ("trending", ("gadget",), "trending-gadget.jpg"),
+    ("cars", ("sports car",), "cars-sports-car.jpg"),
+    ("cars", ("pickup truck", "truck"), "cars-pickup-truck.jpg"),
+    ("comics", ("spider-man", "spiderman"), "comics-spider-man.jpg"),
+    ("comics", ("batman",), "comics-batman.jpg"),
+    ("shoes", ("running shoes", "running shoe"), "shoes-running.jpg"),
+    ("shoes", ("white sneakers", "sneakers"), "shoes-white-sneakers.jpg"),
+    ("dress", ("evening dress", "gown"), "dress-evening.jpg"),
+    ("dress", ("summer dress", "floral dress"), "dress-summer.jpg"),
+    ("toys", ("lego", "castle"), "toys-lego-castle.jpg"),
+    ("toys", ("teddy bear",), "toys-teddy-bear.jpg"),
+    ("coins", ("gold coin",), "coins-gold.jpg"),
+    ("coins", ("silver coin",), "coins-silver.jpg"),
+    ("money", ("banknotes", "stack of money"), "money-stack.jpg"),
+    ("money", ("dollar", "cash"), "money-dollars.jpg"),
+    ("beauty", ("lipstick",), "beauty-lipstick.jpg"),
+    ("beauty", ("perfume",), "beauty-perfume.jpg"),
+]
+
+
+def find_sample_image(title: str, category: str, description: str = "") -> Path | None:
+    """Stored sample picture for this listing's words, or None."""
+    cat = category.strip().lower()
+    text = f"{title} {description}".lower()
+    for sample_cat, keywords, filename in SAMPLE_IMAGES:
+        if cat == sample_cat and any(k in text for k in keywords):
+            path = SAMPLE_DIR / filename
+            if path.is_file():
+                return path
+    return None
+
+
+def seed_for_prompt(prompt: str) -> int:
+    """Stable seed for a prompt: the same typed words reuse the cached
+    generated image at Pollinations instead of generating a new one."""
+    return zlib.crc32(prompt.encode("utf-8")) % 1_000_000
 
 
 def build_product_image_prompt(
@@ -29,6 +91,9 @@ def build_product_image_prompt(
     parts = [title.strip()]
     if category.strip():
         parts.append(f"{category.strip()} product photo")
+        hint = CATEGORY_HINTS.get(category.strip().lower())
+        if hint:
+            parts.append(hint)
     if condition.strip():
         parts.append(f"{condition.strip()} condition")
     desc = " ".join(description.split())[:120]
@@ -63,13 +128,19 @@ def product_image_url(
     category: str,
     description: str,
     condition: str,
-    seed: int,
+    seed: int | None,
     base_url: str,
     width: int = 1024,
     height: int = 1024,
 ) -> str:
-    """Generated image URL for a product listing (used as its image_url)."""
+    """Generated image URL for a product listing (used as its image_url).
+
+    With seed=None the seed is derived from the prompt itself, so typing
+    the same words again hits the already-generated (cached) image.
+    """
     prompt = build_product_image_prompt(title, category, description, condition)
+    if seed is None:
+        seed = seed_for_prompt(prompt)
     return pollinations_image_url(prompt, seed, base_url, width, height)
 
 

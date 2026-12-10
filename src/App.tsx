@@ -153,13 +153,17 @@ async function apiJson<T>(path: string, opts: { method?: string; body?: unknown;
 
 const emojiForCategory = (cat: string) => {
   const c = cat.toLowerCase();
+  if (c.includes('trend')) return '🔥';
   if (c.includes('sneak') || c.includes('shoe')) return '👟';
   if (c.includes('comic')) return '📚';
+  if (c.includes('card')) return '🃏'; // before 'car': "trading cards" is not a car
+  if (c.includes('car') || c.includes('truck')) return '🚗';
+  if (c.includes('dress')) return '👗';
   if (c.includes('coin')) return '🪙';
+  if (c.includes('money') || c.includes('cash')) return '💵';
   if (c.includes('beauty')) return '💄';
   if (c.includes('toy')) return '🧸';
   if (c.includes('fashion') || c.includes('cloth')) return '👕';
-  if (c.includes('card')) return '🃏';
   return '🎁';
 };
 const hueForString = (s: string) => {
@@ -1541,7 +1545,7 @@ function Dashboard({ user, token, onCreate }: { user: User | null; token: string
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const sp = Math.max(1, Number(startPrice) || 1);
-    const emoji = category === 'Sneakers' ? '👟' : category === 'Comics' ? '📚' : category === 'Beauty' ? '💄' : category === 'Trading Cards' ? '🃏' : '🎁';
+    const emoji = emojiForCategory(category);
     const room: Room = {
       id: 'mine-' + Date.now(),
       seller: user?.name ?? 'You',
