@@ -59,6 +59,20 @@ const saveSession = (key: string, v: unknown) => {
     /* ignore */
   }
 };
+
+// A tab opened via Sign up / Log in (?auth=...) must start logged OUT:
+// browsers clone the opener tab's sessionStorage into the new tab, so
+// clear any inherited login before the app initializes its state.
+try {
+  const authParam = new URLSearchParams(window.location.search).get('auth');
+  if (authParam === 'login' || authParam === 'signup') {
+    sessionStorage.removeItem('bidlive-session-user');
+    sessionStorage.removeItem('bidlive-session-token');
+    sessionStorage.removeItem('bidlive-active-email');
+  }
+} catch {
+  /* ignore */
+}
 const incrementFor = (amount: number) =>
   amount < 20 ? 1 : amount < 100 ? 2 : amount < 300 ? 5 : 10;
 
