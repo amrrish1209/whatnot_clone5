@@ -4,12 +4,14 @@ The same models/routes run on PostgreSQL in production (DATABASE_URL);
 SQLite here only makes the suite runnable without a local PG password.
 """
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.config import settings
 from app.database import Base, get_db
 from app.main import app
 
@@ -434,14 +436,23 @@ def test_product_video_url_and_upload(client, accounts):
     assert r.status_code == 403
 
 
-def _make_stream(client, seller_token, title="AI Image Show"):
+def _make_stream(client, seller_token, title="AI Image Show", status=None):
     r = client.post(
         "/streams",
         json={"title": title, "category": "Collectibles"},
         headers=auth(seller_token),
     )
     assert r.status_code == 201, r.text
-    return r.json()
+    stream = r.json()
+    if status:
+        r = client.patch(
+            f"/streams/{stream['id']}/status",
+            json={"status": status},
+            headers=auth(seller_token),
+        )
+        assert r.status_code == 200, r.text
+        stream = r.json()
+    return stream
 
 
 def test_product_without_image_gets_ai_image(client, accounts):
@@ -681,3 +692,105 @@ def test_product_with_sample_words_uses_stored_image_instantly(client, accounts,
     finally:
         if saved is not None:
             saved.unlink(missing_ok=True)
+# ---------------------------------------------------------------- LiveKit
+
+LK_SECRET = "test-livekit-secret-at-least-32-bytes"
+
+
+def _configure_livekit(monkeypatch, configured=True):
+    monkeypatch.setattr(settings, "LIVEKIT_API_KEY", "APItestkey123" if configured else "")
+    monkeypatch.setattr(settings, "LIVEKIT_API_SECRET", LK_SECRET if configured else "")
+    monkeypatch.setattr(settings, "LIVEKIT_URL", "wss://test-project.livekit.cloud" if configured else "")
+    monkeypatch.setattr(settings, "LIVEKIT_WS_URL", "")
+
+
+def _decode_lk(token):
+    return jwt.decode(
+        token, LK_SECRET, algorithms=["HS256"], options={"verify_aud": False}
+    )
+
+
+def test_livekit_token_unconfigured_returns_503(client, accounts, monkeypatch):
+    _configure_livekit(monkeypatch, configured=False)
+    seller_token, _ = accounts["seller"]
+    buyer_token, _ = accounts["buyer"]
+    stream = _make_stream(client, seller_token, status="live")
+
+    for tok in (seller_token, buyer_token):
+        r = client.post(f"/streams/{stream['id']}/livekit-token", headers=auth(tok))
+        assert r.status_code == 503, r.text
+        assert "LiveKit" in r.json()["detail"]
+
+    # Login is still required.
+    r = client.post(f"/streams/{stream['id']}/livekit-token")
+    assert r.status_code == 401
+
+
+def test_livekit_publisher_and_viewer_token_grants(client, accounts, monkeypatch):
+    _configure_livekit(monkeypatch, configured=True)
+    seller_token, seller = accounts["seller"]
+    buyer_token, buyer = accounts["buyer"]
+    stream = _make_stream(client, seller_token)  # scheduled for now
+
+    # Owner seller may preview/publish before the show goes live.
+    r = client.post(f"/streams/{stream['id']}/livekit-token", headers=auth(seller_token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["participant_role"] == "publisher"
+    assert body["can_publish"] is True
+    assert body["can_subscribe"] is True
+    assert body["ws_url"] == "wss://test-project.livekit.cloud"
+    assert body["room_name"] == f"stream-{stream['id']}"
+    assert body["identity"] == f"seller-{seller['id']}"
+    grants = _decode_lk(body["token"])["video"]
+    assert grants["roomJoin"] is True
+    assert grants["room"] == f"stream-{stream['id']}"
+    assert grants["canPublish"] is True
+    assert grants["canSubscribe"] is True
+
+    # Buyers cannot join until the stream is live.
+    r = client.post(f"/streams/{stream['id']}/livekit-token", headers=auth(buyer_token))
+    assert r.status_code == 409
+
+    r = client.patch(
+        f"/streams/{stream['id']}/status",
+        json={"status": "live"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 200, r.text
+
+    # Buyer: subscribe-only viewer token.
+    r = client.post(f"/streams/{stream['id']}/livekit-token", headers=auth(buyer_token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["participant_role"] == "viewer"
+    assert body["can_publish"] is False
+    assert body["identity"] == f"buyer-{buyer['id']}"
+    grants = _decode_lk(body["token"])["video"]
+    assert grants["canPublish"] is False
+    assert grants["canSubscribe"] is True
+    assert grants["canPublishData"] is False
+
+    # A seller who does not own the stream is only a viewer.
+    other_token, _ = register(client, "other-seller@test.com", "otherseller", "seller")
+    r = client.post(f"/streams/{stream['id']}/livekit-token", headers=auth(other_token))
+    assert r.status_code == 200, r.text
+    assert r.json()["participant_role"] == "viewer"
+    assert r.json()["can_publish"] is False
+
+    # Ended streams hand out no tokens.
+    r = client.patch(
+        f"/streams/{stream['id']}/status",
+        json={"status": "ended"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(f"/streams/{stream['id']}/livekit-token", headers=auth(seller_token))
+    assert r.status_code == 409
+
+
+def test_livekit_token_unknown_stream_404(client, accounts, monkeypatch):
+    _configure_livekit(monkeypatch, configured=True)
+    seller_token, _ = accounts["seller"]
+    r = client.post("/streams/999999/livekit-token", headers=auth(seller_token))
+    assert r.status_code == 404

@@ -41,6 +41,32 @@ class Settings(BaseSettings):
     AI_IMAGE_FETCH_TIMEOUT_SECONDS: float = 25.0
     AI_IMAGE_RETRY_DELAY_SECONDS: float = 4.0
 
+    # LiveKit WebRTC live video. Free project keys come from LiveKit
+    # Cloud (Settings -> API Keys / project URL). Leave blank to disable
+    # live camera video; the rooms then fall back to product videos.
+    # Never commit real keys (backend/.env and Render env vars only).
+    LIVEKIT_API_KEY: str = ""
+    LIVEKIT_API_SECRET: str = ""
+    LIVEKIT_URL: str = ""  # wss://<project>.livekit.cloud
+    LIVEKIT_WS_URL: str = ""  # optional alias; LIVEKIT_URL is used if empty
+    LIVEKIT_TOKEN_TTL_SECONDS: int = 21600  # 6 hours
+
+    @property
+    def livekit_api_key(self) -> str:
+        return self.LIVEKIT_API_KEY.strip()
+
+    @property
+    def livekit_api_secret(self) -> str:
+        return self.LIVEKIT_API_SECRET.strip()
+
+    @property
+    def livekit_ws_url(self) -> str:
+        return (self.LIVEKIT_WS_URL or self.LIVEKIT_URL).strip()
+
+    @property
+    def livekit_configured(self) -> bool:
+        return bool(self.livekit_api_key and self.livekit_api_secret and self.livekit_ws_url)
+
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]

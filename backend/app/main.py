@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import Base, engine
-from app.routers import auction, auth, media, payments, streams
+from app.routers import auction, auth, livekit, media, payments, streams
 from app.routers.media import UPLOAD_DIR
 from app.ws import router as ws_router
 
@@ -39,6 +39,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(streams.router)
+app.include_router(livekit.router)
 app.include_router(auction.router)
 app.include_router(payments.router)
 app.include_router(media.router)
@@ -51,7 +52,12 @@ app.mount("/media", StaticFiles(directory=UPLOAD_DIR), name="media")
 
 @app.get("/health", tags=["health"])
 def health():
-    return {"status": "ok", "database": settings.DATABASE_URL.split("://")[0]}
+    return {
+        "status": "ok",
+        "database": settings.DATABASE_URL.split("://")[0],
+        # Boolean only — never expose the LiveKit keys themselves.
+        "livekit_configured": settings.livekit_configured,
+    }
 
 
 @app.get("/", tags=["health"])

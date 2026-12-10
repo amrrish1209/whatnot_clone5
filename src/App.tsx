@@ -1,4 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+
+// LiveKit (WebRTC) is loaded only when a live room is opened, so the
+// home feed bundle stays small; the product-video stage shows meanwhile.
+const LiveKitStage = lazy(() => import('./components/LiveKitStage'));
 import {
   AUCTION_SECONDS,
   CATEGORIES,
@@ -1027,7 +1031,17 @@ function LiveRoom(props: {
             <span className="live-pill">{showEnded ? 'SHOW ENDED' : '● LIVE'}</span>
             <span className="viewers">👁 {room.viewers.toLocaleString()} watching</span>
           </div>
-          <LotMedia lot={lot} variant="stage" />
+          <Suspense fallback={<LotMedia lot={lot} variant="stage" />}>
+            <LiveKitStage
+              streamId={room.backendId}
+              authToken={props.token}
+              isPublisher={isOwner}
+              enabled={!showEnded}
+              apiUrl={API_URL}
+              title={lot.title}
+              fallback={<LotMedia lot={lot} variant="stage" />}
+            />
+          </Suspense>
           <strong className="stage-lot">{lot.title}</strong>
           <span className="stage-detail">{lot.detail}</span>
           <div className="stage-upnext">

@@ -73,6 +73,27 @@ powershell -ExecutionPolicy Bypass -File .\stop-all.ps1
   forwarding or a tunnel — not recommended for the dev SQLite setup;
   use Option A for public access.
 
+## LiveKit webcam video (optional)
+
+Seller camera video runs over WebRTC (LiveKit). Create a free project
+at <https://cloud.livekit.io>, then copy the project values (Settings
+→ API Keys / project URL) into the **backend** environment:
+
+| Variable | Value |
+|---|---|
+| `LIVEKIT_API_KEY` | API Key from LiveKit Cloud |
+| `LIVEKIT_API_SECRET` | API Secret from LiveKit Cloud |
+| `LIVEKIT_URL` | `wss://<your-project>.livekit.cloud` |
+
+Locally, paste them into `backend/.env` (see `backend/.env.example`)
+and restart the API. On Render, set the same three as **service env
+vars** and redeploy/restart. Never commit real keys.
+
+Behavior: `POST /streams/{id}/livekit-token` gives the owning seller a
+publisher token and buyers a viewer (subscribe-only) token. With no
+keys set (`GET /health` → `"livekit_configured": false`) the rooms
+fall back to the product video/image stage, so nothing breaks.
+
 ## Run commands recap (VS Code)
 
 | What | Command |
