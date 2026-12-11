@@ -827,6 +827,9 @@ export default function App() {
           token={token}
           onWsEvent={(msg) => handleWsEvent(openRoom.id, msg)}
           notify={setToast}
+          onLotAdded={(newLot) =>
+            setRooms((prev) => prev.map((r) => (r.id === openRoom.id ? { ...r, lots: [...r.lots, newLot] } : r)))
+          }
         />
       ) : view === 'categories' ? (
         <CategoriesPage
@@ -1267,6 +1270,7 @@ function LiveRoom(props: {
   onChat: (text: string) => void;
   onWsEvent: (msg: WsEventMsg) => void;
   notify: (msg: string) => void;
+  onLotAdded?: (lot: Lot) => void;
 }) {
   const { room } = props;
   const lot = room.lots[room.lotIndex];
@@ -1300,6 +1304,11 @@ function LiveRoom(props: {
   const [storeTab, setStoreTab] = useState<'queue' | 'buy' | 'sold'>('queue');
   const [newProto, setNewProto] = useState(false);
   const serverOffsetRef = useRef(0);
+  // Add-to-queue form (seller): title, price, listing type, stock.
+  const [newLotTitle, setNewLotTitle] = useState('');
+  const [newLotPrice, setNewLotPrice] = useState('10');
+  const [newLotType, setNewLotType] = useState<'auction' | 'buy_now'>('auction');
+  const [newLotStock, setNewLotStock] = useState('1');
   useEffect(() => {
     setStageMode('image');
   }, [lot.backendId]);
@@ -1406,6 +1415,52 @@ function LiveRoom(props: {
       return;
     }
     props.notify('Log in to buy.');
+  };
+  const handleAddLot = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (room.backendId === undefined || !props.token || !newLotTitle.trim()) return;
+    const price = Math.max(1, Number(newLotPrice) || 1);
+    apiJson<ApiProduct>(`/streams/${room.backendId}/products`, {
+      method: 'POST',
+      token: props.token,
+      body: {
+        title: newLotTitle.trim(),
+        description: 'Added live from the show queue.',
+        category: room.category,
+        condition: 'As described',
+        starting_price: String(price),
+        buy_now_price: newLotType === 'buy_now' ? String(price) : null,
+        listing_type: newLotType,
+        stock: Math.max(0, Number(newLotStock) || 1),
+        min_increment: null,
+      },
+    })
+      .then((p) => {
+        props.onLotAdded?.({
+          id: `be-product-${p.id}`,
+          backendId: p.id,
+          backendStatus: p.status,
+          title: p.title,
+          detail: p.description || 'Listed from your studio.',
+          condition: p.condition || 'As described',
+          emoji: emojiForCategory(p.category),
+          category: p.category,
+          listingType: p.listing_type === 'buy_now' ? 'buy_now' : 'auction',
+          stock: p.stock ?? 1,
+          suddenDeath: !!p.sudden_death,
+          videoUrl: p.video_url || undefined,
+          imageUrl: p.image_url || undefined,
+          hue: hueForString(p.title),
+          startPrice: Number(p.starting_price),
+          currentBid: Number(p.current_price),
+          buyNow: p.buy_now_price ? Number(p.buy_now_price) : undefined,
+          endsInSec: 0,
+          bids: [],
+        });
+        setNewLotTitle('');
+        props.notify(`“${p.title}” added to the queue.`);
+      })
+      .catch((err) => props.notify(err instanceof ApiError ? err.message : 'Could not add lot — try again.'));
   };
   const handleChat = (text: string) => {
     if (sendWs({ type: 'chat', text })) return;
@@ -1609,6 +1664,24 @@ function LiveRoom(props: {
               {lot.bids.length === 0 && <li className="muted">No bids yet — be the first.</li>}
             </ul>
           ) : (
+            <>
+            {isOwner && room.backendId !== undefined && (
+              <form className="add-lot-form" onSubmit={handleAddLot}>
+                <strong className="small">Add to queue</strong>
+                <input value={newLotTitle} onChange={(e) => setNewLotTitle(e.target.value)} placeholder="Lot title" aria-label="New lot title" required />
+                <div className="dock-row">
+                  <input type="number" min="1" value={newLotPrice} onChange={(e) => setNewLotPrice(e.target.value)} placeholder="£" aria-label="New lot price" style={{ width: 72 }} />
+                  <select value={newLotType} onChange={(e) => setNewLotType(e.target.value as 'auction' | 'buy_now')} aria-label="Listing type">
+                    <option value="auction">🔨 Auction</option>
+                    <option value="buy_now">🛍️ Buy It Now</option>
+                  </select>
+                  {newLotType === 'buy_now' && (
+                    <input type="number" min="0" value={newLotStock} onChange={(e) => setNewLotStock(e.target.value)} placeholder="Stock" aria-label="Stock" style={{ width: 64 }} />
+                  )}
+                  <button className="btn primary small" type="submit">Add</button>
+                </div>
+              </form>
+            )}
             <ul className="bid-list">
               {room.lots.map((l, i) => (
                 <li key={l.id} className="queue-row">
@@ -1623,6 +1696,7 @@ function LiveRoom(props: {
                 </li>
               ))}
             </ul>
+            </>
           )}
         </aside>
 

@@ -455,3 +455,11 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 }
 .store-row-meta { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 2px; }
 .store-row-meta strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.add-lot-form {
+  display: grid; gap: 8px; background: #fffbe6; border: 1px solid #eee3a1;
+  border-radius: 12px; padding: 12px; margin-bottom: 12px;
+}
+.add-lot-form input[type="text"], .add-lot-form > input, .add-lot-form select {
+  padding: 10px 12px; border: 1.5px solid #e8e8e8; border-radius: 10px;
+  background: #ffffff; color: #111111; font: inherit; min-width: 0;
+}
