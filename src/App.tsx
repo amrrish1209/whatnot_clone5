@@ -1296,7 +1296,20 @@ function LiveRoom(props: {
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
   // Seller's before-you-go-live choice for this lot: show the product
   // image, or preview their camera first and then start the bidding.
-  const [stageMode, setStageMode] = useState<'image' | 'camera'>('image');
+  // Camera choice persists for the whole show (and across room re-entry):
+  // switching items must never turn the seller's camera off.
+  const [stageMode, setStageMode] = useState<'image' | 'camera'>(() => {
+    try {
+      return sessionStorage.getItem(`stage-mode-${room.backendId}`) === 'camera' ? 'camera' : 'image';
+    } catch {
+      return 'image';
+    }
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(`stage-mode-${room.backendId}`, stageMode);
+    } catch { /* ignore */ }
+  }, [stageMode, room.backendId]);
   // Sequential auction controls + store drawer.
   const [durationSel, setDurationSel] = useState<10 | 15 | 30>(30);
   const [suddenSel, setSuddenSel] = useState(false);
@@ -1309,9 +1322,8 @@ function LiveRoom(props: {
   const [newLotPrice, setNewLotPrice] = useState('10');
   const [newLotType, setNewLotType] = useState<'auction' | 'buy_now'>('auction');
   const [newLotStock, setNewLotStock] = useState('1');
-  useEffect(() => {
-    setStageMode('image');
-  }, [lot.backendId]);
+  // NOTE: no per-lot stageMode reset — the seller's camera stays live
+  // across Pin / Start / Next Item switches for the whole show.
   const onWsEventRef = useRef(props.onWsEvent);
   onWsEventRef.current = props.onWsEvent;
 
