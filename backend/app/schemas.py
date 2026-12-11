@@ -101,6 +101,11 @@ class ProductCreate(BaseModel):
     starting_price: Decimal = Field(gt=0)
     buy_now_price: Decimal | None = Field(default=None, gt=0)
     queue_position: int | None = Field(default=None, ge=0)
+    # "auction" = timed auction item; "buy_now" = fixed-price item bought
+    # instantly at buy_now_price against `stock` while the stream is live.
+    listing_type: str = Field(default="auction", max_length=20)
+    stock: int = Field(default=1, ge=0)
+    min_increment: Decimal | None = Field(default=None, gt=0)
 
 
 class ProductStatusUpdate(BaseModel):
@@ -131,6 +136,11 @@ class ProductOut(BaseModel):
     current_price: Decimal
     status: ProductStatus
     queue_position: int
+    listing_type: str = "auction"
+    stock: int = 1
+    min_increment: Decimal | None = None
+    auction_ends_at: datetime | None = None
+    sudden_death: bool = False
     created_at: datetime
 
 

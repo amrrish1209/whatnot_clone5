@@ -2,15 +2,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 
 export const C = {
-  bg: '#0b0b0f',
-  card: '#17171c',
-  border: '#26262e',
-  text: '#ffffff',
-  muted: '#9aa0aa',
-  pink: '#ff2d55',
-  pinkLight: '#ff5c7a',
+  bg: '#ffffff',
+  card: '#ffffff',
+  border: '#e8e8e8',
+  text: '#111111',
+  muted: '#757575',
+  pink: '#111111',
+  pinkLight: '#e4002b',
+  live: '#e4002b',
   yellow: '#ffe414',
-  green: '#2fd67a',
+  green: '#15803d',
 };
 
 export type User = {
@@ -73,10 +74,10 @@ export type FeedRoom = { stream: StreamRaw; products: ProductRaw[] };
 export function apiBase(): string {
   const fromEnv = (process.env.EXPO_PUBLIC_API_URL || '').trim();
   if (fromEnv) return fromEnv.replace(/\/$/, '');
-  const hostUri = Constants.expoConfig?.hostUri as string | undefined;
-  const host = hostUri?.split(':')[0];
-  if (host) return `http://${host}:8000`;
-  return 'http://localhost:8000';
+  // Cloud backend (same one the PWA uses) — works with no PC running.
+  // For local backend testing, set EXPO_PUBLIC_API_URL=http://<lan-ip>:8000.
+  void Constants;
+  return 'https://whatnot-clone5.onrender.com';
 }
 
 export const wsBase = () => apiBase().replace(/^http/, 'ws');
@@ -190,6 +191,10 @@ export function emojiFor(category: string, title = ''): string {
   if (c.includes('comic') || c.includes('charizard') || c.includes('card')) return '🃏';
   if (c.includes('coin')) return '🪙';
   if (c.includes('beauty') || c.includes('lip') || c.includes('skin')) return '💄';
+  if (c.includes('trend')) return '🔥';
+  if (c.includes('car') || c.includes('truck')) return '🚗'; // after the card check above
+  if (c.includes('dress')) return '👗';
+  if (c.includes('money') || c.includes('cash') || c.includes('banknote')) return '💵';
   if (c.includes('toy')) return '🧸';
   if (c.includes('fashion') || c.includes('cloth') || c.includes('jacket')) return '👕';
   if (c.includes('watch')) return '⌚';
@@ -206,16 +211,116 @@ export function colorFor(seed: string | number): string {
   return PALETTE[Math.abs(n) % PALETTE.length];
 }
 
+/** Every category a seller can pick; 'All' first for the home chips. */
 export const CATEGORIES = [
   'All',
-  'Trading Cards',
+  'Watches',
+  'Sneakers & Shoes',
+  'Trading Card Games',
+  'Jewellery',
+  'Sports Cards',
+  'Electronics',
+  "Men's Fashion",
+  'Home & Garden',
+  "Women's Fashion",
+  'Entertainment Cards',
+  'Books & Movies',
+  'Toys & Hobbies',
+  'Coins & Money',
+  'Estate Sales & Storage Units',
+  'Sports Memorabilia',
+  'Bags & Accessories',
+  'Beauty',
+  'Music',
+  'Video Games',
+  'Antiques & Vintage Decor',
+  'Rocks & Crystals',
+  'Baby & Children',
+  'Arts & Handmade',
   'Comics',
-  'Sneakers',
+  'Outdoors',
+  'Wholesale & Deals',
+  'Anime & Manga',
+  'Food & Drink',
+  'and Whatnot',
+  'Sporting Goods',
+  'Pets',
+  'Shop from Japan',
+  'Vintage',
+  'Holiday Shopping',
+  'Cars',
+  'Collectibles',
+  'Trading Cards',
+  'Shoes',
   'Fashion',
   'Designer Toys',
-  'Coins & Money',
-  'Beauty',
-  'Collectibles',
 ];
+
+/** Category groups: keywords matched against stream/product categories and titles. */
+const CAT_GROUPS: Record<string, { cat: string[]; title: string[] }> = {
+  'watches': { cat: ['watch'], title: ['watch'] },
+  'sneakers & shoes': { cat: ['sneak', 'shoe'], title: ['sneaker', 'shoe', 'jordan', 'nike'] },
+  'shoes': { cat: ['sneak', 'shoe'], title: ['sneaker', 'shoe', 'jordan', 'nike'] },
+  'trading card games': { cat: ['trading card', 'pokemon', 'entertainment card'], title: ['pokemon', 'pikachu', 'charizard', 'trading card'] },
+  'trading cards': { cat: ['trading card', 'pokemon', 'collectible', 'entertainment'], title: ['pokemon', 'pikachu', 'charizard', 'trading card', 'collectible'] },
+  'sports cards': { cat: ['sports card', 'sport card', 'baseball card'], title: ['baseball card', 'sports card', 'basketball card', 'football card'] },
+  'entertainment cards': { cat: ['entertainment card', 'trading card', 'pokemon'], title: ['pokemon', 'entertainment card'] },
+  'jewellery': { cat: ['jewel'], title: ['ring', 'necklace', 'jewel'] },
+  'electronics': { cat: ['electronic', 'gadget', 'headphone'], title: ['headphone', 'console', 'phone', 'camera', 'electronic'] },
+  "men's fashion": { cat: ['men', 'fashion'], title: ['jacket', 'shirt', 'hoodie', 'jean'] },
+  "women's fashion": { cat: ['women', 'dress', 'fashion'], title: ['dress', 'skirt', 'heel'] },
+  'fashion': { cat: ['fashion', 'dress', 'cloth'], title: ['dress', 'jacket', 'shirt'] },
+  'home & garden': { cat: ['home', 'garden', 'decor', 'plant'], title: ['plant', 'lamp', 'decor'] },
+  'books & movies': { cat: ['book', 'movie', 'comic'], title: ['book', 'comic', 'novel', 'dvd'] },
+  'toys & hobbies': { cat: ['toy', 'hobb'], title: ['toy', 'figure', 'figurine', 'lego'] },
+  'designer toys': { cat: ['toy'], title: ['toy', 'figure', 'figurine'] },
+  'coins & money': { cat: ['coin', 'money', 'cash'], title: ['coin', 'gold coin'] },
+  'coins': { cat: ['coin', 'money'], title: ['coin'] },
+  'estate sales & storage units': { cat: ['estate', 'storage', 'vintage'], title: ['vintage', 'antique', 'suitcase'] },
+  'sports memorabilia': { cat: ['memorabilia'], title: ['helmet', 'jersey', 'memorabilia', 'autograph'] },
+  'bags & accessories': { cat: ['bag', 'accessor'], title: ['bag', 'purse', 'handbag', 'wallet'] },
+  'beauty': { cat: ['beauty'], title: ['lipstick', 'makeup', 'beauty', 'perfume', 'skincare'] },
+  'music': { cat: ['music', 'instrument', 'vinyl', 'record'], title: ['guitar', 'vinyl', 'record', 'radio', 'instrument'] },
+  'video games': { cat: ['video game', 'game', 'console'], title: ['ps5', 'xbox', 'nintendo', 'controller', 'game'] },
+  'antiques & vintage decor': { cat: ['antique', 'vintage decor'], title: ['antique', 'vase', 'vintage'] },
+  'rocks & crystals': { cat: ['rock', 'crystal', 'gem'], title: ['crystal', 'gemstone'] },
+  'baby & children': { cat: ['baby', 'children', 'kids'], title: ['baby', 'kids', 'onesie'] },
+  'arts & handmade': { cat: ['art', 'handmade'], title: ['handmade', 'yarn', 'knit', 'painting'] },
+  'comics': { cat: ['comic'], title: ['comic', 'manga'] },
+  'anime & manga': { cat: ['anime', 'manga', 'comic'], title: ['manga', 'anime'] },
+  'outdoors': { cat: ['outdoor', 'hiking', 'camping'], title: ['backpack', 'hiking', 'camping', 'tent'] },
+  'wholesale & deals': { cat: ['wholesale', 'deal'], title: ['wholesale', 'bulk'] },
+  'food & drink': { cat: ['food', 'drink', 'candy', 'sweet'], title: ['candy', 'gummy', 'snack', 'food'] },
+  'and whatnot': { cat: [], title: [] },
+  'sporting goods': { cat: ['sporting', 'sporting goods'], title: ['basketball', 'football', 'bat', 'glove'] },
+  'pets': { cat: ['pet', 'dog', 'cat'], title: ['pet', 'dog', 'puppy'] },
+  'shop from japan': { cat: ['japan'], title: ['japan'] },
+  'vintage': { cat: ['vintage'], title: ['vintage'] },
+  'holiday shopping': { cat: ['holiday', 'christmas'], title: ['christmas', 'holiday', 'gift'] },
+  'cars': { cat: ['car', 'auto', 'vehicle'], title: ['car', 'vehicle'] },
+  'collectibles': { cat: ['collectible', 'trading card', 'pokemon'], title: ['pokemon', 'pikachu', 'collectible'] },
+};
+
+/**
+ * Does this stream belong under `chip`? Checks the stream category, every
+ * product's category, and (legacy fallback) product/show titles.
+ */
+export function categoryMatches(
+  roomCategory: string,
+  chip: string,
+  lotCategories: string[] = [],
+  lotTitles: string[] = [],
+  roomTitle = '',
+): boolean {
+  if (chip === 'All' || chip === 'Trending' || chip === 'For You') return true;
+  const norm = (s: string) => (s || '').toLowerCase().trim();
+  const cats = [norm(roomCategory), ...lotCategories.map(norm)].filter(Boolean);
+  if (cats.includes(norm(chip))) return true;
+  const group = CAT_GROUPS[norm(chip)];
+  if (!group) return false;
+  if (cats.some((c) => group.cat.some((k) => c.includes(k)))) return true;
+  const titles = [norm(roomTitle), ...lotTitles.map(norm)];
+  return titles.some((t) => group.title.some((k) => t.includes(k)));
+}
 
 export const AUCTION_SECONDS = 30;

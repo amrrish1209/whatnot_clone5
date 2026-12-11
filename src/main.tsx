@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App';
 import './styles.css';
+import './whatnot-mobile-theme.css';
 
 // Keep the service worker fresh: check for a new deployment every minute
 // and whenever the tab becomes visible again, so returning visitors get

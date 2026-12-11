@@ -1,5 +1,9 @@
 """Products (auction queue), Bids and Orders."""
 
+import logging
+from datetime import timezone as _timezone
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
@@ -14,6 +18,7 @@ from app.models import (
     Product,
     ProductStatus,
     Role,
+    Stream,
     StreamStatus,
     User,
     utcnow,
@@ -29,11 +34,20 @@ from app.schemas import (
     ProductOut,
     ProductStatusUpdate,
 )
+from app.config import settings
 from app.events import feed_manager, product_payload
+from app.imagegen import (
+    fetch_generated_image,
+    find_real_card_image,
+    find_sample_image,
+    product_image_url,
+)
 from app.payments import charge_winner, has_payment_method
+from app.routers.media import UPLOAD_DIR
 from app.security import get_current_user, require_role
 
 router = APIRouter(tags=["auction"])
+logger = logging.getLogger(__name__)
 
 
 class CloseOut(BaseModel):
@@ -54,6 +68,7 @@ def _close_product(db: Session, product: Product) -> Order | None:
         select(Bid).where(Bid.product_id == product.id).order_by(Bid.amount.desc()).limit(1)
     ).first()
     product.closed_at = utcnow()
+    product.auction_ends_at = None  # timer is over, however the item closes
     if winning_bid is None:
         product.status = ProductStatus.UNSOLD
         return None
@@ -74,6 +89,119 @@ def _close_product(db: Session, product: Product) -> Order | None:
     return order
 
 
+def effective_increment(product: Product) -> Decimal:
+    """Minimum bid increment: seller-set `min_increment`, else derived from
+    the current price (same steps the web/Android clients display)."""
+    if product.min_increment is not None:
+        return product.min_increment
+    price = product.current_price
+    if price < 20:
+        return Decimal("1")
+    if price < 100:
+        return Decimal("2")
+    if price < 300:
+        return Decimal("5")
+    return Decimal("10")
+
+
+def _apply_product_image(product: Product) -> None:
+    """Fill a blank product image, in order: stored sample (instant) ->
+    real Pokemon TCG scan for Pokemon listings -> AI generation fetched
+    and self-hosted. Leaves image_url blank if AI generation stays busy
+    (the UI then shows an emoji tile, never the busy placeholder).
+
+    The product id must already be assigned (flush first / existing row).
+    """
+    if not settings.AI_PRODUCT_IMAGES:
+        return
+    sample = find_sample_image(product.title, product.category, product.description)
+    if sample is not None:
+        # Stored sample for these typed words: reuse it instantly instead
+        # of waiting for a fresh generation.
+        try:
+            ai_dir = UPLOAD_DIR / "ai"
+            ai_dir.mkdir(parents=True, exist_ok=True)
+            (ai_dir / f"product-{product.id}.jpg").write_bytes(sample.read_bytes())
+            product.image_url = f"/media/ai/product-{product.id}.jpg"
+            return
+        except OSError:
+            logger.warning("Could not reuse sample image for product %s", product.id)
+    real = find_real_card_image(product.title, product.category, product.description)
+    if real:
+        # Official card scan (Pokemon TCG) — real product picture, no
+        # generation wait and no self-hosting needed.
+        product.image_url = real
+        return
+    # Stable prompt-based seed: the same typed words reuse the
+    # already-generated (cached) Pollinations image on repeats.
+    generated_url = product_image_url(
+        product.title,
+        product.category,
+        product.description,
+        product.condition,
+        seed=None,
+        base_url=settings.POLLINATIONS_BASE_URL,
+        width=settings.AI_IMAGE_WIDTH,
+        height=settings.AI_IMAGE_HEIGHT,
+    )
+    product.image_url = generated_url
+    if not settings.AI_IMAGE_PREFETCH:
+        return
+    # Fetch + self-host once, so viewers never see Pollinations' "busy"
+    # placeholder. Still busy after retries -> blank rather than placeholder.
+    data = fetch_generated_image(
+        generated_url,
+        attempts=settings.AI_IMAGE_FETCH_ATTEMPTS,
+        timeout=settings.AI_IMAGE_FETCH_TIMEOUT_SECONDS,
+        delay=settings.AI_IMAGE_RETRY_DELAY_SECONDS,
+    )
+    if data:
+        try:
+            ai_dir = UPLOAD_DIR / "ai"
+            ai_dir.mkdir(parents=True, exist_ok=True)
+            (ai_dir / f"product-{product.id}.jpg").write_bytes(data)
+            product.image_url = f"/media/ai/product-{product.id}.jpg"
+        except OSError:
+            logger.warning(
+                "Could not save AI image for product %s; keeping generated URL",
+                product.id,
+            )
+    else:
+        logger.warning(
+            "AI image generation busy/failed for product %s; leaving image blank",
+            product.id,
+        )
+        product.image_url = ""
+
+
+def repair_sample_images(session_factory) -> int:
+    """Recreate missing self-hosted sample copies (e.g. after a redeploy
+    wiped the ephemeral uploads folder). Sample files ship with the repo,
+    so this is instant and needs no network. Returns the repaired count."""
+    db = session_factory()
+    try:
+        repaired = 0
+        products = db.scalars(
+            select(Product).where(Product.image_url.startswith("/media/ai/"))
+        ).all()
+        for product in products:
+            local = UPLOAD_DIR / product.image_url.removeprefix("/media/")
+            if local.is_file():
+                continue
+            sample = find_sample_image(product.title, product.category, product.description)
+            if sample is None:
+                continue
+            try:
+                local.parent.mkdir(parents=True, exist_ok=True)
+                local.write_bytes(sample.read_bytes())
+                repaired += 1
+            except OSError:
+                logger.warning("Could not restore sample image for product %s", product.id)
+        return repaired
+    finally:
+        db.close()
+
+
 # ------------------------------------------------------------------ products
 
 
@@ -92,7 +220,20 @@ def create_product(
     stream = get_stream_or_404(db, stream_id)
     if stream.seller_id != seller.id:
         raise HTTPException(status_code=403, detail="You do not own this stream")
-    if payload.buy_now_price is not None and payload.buy_now_price <= payload.starting_price:
+    listing_type = (payload.listing_type or "auction").lower()
+    if listing_type not in ("auction", "buy_now"):
+        raise HTTPException(
+            status_code=422, detail="listing_type must be 'auction' or 'buy_now'"
+        )
+    if listing_type == "buy_now" and payload.buy_now_price is None:
+        raise HTTPException(
+            status_code=422, detail="buy_now items require a buy_now_price (the fixed price)"
+        )
+    if (
+        listing_type == "auction"
+        and payload.buy_now_price is not None
+        and payload.buy_now_price <= payload.starting_price
+    ):
         raise HTTPException(
             status_code=422, detail="buy_now_price must be greater than starting_price"
         )
@@ -121,9 +262,15 @@ def create_product(
         buy_now_price=payload.buy_now_price,
         current_price=payload.starting_price,
         queue_position=position,
+        listing_type=listing_type,
+        stock=payload.stock if listing_type == "buy_now" else 1,
+        min_increment=payload.min_increment,
     )
     db.add(product)
     try:
+        db.flush()  # assign the product id (used in the saved image filename)
+        if not (payload.image_url or "").strip():
+            _apply_product_image(product)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -133,7 +280,52 @@ def create_product(
         )
     db.refresh(product)
     feed_manager.publish({"type": "product_created", "product": product_payload(product)})
+    feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
     return product
+
+
+@router.post("/streams/{stream_id}/backfill-images")
+def backfill_stream_images(
+    stream_id: int,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Fill blank product images in this room (owner seller only).
+
+    Listed products created before automatic images existed have an empty
+    image_url (emoji tile in the UI). This applies the same matching-image
+    logic as product creation: stored sample -> real Pokemon TCG scan ->
+    AI generation (self-hosted). Returns the product ids that were filled.
+    """
+    stream = get_stream_or_404(db, stream_id)
+    if stream.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this stream")
+    products = db.scalars(
+        select(Product)
+        .where(Product.stream_id == stream_id)
+        .order_by(Product.queue_position)
+    ).all()
+    updated: list[int] = []
+    for product in products:
+        img = (product.image_url or "").strip()
+        if img.startswith("/media/ai/") and (UPLOAD_DIR / img.removeprefix("/media/")).is_file():
+            continue
+        if img and not img.startswith("/media/ai/"):
+            continue
+        # Blank, or a self-hosted copy lost when a redeploy wiped the
+        # ephemeral uploads folder: refill/repair it (sample copy, real
+        # card scan, or regenerated AI image).
+        _apply_product_image(product)
+        if (product.image_url or "").strip():
+            updated.append(product.id)
+    db.commit()
+    for pid in updated:
+        refreshed = db.get(Product, pid)
+        if refreshed is not None:
+            feed_manager.publish(
+                {"type": "product_updated", "product": product_payload(refreshed)}
+            )
+    return {"updated": updated, "count": len(updated)}
 
 
 @router.get("/streams/{stream_id}/products", response_model=list[ProductOut])
@@ -174,9 +366,14 @@ def update_product_status(
     product.status = payload.status
     if payload.status == ProductStatus.UNSOLD:
         product.closed_at = utcnow()
+    if payload.status == ProductStatus.PINNED:
+        # Showcasing only: no timer runs until the seller starts the auction.
+        product.auction_ends_at = None
+        product.sudden_death = False
     db.commit()
     db.refresh(product)
     feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
+    feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
     return product
 
 
@@ -239,6 +436,21 @@ def place_bid(
             status_code=400,
             detail=f"Bid must exceed the current price of {product.current_price}",
         )
+    inc = effective_increment(product)
+    if payload.amount < product.current_price + inc:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Bid must exceed the current price of {product.current_price} "
+                f"by at least {inc} (minimum bid {product.current_price + inc})"
+            ),
+        )
+    if product.auction_ends_at is not None:
+        ends = product.auction_ends_at
+        if ends.tzinfo is None:
+            ends = ends.replace(tzinfo=_timezone.utc)
+        if utcnow() >= ends:
+            raise HTTPException(status_code=409, detail="Auction has ended")
     bid = Bid(
         product_id=product.id,
         stream_id=product.stream_id,
@@ -281,7 +493,7 @@ def close_auction(
     product = get_product_or_404(db, product_id)
     if product.seller_id != seller.id:
         raise HTTPException(status_code=403, detail="You do not own this product")
-    if product.status not in (ProductStatus.QUEUED, ProductStatus.LIVE):
+    if product.status not in (ProductStatus.QUEUED, ProductStatus.PINNED, ProductStatus.LIVE):
         raise HTTPException(status_code=409, detail="This product is already closed")
     order = _close_product(db, product)
     db.commit()
@@ -292,6 +504,61 @@ def close_auction(
     feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
     return CloseOut(product=ProductOut.model_validate(product),
                     order=OrderOut.model_validate(order) if order else None)
+
+
+@router.post("/products/{product_id}/buy-now", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
+def buy_now_fixed_price(
+    product_id: int,
+    db: Session = Depends(get_db),
+    buyer: User = Depends(get_current_user),
+):
+    """Buy a fixed-price (listing_type=buy_now) item instantly at its
+    buy_now_price: decrements stock in real time, creates the order and
+    auto-charges the buyer's saved card. The WebSocket room handler does
+    the same flow for live viewers; this REST route is the fallback."""
+    product = db.scalar(
+        select(Product).where(Product.id == product_id).with_for_update()
+    )
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+    if product.seller_id == buyer.id:
+        raise HTTPException(status_code=403, detail="Sellers cannot buy their own products")
+    if (product.listing_type or "auction") != "buy_now" or product.buy_now_price is None:
+        raise HTTPException(
+            status_code=409,
+            detail="This item is an auction item, not a Buy It Now item",
+        )
+    if not has_payment_method(db, buyer.id):
+        raise HTTPException(
+            status_code=402,
+            detail="Save a payment method before buying (POST /payments/method)",
+        )
+    if product.stock <= 0 or product.status == ProductStatus.SOLD:
+        raise HTTPException(status_code=409, detail="This item is out of stock")
+    stream = db.get(Stream, product.stream_id)
+    if stream is not None and stream.status == StreamStatus.ENDED:
+        raise HTTPException(status_code=409, detail="This show has ended")
+    product.stock -= 1
+    if product.stock == 0:
+        product.status = ProductStatus.SOLD
+        product.closed_at = utcnow()
+    order = Order(
+        product_id=product.id,
+        stream_id=product.stream_id,
+        buyer_id=buyer.id,
+        seller_id=product.seller_id,
+        bid_id=None,
+        amount=product.buy_now_price,
+        status=OrderStatus.PENDING_PAYMENT,
+    )
+    db.add(order)
+    db.commit()
+    db.refresh(product)
+    order = charge_winner(db, order)
+    db.refresh(product)
+    feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
+    feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
+    return order
 
 
 # ------------------------------------------------------------------ orders

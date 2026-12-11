@@ -5,6 +5,8 @@ export type Lot = {
   detail: string;
   condition: string;
   emoji: string;
+  /** Backend product category (e.g. "Watches") — used by category filtering. */
+  category?: string;
   /** Optional product video (MP4/WebM link or uploaded /media/... path).
       Played in the room while this lot is being bid on, instead of the emoji. */
   videoUrl?: string;
@@ -20,6 +22,14 @@ export type Lot = {
   /** Set when this lot mirrors a backend Product (FastAPI). */
   backendId?: number;
   backendStatus?: string;
+  /** Auction item (timed) or fixed-price Buy It Now item. */
+  listingType?: 'auction' | 'buy_now';
+  /** Remaining stock for Buy It Now items. */
+  stock?: number;
+  /** Seller-set minimum bid increment (backend-derived when absent). */
+  minIncrement?: number;
+  /** True while a Sudden Death auction is running on this lot. */
+  suddenDeath?: boolean;
 };
 export type Room = {
   id: string;
@@ -34,7 +44,7 @@ export type Room = {
   emoji: string;
   lots: Lot[];
   lotIndex: number;
-  chat: { user: string; text: string }[];
+  chat: { user: string; text: string; at?: string }[];
   endedLots: string[];
   /** Set when this room mirrors a backend Stream (FastAPI). */
   backendId?: number;
@@ -43,14 +53,64 @@ export type Room = {
 
 export const CATEGORIES = [
   'All',
+  'Trending',
   'Trading Cards',
   'Comics',
-  'Sneakers',
+  'Shoes',
   'Fashion',
+  'Cars',
   'Designer Toys',
   'Coins & Money',
   'Beauty',
   'Collectibles',
+] as const;
+
+/**
+ * Every category a seller can pick in Seller Studio (the Whatnot app's
+ * category list + legacy names). The picked name is stored on the stream
+ * and its products, and the Categories page filters by these names.
+ */
+export const ALL_CATEGORY_NAMES = [
+  'Watches',
+  'Sneakers & Shoes',
+  'Trading Card Games',
+  'Jewellery',
+  'Sports Cards',
+  'Electronics',
+  "Men's Fashion",
+  'Home & Garden',
+  "Women's Fashion",
+  'Entertainment Cards',
+  'Books & Movies',
+  'Toys & Hobbies',
+  'Coins & Money',
+  'Estate Sales & Storage Units',
+  'Sports Memorabilia',
+  'Bags & Accessories',
+  'Beauty',
+  'Music',
+  'Video Games',
+  'Antiques & Vintage Decor',
+  'Rocks & Crystals',
+  'Baby & Children',
+  'Arts & Handmade',
+  'Comics',
+  'Outdoors',
+  'Wholesale & Deals',
+  'Anime & Manga',
+  'Food & Drink',
+  'and Whatnot',
+  'Sporting Goods',
+  'Pets',
+  'Shop from Japan',
+  'Vintage',
+  'Holiday Shopping',
+  'Cars',
+  'Collectibles',
+  'Trading Cards',
+  'Shoes',
+  'Fashion',
+  'Designer Toys',
 ] as const;
 
 /** Seller-set auction length, in seconds (matches the backend WS default). */

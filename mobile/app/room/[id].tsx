@@ -170,7 +170,7 @@ export default function RoomScreen() {
           if (typeof msg.remaining_seconds === 'number') {
             setEndsAtMs(Date.now() + msg.remaining_seconds * 1000);
           }
-          if (msg.type === 'auction_started' || msg.type === 'bid_placed') {
+          if (msg.type === 'auction_started' || msg.type === 'auction:started' || msg.type === 'bid_placed' || msg.type === 'bid:placed') {
             setProducts((prev) =>
               prev.map((p) =>
                 p.id === msg.product_id
@@ -178,14 +178,14 @@ export default function RoomScreen() {
                   : p,
               ),
             );
-            if (msg.type === 'bid_placed') {
+            if (msg.type === 'bid_placed' || msg.type === 'bid:placed') {
               setBids((prev) => [
                 { user: msg.username || `user-${msg.user_id}`, amount: msg.amount ?? '0' },
                 ...prev,
               ]);
             }
           }
-          if (msg.type === 'auction_ended') {
+          if (msg.type === 'auction_ended' || msg.type === 'auction:ended') {
             setEndsAtMs(null);
             setRemaining(0);
             setProducts((prev) => {
@@ -449,20 +449,20 @@ const styles = StyleSheet.create({
   },
   livePill: {
     position: 'absolute', top: 14, left: 14,
-    backgroundColor: C.pink, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4,
+    backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4,
   },
   livePillText: { color: '#fff', fontSize: 11, fontWeight: '800' },
   stageEmoji: { fontSize: 76, marginBottom: 10 },
-  stageVideo: { width: '100%', aspectRatio: 16 / 9, borderRadius: 14, marginBottom: 10, backgroundColor: '#000' },
-  stageImage: { width: '100%', aspectRatio: 16 / 9, borderRadius: 14, marginBottom: 10, backgroundColor: '#000' },
+  stageVideo: { width: '100%', aspectRatio: 16 / 9, borderRadius: 14, marginBottom: 10, backgroundColor: '#111111' },
+  stageImage: { width: '100%', aspectRatio: 16 / 9, borderRadius: 14, marginBottom: 10, backgroundColor: '#111111' },
   stageTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
   stageDetail: { color: '#e5e7eb', marginTop: 4 },
   lotChips: { gap: 8, paddingVertical: 2 },
-  lotChip: { backgroundColor: '#1c1c22', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
+  lotChip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
   lotChipActive: { backgroundColor: C.yellow },
-  lotChipText: { color: '#fff', fontWeight: '700', fontSize: 12 },
+  lotChipText: { color: '#111111', fontWeight: '700', fontSize: 12 },
   card: {
-    backgroundColor: '#111116',
+    backgroundColor: '#ffffff',
     borderColor: C.border,
     borderWidth: 1,
     borderRadius: 18,
@@ -472,14 +472,14 @@ const styles = StyleSheet.create({
   bidHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
   muted: { color: C.muted },
   mutedSmall: { color: C.muted, fontSize: 12 },
-  bidAmount: { color: '#fff', fontSize: 30, fontWeight: '900' },
+  bidAmount: { color: '#111111', fontSize: 30, fontWeight: '900' },
   countdown: {
-    color: '#fff', fontWeight: '900', fontSize: 17,
-    backgroundColor: C.bg, borderColor: '#3a3a44', borderWidth: 1.5,
+    color: '#111111', fontWeight: '900', fontSize: 17,
+    backgroundColor: C.bg, borderColor: '#d9d9d9', borderWidth: 1.5,
     borderRadius: 12, paddingHorizontal: 12, paddingVertical: 7, overflow: 'hidden',
   },
   countdownUrgent: { color: C.pinkLight, borderColor: C.pink },
-  notice: { color: '#ffb3c0', backgroundColor: '#3b1119', borderRadius: 10, padding: 9, fontWeight: '600' },
+  notice: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, fontWeight: '600' },
   winning: { backgroundColor: C.yellow, color: '#000', fontWeight: '800', borderRadius: 10, padding: 9 },
   waiting: { backgroundColor: C.yellow, color: '#000', fontWeight: '800', borderRadius: 10, padding: 9 },
   pinBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
@@ -488,28 +488,28 @@ const styles = StyleSheet.create({
   bidBtnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
   customRow: { flexDirection: 'row', gap: 8 },
   customInput: {
-    flex: 1, backgroundColor: '#1c1c22', borderColor: C.border, borderWidth: 1.5,
-    borderRadius: 999, paddingHorizontal: 14, paddingVertical: 10, color: '#fff',
+    flex: 1, backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5,
+    borderRadius: 999, paddingHorizontal: 14, paddingVertical: 10, color: '#111111',
   },
-  ghostBtn: { borderColor: '#3a3a44', borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 16, justifyContent: 'center' },
-  ghostBtnText: { color: '#fff', fontWeight: '800' },
+  ghostBtn: { borderColor: '#d9d9d9', borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 16, justifyContent: 'center' },
+  ghostBtnText: { color: '#111111', fontWeight: '800' },
   buyBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
   buyBtnText: { color: '#000', fontWeight: '800' },
-  sectionH: { color: '#fff', fontWeight: '800', fontSize: 15, marginTop: 6 },
+  sectionH: { color: '#111111', fontWeight: '800', fontSize: 15, marginTop: 6 },
   bidRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8 },
   bidRowTop: { backgroundColor: C.yellow },
-  bidUser: { color: '#fff', fontWeight: '700' },
-  bidAmt: { color: '#fff', fontWeight: '800' },
-  chatMsg: { color: '#e5e7eb', lineHeight: 19 },
-  sysMsg: { color: '#ffb020', fontWeight: '600', lineHeight: 19 },
-  chatUser: { fontWeight: '800', color: '#fff' },
+  bidUser: { color: '#111111', fontWeight: '700' },
+  bidAmt: { color: '#111111', fontWeight: '800' },
+  chatMsg: { color: '#333333', lineHeight: 19 },
+  sysMsg: { color: '#b45309', fontWeight: '600', lineHeight: 19 },
+  chatUser: { fontWeight: '800', color: '#111111' },
   chatBar: {
     flexDirection: 'row', gap: 8, padding: 10,
-    backgroundColor: '#0b0b0f', borderTopColor: C.border, borderTopWidth: 1,
+    backgroundColor: '#ffffff', borderTopColor: C.border, borderTopWidth: 1,
   },
   chatInput: {
-    flex: 1, backgroundColor: '#1c1c22', borderColor: C.border, borderWidth: 1.5,
-    borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, color: '#fff',
+    flex: 1, backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5,
+    borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, color: '#111111',
   },
   sendBtn: { backgroundColor: C.pink, borderRadius: 999, paddingHorizontal: 18, justifyContent: 'center' },
   sendText: { color: '#fff', fontWeight: '800' },

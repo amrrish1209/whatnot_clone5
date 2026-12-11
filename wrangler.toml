@@ -1,9 +1,23 @@
 name = "whatnot-clone5"
+main = "worker.ts"
 compatibility_date = "2024-11-01"
 
-# Static-assets deploy (the Vite build in ./dist is served directly).
-# This config makes `wrangler deploy` skip framework auto-configuration,
-# which otherwise requires Vite >= 6.
+# The Vite PWA in ./dist is served as Workers static assets; worker.ts
+# proxies API paths to the Render backend (same-origin, no CORS).
 [assets]
 directory = "./dist"
+binding = "ASSETS"
 not_found_handling = "single-page-application"
+run_worker_first = [
+  "/api/*",
+  "/auth/*",
+  "/streams",
+  "/streams/*",
+  "/products/*",
+  "/orders",
+  "/orders/*",
+  "/payments/*",
+  "/images/*",
+  "/media/*",
+  "/health",
+]
