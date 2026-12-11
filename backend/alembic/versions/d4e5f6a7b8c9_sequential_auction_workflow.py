@@ -24,12 +24,17 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # Postgres stores product status as a real ENUM type: register the new
-    # 'pinned' value or every query/assignment using it fails at runtime.
-    # (SQLite has no enum types, hence the dialect guard.)
+    # Postgres stores product status as a real ENUM type. Adding a value
+    # (ALTER TYPE ... ADD VALUE) cannot run reliably inside Alembic's
+    # transaction, so convert the column to VARCHAR(20) instead — the app
+    # still validates values through the Python ProductStatus enum, and
+    # 'pinned' (and any future status) then needs no DDL. SQLite stores
+    # enums as VARCHAR already, hence the dialect guard.
     bind = op.get_bind()
     if bind.dialect.name == 'postgresql':
-        op.execute("ALTER TYPE productstatus ADD VALUE IF NOT EXISTS 'pinned'")
+        op.execute(
+            "ALTER TABLE products ALTER COLUMN status TYPE VARCHAR(20) USING status::text"
+        )
     # Buy It Now items create one order per purchase (against stock), so
     # orders.product_id is no longer unique (auctions still create one).
     # The original schema enforces that uniqueness with a unique INDEX
@@ -71,5 +76,7 @@ def downgrade() -> None:
     op.drop_column('products', 'min_increment')
     op.drop_column('products', 'stock')
     op.drop_column('products', 'listing_type')
+    # NOTE: the status column stays VARCHAR on downgrade (converting back
+    # to the PG enum type would fail while 'pinned' rows exist).
     # Restore the original one-order-per-product unique index.
     op.create_index(op.f('ix_orders_product_id'), 'orders', ['product_id'], unique=True)
