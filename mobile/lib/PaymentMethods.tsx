@@ -99,15 +99,15 @@ const styles = StyleSheet.create({
   default: { color: C.pink, fontWeight: '800', fontSize: 12 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
   chip: {
-    backgroundColor: '#1c1c22',
+    backgroundColor: '#f1f1f1',
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
   chipActive: { backgroundColor: C.pink },
-  chipText: { color: '#e5e7eb', fontWeight: '700', fontSize: 12 },
+  chipText: { color: '#333333', fontWeight: '700', fontSize: 12 },
   chipTextActive: { color: '#fff' },
-  error: { color: '#ffb3c0' },
+  error: { color: '#b91c1c' },
   saveBtn: {
     backgroundColor: C.pink,
     borderRadius: 999,

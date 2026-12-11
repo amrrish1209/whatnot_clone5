@@ -1,6 +1,8 @@
 """Products (auction queue), Bids and Orders."""
 
 import logging
+from datetime import timezone as _timezone
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
@@ -16,6 +18,7 @@ from app.models import (
     Product,
     ProductStatus,
     Role,
+    Stream,
     StreamStatus,
     User,
     utcnow,
@@ -65,6 +68,7 @@ def _close_product(db: Session, product: Product) -> Order | None:
         select(Bid).where(Bid.product_id == product.id).order_by(Bid.amount.desc()).limit(1)
     ).first()
     product.closed_at = utcnow()
+    product.auction_ends_at = None  # timer is over, however the item closes
     if winning_bid is None:
         product.status = ProductStatus.UNSOLD
         return None
@@ -83,6 +87,21 @@ def _close_product(db: Session, product: Product) -> Order | None:
     )
     db.add(order)
     return order
+
+
+def effective_increment(product: Product) -> Decimal:
+    """Minimum bid increment: seller-set `min_increment`, else derived from
+    the current price (same steps the web/Android clients display)."""
+    if product.min_increment is not None:
+        return product.min_increment
+    price = product.current_price
+    if price < 20:
+        return Decimal("1")
+    if price < 100:
+        return Decimal("2")
+    if price < 300:
+        return Decimal("5")
+    return Decimal("10")
 
 
 def _apply_product_image(product: Product) -> None:
@@ -201,7 +220,20 @@ def create_product(
     stream = get_stream_or_404(db, stream_id)
     if stream.seller_id != seller.id:
         raise HTTPException(status_code=403, detail="You do not own this stream")
-    if payload.buy_now_price is not None and payload.buy_now_price <= payload.starting_price:
+    listing_type = (payload.listing_type or "auction").lower()
+    if listing_type not in ("auction", "buy_now"):
+        raise HTTPException(
+            status_code=422, detail="listing_type must be 'auction' or 'buy_now'"
+        )
+    if listing_type == "buy_now" and payload.buy_now_price is None:
+        raise HTTPException(
+            status_code=422, detail="buy_now items require a buy_now_price (the fixed price)"
+        )
+    if (
+        listing_type == "auction"
+        and payload.buy_now_price is not None
+        and payload.buy_now_price <= payload.starting_price
+    ):
         raise HTTPException(
             status_code=422, detail="buy_now_price must be greater than starting_price"
         )
@@ -230,6 +262,9 @@ def create_product(
         buy_now_price=payload.buy_now_price,
         current_price=payload.starting_price,
         queue_position=position,
+        listing_type=listing_type,
+        stock=payload.stock if listing_type == "buy_now" else 1,
+        min_increment=payload.min_increment,
     )
     db.add(product)
     try:
@@ -245,6 +280,7 @@ def create_product(
         )
     db.refresh(product)
     feed_manager.publish({"type": "product_created", "product": product_payload(product)})
+    feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
     return product
 
 
@@ -330,9 +366,14 @@ def update_product_status(
     product.status = payload.status
     if payload.status == ProductStatus.UNSOLD:
         product.closed_at = utcnow()
+    if payload.status == ProductStatus.PINNED:
+        # Showcasing only: no timer runs until the seller starts the auction.
+        product.auction_ends_at = None
+        product.sudden_death = False
     db.commit()
     db.refresh(product)
     feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
+    feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
     return product
 
 
@@ -395,6 +436,21 @@ def place_bid(
             status_code=400,
             detail=f"Bid must exceed the current price of {product.current_price}",
         )
+    inc = effective_increment(product)
+    if payload.amount < product.current_price + inc:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Bid must exceed the current price of {product.current_price} "
+                f"by at least {inc} (minimum bid {product.current_price + inc})"
+            ),
+        )
+    if product.auction_ends_at is not None:
+        ends = product.auction_ends_at
+        if ends.tzinfo is None:
+            ends = ends.replace(tzinfo=_timezone.utc)
+        if utcnow() >= ends:
+            raise HTTPException(status_code=409, detail="Auction has ended")
     bid = Bid(
         product_id=product.id,
         stream_id=product.stream_id,
@@ -437,7 +493,7 @@ def close_auction(
     product = get_product_or_404(db, product_id)
     if product.seller_id != seller.id:
         raise HTTPException(status_code=403, detail="You do not own this product")
-    if product.status not in (ProductStatus.QUEUED, ProductStatus.LIVE):
+    if product.status not in (ProductStatus.QUEUED, ProductStatus.PINNED, ProductStatus.LIVE):
         raise HTTPException(status_code=409, detail="This product is already closed")
     order = _close_product(db, product)
     db.commit()
@@ -448,6 +504,61 @@ def close_auction(
     feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
     return CloseOut(product=ProductOut.model_validate(product),
                     order=OrderOut.model_validate(order) if order else None)
+
+
+@router.post("/products/{product_id}/buy-now", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
+def buy_now_fixed_price(
+    product_id: int,
+    db: Session = Depends(get_db),
+    buyer: User = Depends(get_current_user),
+):
+    """Buy a fixed-price (listing_type=buy_now) item instantly at its
+    buy_now_price: decrements stock in real time, creates the order and
+    auto-charges the buyer's saved card. The WebSocket room handler does
+    the same flow for live viewers; this REST route is the fallback."""
+    product = db.scalar(
+        select(Product).where(Product.id == product_id).with_for_update()
+    )
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+    if product.seller_id == buyer.id:
+        raise HTTPException(status_code=403, detail="Sellers cannot buy their own products")
+    if (product.listing_type or "auction") != "buy_now" or product.buy_now_price is None:
+        raise HTTPException(
+            status_code=409,
+            detail="This item is an auction item, not a Buy It Now item",
+        )
+    if not has_payment_method(db, buyer.id):
+        raise HTTPException(
+            status_code=402,
+            detail="Save a payment method before buying (POST /payments/method)",
+        )
+    if product.stock <= 0 or product.status == ProductStatus.SOLD:
+        raise HTTPException(status_code=409, detail="This item is out of stock")
+    stream = db.get(Stream, product.stream_id)
+    if stream is not None and stream.status == StreamStatus.ENDED:
+        raise HTTPException(status_code=409, detail="This show has ended")
+    product.stock -= 1
+    if product.stock == 0:
+        product.status = ProductStatus.SOLD
+        product.closed_at = utcnow()
+    order = Order(
+        product_id=product.id,
+        stream_id=product.stream_id,
+        buyer_id=buyer.id,
+        seller_id=product.seller_id,
+        bid_id=None,
+        amount=product.buy_now_price,
+        status=OrderStatus.PENDING_PAYMENT,
+    )
+    db.add(order)
+    db.commit()
+    db.refresh(product)
+    order = charge_winner(db, order)
+    db.refresh(product)
+    feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
+    feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
+    return order
 
 
 # ------------------------------------------------------------------ orders

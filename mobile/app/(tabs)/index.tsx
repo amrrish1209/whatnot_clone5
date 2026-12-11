@@ -16,6 +16,7 @@ import {
   CATEGORIES,
   FeedRoom,
   apiBase,
+  categoryMatches,
   colorFor,
   emojiFor,
   fetchFeed,
@@ -48,8 +49,14 @@ export default function HomeScreen() {
     }, [load]),
   );
 
-  const visible = rooms.filter(
-    (r) => category === 'All' || r.stream.category === category,
+  const visible = rooms.filter((r) =>
+    categoryMatches(
+      r.stream.category,
+      category,
+      r.products.map((p) => p.category),
+      r.products.map((p) => p.title),
+      r.stream.title,
+    ),
   );
 
   if (loading) {
@@ -143,8 +150,8 @@ const styles = StyleSheet.create({
   list: { padding: 12, paddingBottom: 28, backgroundColor: C.bg },
   row: { gap: 12 },
   banner: {
-    backgroundColor: '#2b0e18',
-    borderColor: '#3d1e2b',
+    backgroundColor: '#ffe414',
+    borderColor: '#111111',
     borderWidth: 1,
     borderRadius: 18,
     padding: 16,
@@ -154,17 +161,17 @@ const styles = StyleSheet.create({
     marginBottom: 18,
   },
   bannerTitle: { color: C.pink, fontWeight: '800', letterSpacing: 0.6, marginBottom: 4 },
-  bannerText: { color: '#e5e7eb', lineHeight: 19 },
+  bannerText: { color: '#333333', lineHeight: 19 },
   goLive: { backgroundColor: C.pink, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10 },
   goLiveText: { color: '#fff', fontWeight: '800' },
   h: { color: C.text, fontSize: 20, fontWeight: '800', marginBottom: 10 },
   count: { color: C.muted, fontSize: 13, fontWeight: '600' },
   chips: { gap: 8, paddingBottom: 14 },
-  chip: { backgroundColor: '#1c1c22', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  chip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
   chipActive: { backgroundColor: C.pink },
-  chipText: { color: '#e5e7eb', fontWeight: '700', fontSize: 13 },
+  chipText: { color: '#333333', fontWeight: '700', fontSize: 13 },
   chipTextActive: { color: '#fff' },
-  error: { color: '#ffb3c0', marginBottom: 12 },
+  error: { color: '#b91c1c', marginBottom: 12 },
   empty: { color: C.muted, marginTop: 24, textAlign: 'center' },
   card: { flex: 1, marginBottom: 18 },
   thumb: {
@@ -177,7 +184,7 @@ const styles = StyleSheet.create({
   thumbEmoji: { fontSize: 52 },
   livePill: {
     position: 'absolute', top: 10, left: 10,
-    backgroundColor: C.pink, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3,
+    backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3,
   },
   livePillText: { color: '#fff', fontSize: 10, fontWeight: '800' },
   viewers: {
@@ -191,9 +198,9 @@ const styles = StyleSheet.create({
   },
   lotTitle: { color: '#fff', fontSize: 12, fontWeight: '600' },
   overlayRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
-  price: { color: C.green, fontWeight: '800', fontSize: 15 },
+  price: { color: '#ffffff', fontWeight: '800', fontSize: 15 },
   bidPill: {
-    color: '#fff', backgroundColor: 'rgba(255,255,255,0.18)',
+    color: '#111111', backgroundColor: C.yellow,
     fontSize: 10, fontWeight: '800', borderRadius: 6, paddingHorizontal: 7, paddingVertical: 3, overflow: 'hidden',
   },
   cardTitle: { color: C.text, fontWeight: '800', fontSize: 14, marginTop: 8 },
