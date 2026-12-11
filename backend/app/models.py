@@ -46,6 +46,7 @@ class StreamStatus(str, enum.Enum):
 
 class ProductStatus(str, enum.Enum):
     QUEUED = "queued"      # in the stream's auction queue, not yet called
+    PINNED = "pinned"      # showcased on screen by the seller, no timer running
     LIVE = "live"          # currently being auctioned, bids accepted
     SOLD = "sold"          # auction closed with a winning bid -> has an Order
     UNSOLD = "unsold"      # auction closed with no bids
@@ -172,6 +173,23 @@ class Product(Base):
         Enum(ProductStatus), nullable=False, default=ProductStatus.QUEUED, index=True
     )
     queue_position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Sequential live-auction workflow: "auction" items run timed auctions
+    # (pin -> showcase -> start timer -> bids -> sold -> next item);
+    # "buy_now" items are fixed-price purchases against `stock`, no timer.
+    listing_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="auction", index=True
+    )
+    stock: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # Optional seller-set minimum bid increment; null = derive from price.
+    min_increment: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    # Server-authoritative countdown: when the running auction ends (UTC).
+    # Null unless an auction timer is actively running.
+    auction_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sudden_death: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
@@ -183,8 +201,11 @@ class Product(Base):
         back_populates="product", cascade="all, delete-orphan",
         order_by="Bid.amount.desc()",
     )
-    order: Mapped["Order | None"] = relationship(
-        back_populates="product", uselist=False
+    # Auctions create exactly one order (at close); Buy It Now items create
+    # one order per purchase against their stock, so this is a list.
+    orders: Mapped[list["Order"]] = relationship(
+        back_populates="product",
+        order_by="Order.created_at",
     )
 
 
@@ -219,14 +240,15 @@ class Bid(Base):
 
 
 class Order(Base):
-    """Created when an auction closes with a winner. One order per product."""
+    """Created when an auction closes with a winner (one per product), or
+    per Buy It Now purchase against a fixed-price item's stock."""
 
     __tablename__ = "orders"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     product_id: Mapped[int] = mapped_column(
         ForeignKey("products.id", ondelete="CASCADE"),
-        nullable=False, unique=True, index=True,
+        nullable=False, index=True,
     )
     stream_id: Mapped[int] = mapped_column(
         ForeignKey("streams.id", ondelete="CASCADE"), nullable=False, index=True
@@ -264,7 +286,7 @@ class Order(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
-    product: Mapped[Product] = relationship(back_populates="order")
+    product: Mapped[Product] = relationship(back_populates="orders")
     stream: Mapped[Stream] = relationship(back_populates="orders")
     buyer: Mapped[User] = relationship("User", foreign_keys=[buyer_id], back_populates="purchases")
     seller: Mapped[User] = relationship("User", foreign_keys=[seller_id], back_populates="sales")

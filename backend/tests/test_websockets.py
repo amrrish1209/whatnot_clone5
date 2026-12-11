@@ -184,11 +184,11 @@ def test_pin_starts_countdown_and_expiry_settles_unsold(client, accounts):
         started_s = sconn.receive_json()
         started_b = bconn.receive_json()
         for started in (started_s, started_b):
-            assert started["type"] == "auction_started"
+            assert started["type"] == "auction:started"
             assert started["product_id"] == product["id"]
             assert 0 < started["remaining_seconds"] <= 2.0
         ended = bconn.receive_json()
-        assert ended["type"] == "auction_ended"
+        assert ended["type"] == "auction:ended"
         assert ended["status"] == "unsold"
         assert ended["winner_id"] is None and ended["order_id"] is None
     final = client.get(f"/products/{product['id']}").json()
@@ -207,8 +207,8 @@ def test_bid_rejections_over_websocket(client, accounts):
         assert err["type"] == "error" and "seller" in err["detail"].lower()
         # seller pins properly for 30s
         sconn.send_json({"type": "pin_product", "product_id": product["id"], "duration_seconds": 30})
-        assert sconn.receive_json()["type"] == "auction_started"
-        assert bconn.receive_json()["type"] == "auction_started"
+        assert sconn.receive_json()["type"] == "auction:started"
+        assert bconn.receive_json()["type"] == "auction:started"
         # too-low bid rejected, price unchanged
         bconn.send_json({"type": "place_bid", "product_id": product["id"], "amount": "50"})
         err = bconn.receive_json()
@@ -226,7 +226,7 @@ def test_pin_default_duration_is_30_seconds(client, accounts):
         sconn.receive_json()
         sconn.send_json({"type": "pin_product", "product_id": product["id"]})  # no duration -> default
         started = sconn.receive_json()
-        assert started["type"] == "auction_started"
+        assert started["type"] == "auction:started"
         assert 29.0 < started["remaining_seconds"] <= 30.0, started
 
 
@@ -270,35 +270,37 @@ def test_anti_sniping_extension_and_winner_at_expiry(client, accounts):
         sconn.receive_json(); c1.receive_json(); c2.receive_json()
         sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 3})
         started = c2.receive_json()
-        assert started["type"] == "auction_started"
+        assert started["type"] == "auction:started"
         started_ends = datetime.fromisoformat(started["ends_at"])
         sconn.receive_json(); c1.receive_json()  # drain their auction_started
 
         # Bid inside the final 5s (only ~3s left) -> +5s extension.
         c1.send_json({"type": "place_bid", "product_id": pid, "amount": "120"})
         placed = c2.receive_json()
-        assert placed["type"] == "bid_placed" and float(placed["amount"]) == 120
+        assert placed["type"] == "bid:placed" and float(placed["amount"]) == 120
         assert placed["extended"] is True
         delta = (datetime.fromisoformat(placed["ends_at"]) - started_ends).total_seconds()
         assert 4.0 <= delta <= 6.0, f"expected ~5s extension, got {delta}"
         ext = c2.receive_json()
-        assert ext["type"] == "auction_extended" and ext["extension_seconds"] == 5
+        assert ext["type"] == "auction:extended" and ext["extension_seconds"] == 5
         # drain other sockets' copies of bid_placed + auction_extended
         for conn in (sconn, c1):
-            assert conn.receive_json()["type"] == "bid_placed"
-            assert conn.receive_json()["type"] == "auction_extended"
+            assert conn.receive_json()["type"] == "bid:placed"
+            assert conn.receive_json()["type"] == "auction:extended"
 
-        # Buyer2 outbids; plenty of extended time left, so no new extension.
+        # Buyer2 outbids with ~7s left (inside the <=10s anti-sniping window) -> extends again.
         c2.send_json({"type": "place_bid", "product_id": pid, "amount": "150"})
         placed2 = c2.receive_json()
-        assert placed2["type"] == "bid_placed" and float(placed2["amount"]) == 150
-        assert placed2["extended"] is False
+        assert placed2["type"] == "bid:placed" and float(placed2["amount"]) == 150
+        assert placed2["extended"] is True
         for conn in (sconn, c1):
-            assert conn.receive_json()["type"] == "bid_placed"
+            assert conn.receive_json()["type"] == "bid:placed"
+            assert conn.receive_json()["type"] == "auction:extended"
 
-        # Countdown (3s + 5s extension) expires -> sold to buyer2 with an order.
+        # Countdown (3s + 5s + 5s extensions) expires -> sold to buyer2 with an order.
+        assert c2.receive_json()["type"] == "auction:extended"  # drain buyer2's copy
         ended = c2.receive_json()
-        assert ended["type"] == "auction_ended"
+        assert ended["type"] == "auction:ended"
         assert ended["status"] == "sold"
         assert ended["winner_id"] == buyer2["id"]
         assert float(ended["amount"]) == 150
@@ -343,7 +345,9 @@ def test_place_bid_atomic_concurrent_threads(tmp_path):
         db.commit()
     db.close()
 
-    amounts = list(range(101, 113))  # 101..112
+    # Spaced by the minimum increment at this price (£2 at £100+) so the
+    # maximum bid is always acceptable whenever its thread runs.
+    amounts = list(range(102, 125, 2))  # 102, 104, ..., 124
     random.Random(42).shuffle(amounts)
     outcomes: dict[int, str] = {}
     guard = threading.Lock()
@@ -379,10 +383,123 @@ def test_place_bid_atomic_concurrent_threads(tmp_path):
     ).all()
     db.close()
 
-    assert outcomes[112] == "accepted", outcomes
-    assert float(final.current_price) == 112, final.current_price
+    assert outcomes[124] == "accepted", outcomes
+    assert float(final.current_price) == 124, final.current_price
     accepted_f = [float(a) for a in accepted]
     assert accepted_f, "expected at least the winning bid"
-    assert accepted_f[-1] == 112
+    assert accepted_f[-1] == 124
     assert all(b > a for a, b in zip(accepted_f, accepted_f[1:])), accepted_f
-    assert max(accepted_f) == 112
+    assert max(accepted_f) == 124
+
+
+# --------------------------------------------------------------------------
+# Sequential workflow: pin (showcase) -> start (timer) -> sold -> next item,
+# sudden-death mode, and fixed-price Buy It Now stock.
+# --------------------------------------------------------------------------
+
+def test_pin_item_showcases_without_timer_then_start_auction(client, accounts):
+    stream, product = make_live_stream_and_product(client, accounts, start="100")
+    seller_tok, _ = accounts["seller"]
+    buyer_tok, _ = accounts["buyer1"]
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], buyer_tok) as bconn:
+        sconn.receive_json(); bconn.receive_json()
+        # Pin only: item:pinned, status pinned, no ends_at / timer.
+        sconn.send_json({"type": "pin_item", "product_id": pid})
+        pinned = bconn.receive_json()
+        assert pinned["type"] == "item:pinned" and pinned["product_id"] == pid
+        assert pinned["product"]["status"] == "pinned"
+        assert pinned["product"]["auction_ends_at"] is None
+        sconn.receive_json()  # drain seller copy
+        # Bids are rejected while merely showcasing.
+        bconn.send_json({"type": "place_bid", "product_id": pid, "amount": "150"})
+        err = bconn.receive_json()
+        assert err["type"] == "error" and "not open" in err["detail"]
+        # Start a 10s standard auction.
+        sconn.send_json({"type": "start_auction", "product_id": pid, "duration_seconds": 10, "sudden_death": False})
+        started = bconn.receive_json()
+        assert started["type"] == "auction:started"
+        assert started["sudden_death"] is False and started["mode"] == "standard"
+        assert 9.0 < started["remaining_seconds"] <= 10.0
+        assert started["server_time"] > 0 and started["ends_at"]
+        sconn.receive_json()  # drain seller copy
+        # A late joiner resyncs: connected carries the running auction.
+        with ws(client, stream["id"], buyer_tok) as late:
+            hello = late.receive_json()
+            assert hello["type"] == "connected"
+            assert hello["auction"] is not None
+            assert hello["auction"]["product_id"] == pid
+            assert hello["auction"]["ends_at"] == started["ends_at"]
+
+
+def test_sudden_death_never_extends_and_ends_on_time(client, accounts):
+    stream, product = make_live_stream_and_product(client, accounts, start="100")
+    seller_tok, _ = accounts["seller"]
+    b1_tok, buyer1 = accounts["buyer1"]
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], b1_tok) as c1:
+        sconn.receive_json(); c1.receive_json()
+        sconn.send_json({"type": "start_auction", "product_id": pid, "duration_seconds": 3, "sudden_death": True})
+        started = c1.receive_json()
+        assert started["type"] == "auction:started"
+        assert started["sudden_death"] is True and started["is_sudden_death"] is True
+        assert started["mode"] == "sudden_death"
+        sconn.receive_json()
+        started_ends = datetime.fromisoformat(started["ends_at"])
+        # Bid with ~3s left: sudden death must NOT extend the deadline.
+        c1.send_json({"type": "place_bid", "product_id": pid, "amount": "120"})
+        placed = c1.receive_json()
+        assert placed["type"] == "bid:placed" and placed["extended"] is False
+        assert datetime.fromisoformat(placed["ends_at"]) == started_ends
+        sconn.receive_json()  # drain seller bid copy
+        ended = c1.receive_json()
+        assert ended["type"] == "auction:ended"
+        assert ended["status"] == "sold" and ended["winner_id"] == buyer1["id"]
+        assert ended["winner_username"] == buyer1["username"]
+        assert float(ended["amount"]) == 120
+
+
+def test_buy_now_stock_decrements_and_sells_out(client, accounts):
+    seller_tok, _ = accounts["seller"]
+    buyer_tok, buyer1 = accounts["buyer1"]
+    s = client.post("/streams", json={"title": "BuyNow Room", "category": "Sneakers"}, headers=auth(seller_tok))
+    assert s.status_code == 201, s.text
+    stream = s.json()
+    p = client.post(
+        f"/streams/{stream['id']}/products",
+        json={
+            "title": "Fixed Price Hoodie", "category": "Fashion", "condition": "New",
+            "starting_price": "80", "buy_now_price": "80",
+            "listing_type": "buy_now", "stock": 2,
+        },
+        headers=auth(seller_tok),
+    )
+    assert p.status_code == 201, p.text
+    product = p.json()
+    assert product["listing_type"] == "buy_now" and product["stock"] == 2
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], buyer_tok) as bconn:
+        sconn.receive_json(); bconn.receive_json()
+        # First purchase: stock 2 -> 1, still available.
+        bconn.send_json({"type": "buy_now", "product_id": pid})
+        claimed = bconn.receive_json()
+        assert claimed["type"] == "buy_now:claimed"
+        assert claimed["stock_remaining"] == 1 and float(claimed["price"]) == 80
+        bconn.receive_json()  # store:updated copy
+        sconn.receive_json()  # claimed copy
+        sconn.receive_json()  # store:updated copy
+        # Second purchase (other buyer account reuses buyer1): stock 0 -> sold.
+        bconn.send_json({"type": "buy_now", "product_id": pid})
+        claimed2 = bconn.receive_json()
+        assert claimed2["type"] == "buy_now:claimed" and claimed2["stock_remaining"] == 0
+        bconn.receive_json()  # store:updated copy
+        sconn.receive_json(); sconn.receive_json()
+        # Third purchase rejected: out of stock.
+        bconn.send_json({"type": "buy_now", "product_id": pid})
+        err = bconn.receive_json()
+        assert err["type"] == "error" and "stock" in err["detail"].lower()
+    final = client.get(f"/products/{pid}").json()
+    assert final["stock"] == 0 and final["status"] == "sold"
+    orders = client.get("/orders", headers=auth(buyer_tok)).json()
+    mine = [o for o in orders if o["product_id"] == pid]
+    assert len(mine) == 2 and all(float(o["amount"]) == 80 for o in mine)

@@ -196,13 +196,13 @@ def test_ws_buy_now_auto_charges(client, seller):
          client.websocket_connect(f"/ws/stream/{stream['id']}?token={tok}") as bconn:
         sconn.receive_json(); bconn.receive_json()
         sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 30})
-        assert sconn.receive_json()["type"] == "auction_started"
-        assert bconn.receive_json()["type"] == "auction_started"
+        assert sconn.receive_json()["type"] == "auction:started"
+        assert bconn.receive_json()["type"] == "auction:started"
         bconn.send_json({"type": "place_bid", "product_id": pid, "amount": "200"})
         placed = bconn.receive_json()
-        assert placed["type"] == "bid_placed"
+        assert placed["type"] == "bid:placed"
         ended = bconn.receive_json()
-        assert ended["type"] == "auction_ended" and ended["status"] == "sold"
+        assert ended["type"] == "auction:ended" and ended["status"] == "sold"
         assert ended["winner_id"] == buyer["id"] and ended["order_id"] is not None
         order_id = ended["order_id"]
 
