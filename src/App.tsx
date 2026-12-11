@@ -572,7 +572,7 @@ export default function App() {
           return { ...l, sold: false, backendStatus: 'live', currentBid: Number(msg.current_price ?? l.currentBid), endsInSec: msg.remaining_seconds ?? l.endsInSec, suddenDeath: msg.sudden_death ?? msg.is_sudden_death ?? l.suddenDeath };
         }
         if (isBid) {
-          return { ...l, backendStatus: 'live', currentBid: Number(msg.current_price ?? msg.amount ?? l.currentBid), endsInSec: msg.remaining_seconds ?? l.endsInSec, suddenDeath: msg.sudden_death ?? msg.is_sudden_death ?? l.suddenDeath, bids: [{ user: msg.username || `user-${msg.user_id}`, amount: Number(msg.amount ?? 0), at: 'now' }, ...l.bids] };
+          return { ...l, backendStatus: 'live', currentBid: Number(msg.current_price ?? msg.amount ?? l.currentBid), endsInSec: msg.remaining_seconds ?? l.endsInSec, suddenDeath: msg.sudden_death ?? msg.is_sudden_death ?? l.suddenDeath, bids: [{ user: msg.username || `user-${msg.user_id}`, userId: msg.user_id, amount: Number(msg.amount ?? 0), at: 'now' }, ...l.bids] };
         }
         if (isEnded) {
           return { ...l, sold: msg.status === 'sold', backendStatus: msg.status, currentBid: msg.amount ? Number(msg.amount) : l.currentBid };
@@ -623,7 +623,7 @@ export default function App() {
                   chat: [...r.chat.slice(-99), { user: 'System', text: soldNow ? `Sold to you for ${fmt(Number(p.current_price))}!` : `You bid ${fmt(amount)} — confirmed by the backend.` }],
                   lots: r.lots.map((l, i) =>
                     i === r.lotIndex
-                      ? { ...l, currentBid: Number(p.current_price), sold: soldNow, backendStatus: p.status, bids: [{ user: user.name, amount: Number(p.current_price), at: 'now' }, ...l.bids] }
+                      ? { ...l, currentBid: Number(p.current_price), sold: soldNow, backendStatus: p.status, bids: [{ user: user.name, userId: user.id, amount: Number(p.current_price), at: 'now' }, ...l.bids] }
                       : l,
                   ),
                   lotIndex: soldNow && r.lotIndex < r.lots.length - 1 ? r.lotIndex + 1 : r.lotIndex,
@@ -1280,7 +1280,7 @@ function LiveRoom(props: {
   }, [room.chat.length]);
 
   const minBid = lot.currentBid + (lot.minIncrement ?? incrementFor(lot.currentBid));
-  const iAmWinning = !!props.user && lot.bids[0]?.user === props.user.name;
+  const iAmWinning = !!props.user && !!lot.bids[0] && (lot.bids[0].userId !== undefined ? lot.bids[0].userId === props.user.id : lot.bids[0].user === props.user.name);
   const showEnded = lot.sold && room.lotIndex === room.lots.length - 1;
   const isOwner = !!props.user?.id && room.backendSellerId === props.user.id;
 

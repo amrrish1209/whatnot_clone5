@@ -1,4 +1,4 @@
-export type Bid = { user: string; amount: number; at: string };
+export type Bid = { user: string; amount: number; at: string; userId?: number };
 export type Lot = {
   id: string;
   title: string;
