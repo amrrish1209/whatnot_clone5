@@ -24,6 +24,12 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    # Postgres stores product status as a real ENUM type: register the new
+    # 'pinned' value or every query/assignment using it fails at runtime.
+    # (SQLite has no enum types, hence the dialect guard.)
+    bind = op.get_bind()
+    if bind.dialect.name == 'postgresql':
+        op.execute("ALTER TYPE productstatus ADD VALUE IF NOT EXISTS 'pinned'")
     # Buy It Now items create one order per purchase (against stock), so
     # orders.product_id is no longer unique (auctions still create one).
     # The original schema enforces that uniqueness with a unique INDEX
