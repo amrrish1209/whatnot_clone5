@@ -26,8 +26,17 @@ depends_on: Union[str, Sequence[str], None] = None
 def upgrade() -> None:
     # Buy It Now items create one order per purchase (against stock), so
     # orders.product_id is no longer unique (auctions still create one).
-    with op.batch_alter_table('orders') as batch_op:
-        batch_op.drop_constraint('orders_product_id_key', type_='unique')
+    # The original schema enforces that uniqueness with a unique INDEX
+    # (ix_orders_product_id), not a named constraint — find and drop
+    # whichever unique index/constraint covers exactly product_id.
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    for idx in inspector.get_indexes('orders'):
+        if idx.get('unique') and list(idx.get('column_names') or []) == ['product_id']:
+            op.drop_index(idx['name'], table_name='orders')
+    for uc in inspector.get_unique_constraints('orders'):
+        if list(uc.get('column_names') or []) == ['product_id']:
+            op.drop_constraint(uc['name'], 'orders', type_='unique')
     op.add_column(
         'products',
         sa.Column('listing_type', sa.String(length=20), server_default='auction', nullable=False),
@@ -51,10 +60,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('orders') as batch_op:
-        batch_op.create_unique_constraint('orders_product_id_key', ['product_id'])
     op.drop_column('products', 'sudden_death')
     op.drop_column('products', 'auction_ends_at')
     op.drop_column('products', 'min_increment')
     op.drop_column('products', 'stock')
     op.drop_column('products', 'listing_type')
+    # Restore the original one-order-per-product unique index.
+    op.create_index(op.f('ix_orders_product_id'), 'orders', ['product_id'], unique=True)
