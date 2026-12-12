@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import (
     Bid,
+    Offer,
     Order,
     OrderStatus,
     Product,
@@ -27,6 +28,7 @@ from app.routers.streams import get_stream_or_404
 from app.schemas import (
     BidCreate,
     BidOut,
+    OfferOut,
     OrderOut,
     OrderStatusUpdate,
     ProductCreate,
@@ -90,18 +92,29 @@ def _close_product(db: Session, product: Product) -> Order | None:
 
 
 def effective_increment(product: Product) -> Decimal:
-    """Minimum bid increment: seller-set `min_increment`, else derived from
-    the current price (same steps the web/Android clients display)."""
+    """Minimum bid increment: seller-set `min_increment`, else the standard
+    table (same steps the web/Android clients display):
+    under £10 -> £1, £10–£49 -> £2, £50–£99 -> £5, £100+ -> £10."""
     if product.min_increment is not None:
         return product.min_increment
     price = product.current_price
-    if price < 20:
+    if price < 10:
         return Decimal("1")
-    if price < 100:
+    if price < 50:
         return Decimal("2")
-    if price < 300:
+    if price < 100:
         return Decimal("5")
     return Decimal("10")
+
+
+def active_flash_price(product: Product) -> Decimal | None:
+    """The flash-sale price if one is currently running on this product."""
+    if product.flash_price is None or product.flash_ends_at is None:
+        return None
+    ends = product.flash_ends_at
+    if ends.tzinfo is None:
+        ends = ends.replace(tzinfo=_timezone.utc)
+    return product.flash_price if utcnow() < ends else None
 
 
 def _apply_product_image(product: Product) -> None:
@@ -221,9 +234,9 @@ def create_product(
     if stream.seller_id != seller.id:
         raise HTTPException(status_code=403, detail="You do not own this stream")
     listing_type = (payload.listing_type or "auction").lower()
-    if listing_type not in ("auction", "buy_now"):
+    if listing_type not in ("auction", "buy_now", "giveaway"):
         raise HTTPException(
-            status_code=422, detail="listing_type must be 'auction' or 'buy_now'"
+            status_code=422, detail="listing_type must be 'auction', 'buy_now', or 'giveaway'"
         )
     if listing_type == "buy_now" and payload.buy_now_price is None:
         raise HTTPException(
@@ -263,8 +276,11 @@ def create_product(
         current_price=payload.starting_price,
         queue_position=position,
         listing_type=listing_type,
-        stock=payload.stock if listing_type == "buy_now" else 1,
+        stock=payload.stock if listing_type in ("buy_now", "giveaway") else 1,
         min_increment=payload.min_increment,
+        allow_pre_bids=payload.allow_pre_bids,
+        accept_offers=payload.accept_offers,
+        flash_sale=payload.flash_sale,
     )
     db.add(product)
     try:
@@ -427,7 +443,11 @@ def place_bid(
             status_code=402,
             detail="Save a payment method before bidding (POST /payments/method)",
         )
-    if product.status != ProductStatus.LIVE:
+    pre_bid_ok = bool(getattr(product, "allow_pre_bids", False)) and product.status in (
+        ProductStatus.QUEUED,
+        ProductStatus.PINNED,
+    )
+    if product.status != ProductStatus.LIVE and not pre_bid_ok:
         raise HTTPException(
             status_code=409, detail=f"Product is not open for bidding (status: {product.status.value})"
         )
@@ -506,6 +526,21 @@ def close_auction(
                     order=OrderOut.model_validate(order) if order else None)
 
 
+@router.get("/streams/{stream_id}/offers", response_model=list[OfferOut])
+def list_stream_offers(
+    stream_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Offers on this stream's products visible to the caller: the seller
+    sees all offers on their show; buyers see only their own."""
+    stream = get_stream_or_404(db, stream_id)
+    stmt = select(Offer).where(Offer.stream_id == stream_id).order_by(Offer.created_at.desc())
+    if stream.seller_id != current_user.id:
+        stmt = stmt.where(Offer.buyer_id == current_user.id)
+    return db.scalars(stmt).all()
+
+
 @router.post("/products/{product_id}/buy-now", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
 def buy_now_fixed_price(
     product_id: int,
@@ -548,7 +583,7 @@ def buy_now_fixed_price(
         buyer_id=buyer.id,
         seller_id=product.seller_id,
         bid_id=None,
-        amount=product.buy_now_price,
+        amount=active_flash_price(product) or product.buy_now_price,
         status=OrderStatus.PENDING_PAYMENT,
     )
     db.add(order)

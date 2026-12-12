@@ -87,6 +87,12 @@ def make_live_stream_and_product(client, accounts, start="100", buy_now=None):
     return stream, p.json()
 
 
+def recv(conn):
+    while True:
+        m = conn.receive_json()
+        if m.get("type") != "viewer:count":
+            return m
+
 def ws(client, stream_id, token):
     return client.websocket_connect(f"/ws/stream/{stream_id}?token={token}")
 
@@ -95,10 +101,10 @@ def test_ws_requires_valid_token(client, accounts):
     stream, _ = make_live_stream_and_product(client, accounts)
     with pytest.raises(WebSocketDisconnect):
         with ws(client, stream["id"], "") as conn:
-            conn.receive_json()
+            recv(conn)
     with pytest.raises(WebSocketDisconnect):
         with ws(client, stream["id"], "not-a-real-token") as conn:
-            conn.receive_json()
+            recv(conn)
 
 
 def test_chat_broadcasts_to_whole_room(client, accounts):
@@ -106,14 +112,14 @@ def test_chat_broadcasts_to_whole_room(client, accounts):
     t1, b1 = accounts["buyer1"]
     t2, b2 = accounts["buyer2"]
     with ws(client, stream["id"], t1) as a, ws(client, stream["id"], t2) as b:
-        hello_a = a.receive_json()
+        hello_a = recv(a)
         assert hello_a["type"] == "connected" and hello_a["user_id"] == b1["id"]
-        hello_b = b.receive_json()
+        hello_b = recv(b)
         assert hello_b["type"] == "connected" and hello_b["user_id"] == b2["id"]
         assert hello_b["auction"] is None
         a.send_json({"type": "chat", "text": "hello room!"})
-        got_a = a.receive_json()
-        got_b = b.receive_json()
+        got_a = recv(a)
+        got_b = recv(b)
         for got in (got_a, got_b):
             assert got["type"] == "chat"
             assert got["text"] == "hello room!"
@@ -121,20 +127,73 @@ def test_chat_broadcasts_to_whole_room(client, accounts):
             assert got["username"] == b1["username"]
 
 
+def test_chat_history_sent_to_late_joiner(client, accounts):
+    stream, _ = make_live_stream_and_product(client, accounts)
+    t1, b1 = accounts["buyer1"]
+    seller_tok, _ = accounts["seller"]
+    with ws(client, stream["id"], t1) as a:
+        assert recv(a)["type"] == "connected"
+        a.send_json({"type": "chat", "text": "before you arrived!"})
+        got = recv(a)
+        assert got["type"] == "chat" and got["text"] == "before you arrived!"
+    # A user joining after that message still sees it via chat_history.
+    with ws(client, stream["id"], seller_tok) as late:
+        assert recv(late)["type"] == "connected"
+        hist = recv(late)
+        assert hist["type"] == "chat_history"
+        texts = [m["text"] for m in hist["messages"]]
+        usernames = [m["username"] for m in hist["messages"]]
+        assert "before you arrived!" in texts
+        assert b1["username"] in usernames
+
+
+def test_product_qa_assistant_answers_in_room(client, accounts):
+    stream, _product = make_live_stream_and_product(client, accounts)
+    t1, b1 = accounts["buyer1"]
+    t2, b2 = accounts["buyer2"]
+    with ws(client, stream["id"], t1) as a, ws(client, stream["id"], t2) as b:
+        assert recv(a)["type"] == "connected"
+        assert recv(b)["type"] == "connected"
+
+        def exchange(sender, other, text):
+            sender.send_json({"type": "chat", "text": text})
+            for conn in (a, b):
+                got = recv(conn)
+                assert got["type"] == "chat" and got["text"] == text
+            replies = [recv(a), recv(b)]
+            for reply in replies:
+                assert reply["type"] == "chat"
+                assert reply["username"] == "Product Assistant"
+            return replies[0]["text"]
+
+        # On-topic price question -> answer from the listing (starts at 100).
+        ans = exchange(a, b, "What is the price?")
+        assert "£100" in ans
+        # Off-topic question -> polite redirect back to the product.
+        ans = exchange(b, a, "What is your favourite food?")
+        assert "only help with questions about this product" in ans
+        # Plain chat -> no assistant reply (next message is our pong).
+        a.send_json({"type": "chat", "text": "hello room"})
+        assert recv(a)["text"] == "hello room"
+        assert recv(b)["text"] == "hello room"
+        a.send_json({"type": "ping"})
+        assert recv(a)["type"] == "pong"
+
+
 def test_pin_starts_countdown_and_expiry_settles_unsold(client, accounts):
     stream, product = make_live_stream_and_product(client, accounts)
     seller_tok, _ = accounts["seller"]
     buyer_tok, _ = accounts["buyer1"]
     with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], buyer_tok) as bconn:
-        sconn.receive_json(); bconn.receive_json()  # connected
+        recv(sconn); recv(bconn)  # connected
         sconn.send_json({"type": "pin_product", "product_id": product["id"], "duration_seconds": 2})
-        started_s = sconn.receive_json()
-        started_b = bconn.receive_json()
+        started_s = recv(sconn)
+        started_b = recv(bconn)
         for started in (started_s, started_b):
             assert started["type"] == "auction:started"
             assert started["product_id"] == product["id"]
             assert 0 < started["remaining_seconds"] <= 2.0
-        ended = bconn.receive_json()
+        ended = recv(bconn)
         assert ended["type"] == "auction:ended"
         assert ended["status"] == "unsold"
         assert ended["winner_id"] is None and ended["order_id"] is None
@@ -147,22 +206,22 @@ def test_bid_rejections_over_websocket(client, accounts):
     seller_tok, _ = accounts["seller"]
     buyer_tok, _ = accounts["buyer1"]
     with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], buyer_tok) as bconn:
-        sconn.receive_json(); bconn.receive_json()
+        recv(sconn); recv(bconn)
         # buyer pinning is rejected (unicast error; seller browser also hears nothing else yet)
         bconn.send_json({"type": "pin_product", "product_id": product["id"], "duration_seconds": 30})
-        err = bconn.receive_json()
+        err = recv(bconn)
         assert err["type"] == "error" and "seller" in err["detail"].lower()
         # seller pins properly for 30s
         sconn.send_json({"type": "pin_product", "product_id": product["id"], "duration_seconds": 30})
-        assert sconn.receive_json()["type"] == "auction:started"
-        assert bconn.receive_json()["type"] == "auction:started"
+        assert recv(sconn)["type"] == "auction:started"
+        assert recv(bconn)["type"] == "auction:started"
         # too-low bid rejected, price unchanged
         bconn.send_json({"type": "place_bid", "product_id": product["id"], "amount": "50"})
-        err = bconn.receive_json()
+        err = recv(bconn)
         assert err["type"] == "error" and "exceed" in err["detail"].lower()
         # seller self-bid rejected
         sconn.send_json({"type": "place_bid", "product_id": product["id"], "amount": "150"})
-        err = sconn.receive_json()
+        err = recv(sconn)
         assert err["type"] == "error" and "own products" in err["detail"]
 
 
@@ -170,9 +229,9 @@ def test_pin_default_duration_is_30_seconds(client, accounts):
     stream, product = make_live_stream_and_product(client, accounts)
     seller_tok, _ = accounts["seller"]
     with ws(client, stream["id"], seller_tok) as sconn:
-        sconn.receive_json()
+        recv(sconn)
         sconn.send_json({"type": "pin_product", "product_id": product["id"]})  # no duration -> default
-        started = sconn.receive_json()
+        started = recv(sconn)
         assert started["type"] == "auction:started"
         assert 29.0 < started["remaining_seconds"] <= 30.0, started
 
@@ -214,39 +273,39 @@ def test_anti_sniping_extension_and_winner_at_expiry(client, accounts):
     with ws(client, stream["id"], seller_tok) as sconn, \
          ws(client, stream["id"], b1_tok) as c1, \
          ws(client, stream["id"], b2_tok) as c2:
-        sconn.receive_json(); c1.receive_json(); c2.receive_json()
+        recv(sconn); recv(c1); recv(c2)
         sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 3})
-        started = c2.receive_json()
+        started = recv(c2)
         assert started["type"] == "auction:started"
         started_ends = datetime.fromisoformat(started["ends_at"])
-        sconn.receive_json(); c1.receive_json()  # drain their auction_started
+        recv(sconn); recv(c1)  # drain their auction_started
 
         # Bid inside the final 5s (only ~3s left) -> +5s extension.
         c1.send_json({"type": "place_bid", "product_id": pid, "amount": "120"})
-        placed = c2.receive_json()
+        placed = recv(c2)
         assert placed["type"] == "bid:placed" and float(placed["amount"]) == 120
         assert placed["extended"] is True
         delta = (datetime.fromisoformat(placed["ends_at"]) - started_ends).total_seconds()
         assert 4.0 <= delta <= 6.0, f"expected ~5s extension, got {delta}"
-        ext = c2.receive_json()
+        ext = recv(c2)
         assert ext["type"] == "auction:extended" and ext["extension_seconds"] == 5
         # drain other sockets' copies of bid_placed + auction_extended
         for conn in (sconn, c1):
-            assert conn.receive_json()["type"] == "bid:placed"
-            assert conn.receive_json()["type"] == "auction:extended"
+            assert recv(conn)["type"] == "bid:placed"
+            assert recv(conn)["type"] == "auction:extended"
 
         # Buyer2 outbids with ~7s left (inside the <=10s anti-sniping window) -> extends again.
         c2.send_json({"type": "place_bid", "product_id": pid, "amount": "150"})
-        placed2 = c2.receive_json()
+        placed2 = recv(c2)
         assert placed2["type"] == "bid:placed" and float(placed2["amount"]) == 150
         assert placed2["extended"] is True
         for conn in (sconn, c1):
-            assert conn.receive_json()["type"] == "bid:placed"
-            assert conn.receive_json()["type"] == "auction:extended"
+            assert recv(conn)["type"] == "bid:placed"
+            assert recv(conn)["type"] == "auction:extended"
 
         # Countdown (3s + 5s + 5s extensions) expires -> sold to buyer2 with an order.
-        assert c2.receive_json()["type"] == "auction:extended"  # drain buyer2's copy
-        ended = c2.receive_json()
+        assert recv(c2)["type"] == "auction:extended"  # drain buyer2's copy
+        ended = recv(c2)
         assert ended["type"] == "auction:ended"
         assert ended["status"] == "sold"
         assert ended["winner_id"] == buyer2["id"]
@@ -340,6 +399,188 @@ def test_place_bid_atomic_concurrent_threads(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# Phase 3 live extras: pre-bids, cancel auction, flash sale, offers,
+# giveaways, end show.
+# --------------------------------------------------------------------------
+
+def _make_product(client, accounts, stream_title="P3 Room", **overrides):
+    seller_tok, _ = accounts["seller"]
+    s = client.post("/streams", json={"title": stream_title, "category": "Collectibles"}, headers=auth(seller_tok))
+    assert s.status_code == 201, s.text
+    stream = s.json()
+    body = {"title": "P3 Lot", "description": "phase3", "category": "Collectibles",
+            "condition": "New", "starting_price": "100"}
+    body.update(overrides)
+    p = client.post(f"/streams/{stream['id']}/products", json=body, headers=auth(seller_tok))
+    assert p.status_code == 201, p.text
+    return stream, p.json()
+
+
+def test_pre_bids_then_start_at_highest_pre_bid(client, accounts):
+    stream, product = _make_product(client, accounts, allow_pre_bids=True)
+    seller_tok, _ = accounts["seller"]
+    b1_tok, _ = accounts["buyer1"]
+    b2_tok, _ = accounts["buyer2"]
+    pid = product["id"]
+    # Pre-bids on a queued product (REST) update the current price.
+    r = client.post(f"/products/{pid}/bids", json={"amount": "120"}, headers=auth(b1_tok))
+    assert r.status_code == 201, r.text
+    r = client.post(f"/products/{pid}/bids", json={"amount": "135"}, headers=auth(b2_tok))
+    assert r.status_code == 201, r.text
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        sconn.send_json({"type": "start_auction", "product_id": pid, "duration_seconds": 30})
+        started = recv(c1)
+        assert started["type"] == "auction:started"
+        assert float(started["current_price"]) == 135  # starts at highest pre-bid
+
+
+def test_cancel_auction_returns_to_queue_no_order(client, accounts):
+    stream, product = _make_product(client, accounts)
+    seller_tok, _ = accounts["seller"]
+    b1_tok, _ = accounts["buyer1"]
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 30})
+        recv(c1); recv(sconn)
+        c1.send_json({"type": "place_bid", "product_id": pid, "amount": "150"})
+        assert recv(c1)["type"] == "bid:placed"
+        recv(sconn)
+        sconn.send_json({"type": "cancel_auction", "product_id": pid})
+        cancelled = recv(c1)
+        assert cancelled["type"] == "auction:cancelled"
+    final = client.get(f"/products/{pid}").json()
+    assert final["status"] == "queued" and float(final["current_price"]) == 100
+    assert client.get(f"/products/{pid}/bids").json() == []
+    orders = client.get("/orders", headers=auth(b1_tok)).json()
+    assert [o for o in orders if o["product_id"] == pid] == []
+
+
+def test_flash_sale_price_applies_to_buy_now(client, accounts):
+    stream, product = _make_product(
+        client, accounts, listing_type="buy_now", buy_now_price="200", stock=2, flash_sale=True,
+    )
+    seller_tok, _ = accounts["seller"]
+    b1_tok, _ = accounts["buyer1"]
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        sconn.send_json({"type": "flash_sale", "product_id": pid, "percent": 25, "duration_seconds": 120})
+        upd = recv(c1)
+        assert upd["type"] == "store:updated"
+        assert float(upd["product"]["flash_price"]) == 150
+        recv(sconn)
+        c1.send_json({"type": "buy_now", "product_id": pid})
+        claimed = recv(c1)
+        assert claimed["type"] == "buy_now:claimed" and float(claimed["price"]) == 150
+        assert claimed["stock_remaining"] == 1
+
+
+def test_offer_decline_then_accept_creates_order(client, accounts):
+    stream, product = _make_product(
+        client, accounts, listing_type="buy_now", buy_now_price="200", stock=2, accept_offers=True,
+    )
+    seller_tok, _ = accounts["seller"]
+    b1_tok, buyer1 = accounts["buyer1"]
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        c1.send_json({"type": "make_offer", "product_id": pid, "amount": "150"})
+        created = recv(sconn)
+        assert created["type"] == "offer:created"
+        offer1 = created["offer"]["id"]
+        recv(c1)
+        sconn.send_json({"type": "decline_offer", "offer_id": offer1})
+        declined = recv(c1)
+        assert declined["type"] == "offer:updated" and declined["offer"]["status"] == "declined"
+        recv(sconn)
+        c1.send_json({"type": "make_offer", "product_id": pid, "amount": "160"})
+        created2 = recv(sconn)
+        offer2 = created2["offer"]["id"]
+        recv(c1)
+        sconn.send_json({"type": "accept_offer", "offer_id": offer2})
+        updated = recv(c1)
+        assert updated["type"] == "offer:updated" and updated["offer"]["status"] == "accepted"
+        claimed = recv(c1)
+        assert claimed["type"] == "buy_now:claimed" and float(claimed["price"]) == 160
+    final = client.get(f"/products/{pid}").json()
+    assert final["stock"] == 1
+    orders = client.get("/orders", headers=auth(b1_tok)).json()
+    mine = [o for o in orders if o["product_id"] == pid]
+    assert len(mine) == 1 and float(mine[0]["amount"]) == 160
+
+
+def test_giveaway_random_winner_and_no_entrant_case(client, accounts):
+    stream, product = _make_product(
+        client, accounts, listing_type="giveaway", starting_price="1", stock=1,
+    )
+    seller_tok, _ = accounts["seller"]
+    b1_tok, buyer1 = accounts["buyer1"]
+    b2_tok, buyer2 = accounts["buyer2"]
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, \
+         ws(client, stream["id"], b1_tok) as c1, \
+         ws(client, stream["id"], b2_tok) as c2:
+        recv(sconn); recv(c1); recv(c2)
+        sconn.send_json({"type": "giveaway_start", "product_id": pid, "duration_seconds": 2})
+        for conn in (sconn, c1, c2):
+            assert recv(conn)["type"] == "giveaway:started"
+        c1.send_json({"type": "giveaway_enter", "product_id": pid})
+        for conn in (sconn, c1, c2):
+            assert recv(conn)["type"] == "giveaway:entered"
+        c2.send_json({"type": "giveaway_enter", "product_id": pid})
+        for conn in (sconn, c1, c2):
+            assert recv(conn)["type"] == "giveaway:entered"
+        winner_msg = recv(c1)
+        assert winner_msg["type"] == "giveaway:winner"
+        assert winner_msg["winner_id"] in (buyer1["id"], buyer2["id"])
+        winner_tok = b1_tok if winner_msg["winner_id"] == buyer1["id"] else b2_tok
+        orders = client.get("/orders", headers=auth(winner_tok)).json()
+        mine = [o for o in orders if o["product_id"] == pid]
+        assert len(mine) == 1 and float(mine[0]["amount"]) == 0
+        assert mine[0]["payment_status"] == "seller_covered"
+    final = client.get(f"/products/{pid}").json()
+    assert final["stock"] == 0 and final["status"] == "sold"
+
+    # No entrants: ends with no winner, product returns to the queue.
+    stream2, product2 = _make_product(client, accounts, stream_title="P3 Empty Giveaway",
+                                      listing_type="giveaway", starting_price="1", stock=1)
+    pid2 = product2["id"]
+    with ws(client, stream2["id"], seller_tok) as sconn, ws(client, stream2["id"], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        sconn.send_json({"type": "giveaway_start", "product_id": pid2, "duration_seconds": 2})
+        recv(sconn); recv(c1)
+        ended = recv(c1)
+        assert ended["type"] == "giveaway:ended" and ended["winner_id"] is None
+    final2 = client.get(f"/products/{pid2}").json()
+    assert final2["stock"] == 1 and final2["status"] == "queued"
+
+
+def test_end_show_cancels_running_auction_no_order(client, accounts):
+    stream, product = _make_product(client, accounts)
+    seller_tok, _ = accounts["seller"]
+    b1_tok, _ = accounts["buyer1"]
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 30})
+        recv(c1); recv(sconn)
+        c1.send_json({"type": "place_bid", "product_id": pid, "amount": "150"})
+        assert recv(c1)["type"] == "bid:placed"
+        recv(sconn)
+        sconn.send_json({"type": "end_show"})
+        ended = recv(c1)
+        assert ended["type"] == "show:ended"
+    final = client.get(f"/products/{pid}").json()
+    assert final["status"] == "queued" and float(final["current_price"]) == 100
+    assert client.get(f"/products/{pid}/bids").json() == []
+    orders = client.get("/orders", headers=auth(b1_tok)).json()
+    assert [o for o in orders if o["product_id"] == pid] == []
+    assert client.get(f"/streams/{stream['id']}").json()["status"] == "ended"
+
+
+# --------------------------------------------------------------------------
 # Sequential workflow: pin (showcase) -> start (timer) -> sold -> next item,
 # sudden-death mode, and fixed-price Buy It Now stock.
 # --------------------------------------------------------------------------
@@ -350,29 +591,29 @@ def test_pin_item_showcases_without_timer_then_start_auction(client, accounts):
     buyer_tok, _ = accounts["buyer1"]
     pid = product["id"]
     with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], buyer_tok) as bconn:
-        sconn.receive_json(); bconn.receive_json()
+        recv(sconn); recv(bconn)
         # Pin only: item:pinned, status pinned, no ends_at / timer.
         sconn.send_json({"type": "pin_item", "product_id": pid})
-        pinned = bconn.receive_json()
+        pinned = recv(bconn)
         assert pinned["type"] == "item:pinned" and pinned["product_id"] == pid
         assert pinned["product"]["status"] == "pinned"
         assert pinned["product"]["auction_ends_at"] is None
-        sconn.receive_json()  # drain seller copy
+        recv(sconn)  # drain seller copy
         # Bids are rejected while merely showcasing.
         bconn.send_json({"type": "place_bid", "product_id": pid, "amount": "150"})
-        err = bconn.receive_json()
+        err = recv(bconn)
         assert err["type"] == "error" and "not open" in err["detail"]
         # Start a 10s standard auction.
         sconn.send_json({"type": "start_auction", "product_id": pid, "duration_seconds": 10, "sudden_death": False})
-        started = bconn.receive_json()
+        started = recv(bconn)
         assert started["type"] == "auction:started"
         assert started["sudden_death"] is False and started["mode"] == "standard"
         assert 9.0 < started["remaining_seconds"] <= 10.0
         assert started["server_time"] > 0 and started["ends_at"]
-        sconn.receive_json()  # drain seller copy
+        recv(sconn)  # drain seller copy
         # A late joiner resyncs: connected carries the running auction.
         with ws(client, stream["id"], buyer_tok) as late:
-            hello = late.receive_json()
+            hello = recv(late)
             assert hello["type"] == "connected"
             assert hello["auction"] is not None
             assert hello["auction"]["product_id"] == pid
@@ -385,21 +626,21 @@ def test_sudden_death_never_extends_and_ends_on_time(client, accounts):
     b1_tok, buyer1 = accounts["buyer1"]
     pid = product["id"]
     with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], b1_tok) as c1:
-        sconn.receive_json(); c1.receive_json()
+        recv(sconn); recv(c1)
         sconn.send_json({"type": "start_auction", "product_id": pid, "duration_seconds": 3, "sudden_death": True})
-        started = c1.receive_json()
+        started = recv(c1)
         assert started["type"] == "auction:started"
         assert started["sudden_death"] is True and started["is_sudden_death"] is True
         assert started["mode"] == "sudden_death"
-        sconn.receive_json()
+        recv(sconn)
         started_ends = datetime.fromisoformat(started["ends_at"])
         # Bid with ~3s left: sudden death must NOT extend the deadline.
         c1.send_json({"type": "place_bid", "product_id": pid, "amount": "120"})
-        placed = c1.receive_json()
+        placed = recv(c1)
         assert placed["type"] == "bid:placed" and placed["extended"] is False
         assert datetime.fromisoformat(placed["ends_at"]) == started_ends
-        sconn.receive_json()  # drain seller bid copy
-        ended = c1.receive_json()
+        recv(sconn)  # drain seller bid copy
+        ended = recv(c1)
         assert ended["type"] == "auction:ended"
         assert ended["status"] == "sold" and ended["winner_id"] == buyer1["id"]
         assert ended["winner_username"] == buyer1["username"]
@@ -426,24 +667,24 @@ def test_buy_now_stock_decrements_and_sells_out(client, accounts):
     assert product["listing_type"] == "buy_now" and product["stock"] == 2
     pid = product["id"]
     with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], buyer_tok) as bconn:
-        sconn.receive_json(); bconn.receive_json()
+        recv(sconn); recv(bconn)
         # First purchase: stock 2 -> 1, still available.
         bconn.send_json({"type": "buy_now", "product_id": pid})
-        claimed = bconn.receive_json()
+        claimed = recv(bconn)
         assert claimed["type"] == "buy_now:claimed"
         assert claimed["stock_remaining"] == 1 and float(claimed["price"]) == 80
-        bconn.receive_json()  # store:updated copy
-        sconn.receive_json()  # claimed copy
-        sconn.receive_json()  # store:updated copy
+        recv(bconn)  # store:updated copy
+        recv(sconn)  # claimed copy
+        recv(sconn)  # store:updated copy
         # Second purchase (other buyer account reuses buyer1): stock 0 -> sold.
         bconn.send_json({"type": "buy_now", "product_id": pid})
-        claimed2 = bconn.receive_json()
+        claimed2 = recv(bconn)
         assert claimed2["type"] == "buy_now:claimed" and claimed2["stock_remaining"] == 0
-        bconn.receive_json()  # store:updated copy
-        sconn.receive_json(); sconn.receive_json()
+        recv(bconn)  # store:updated copy
+        recv(sconn); recv(sconn)
         # Third purchase rejected: out of stock.
         bconn.send_json({"type": "buy_now", "product_id": pid})
-        err = bconn.receive_json()
+        err = recv(bconn)
         assert err["type"] == "error" and "stock" in err["detail"].lower()
     final = client.get(f"/products/{pid}").json()
     assert final["stock"] == 0 and final["status"] == "sold"

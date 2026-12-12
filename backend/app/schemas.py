@@ -106,6 +106,9 @@ class ProductCreate(BaseModel):
     listing_type: str = Field(default="auction", max_length=20)
     stock: int = Field(default=1, ge=0)
     min_increment: Decimal | None = Field(default=None, gt=0)
+    allow_pre_bids: bool = False
+    accept_offers: bool = False
+    flash_sale: bool = False
 
 
 class ProductStatusUpdate(BaseModel):
@@ -141,6 +144,24 @@ class ProductOut(BaseModel):
     min_increment: Decimal | None = None
     auction_ends_at: datetime | None = None
     sudden_death: bool = False
+    allow_pre_bids: bool = False
+    accept_offers: bool = False
+    flash_sale: bool = False
+    flash_price: Decimal | None = None
+    flash_ends_at: datetime | None = None
+    created_at: datetime
+
+
+class OfferOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    product_id: int
+    stream_id: int
+    buyer_id: int
+    seller_id: int
+    amount: Decimal
+    status: str
     created_at: datetime
 
 
