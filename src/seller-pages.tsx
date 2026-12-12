@@ -11,9 +11,12 @@ import {
   FORMAT_LABEL,
   HAZMAT_OPTIONS,
   blankListing,
+  deviceTimeZone,
   effectiveQty,
   fieldsForCategory,
+  formatShowDateTime,
   listingPrice,
+  showBucket,
   subcategoriesFor,
   type Listing,
   type MediaItem,
@@ -165,7 +168,8 @@ export function SellerHubPage(props: {
   const active = store.listings.filter((l) => l.status === 'active').length;
   const drafts = store.listings.filter((l) => l.status === 'draft').length;
   const sold = store.listings.filter((l) => l.status === 'sold').length;
-  const upcoming = store.shows.filter((s) => s.status === 'scheduled').length;
+  const upcoming = store.shows.filter((s) => s.status === 'scheduled' && (!s.dateTime || new Date(s.dateTime).getTime() > Date.now())).length;
+  const pastShows = store.shows.filter((s) => s.dateTime && new Date(s.dateTime).getTime() <= Date.now() && s.status !== 'live').length;
   const revenue = props.salesOrders.reduce((sum, o) => sum + (o.amount || 0), 0);
   const paidOut = props.salesOrders.filter((o) => ['paid', 'shipped', 'delivered'].includes(o.status)).reduce((s, o) => s + o.amount, 0);
   const row = (icon: string, title: string, sub: string, onClick: () => void) => (
@@ -184,7 +188,7 @@ export function SellerHubPage(props: {
         <button className="btn yellow big" onClick={props.onScheduleShow}>📅 Schedule Show</button>
       </div>
       {row('📦', 'Inventory', `${active} active · ${drafts} drafts · ${sold} sold`, props.onInventory)}
-      {row('🎬', 'Shows', `${upcoming} upcoming · ${store.shows.length} total`, props.onShows)}
+      {row('🎬', 'Shows', `${upcoming} upcoming · ${pastShows} past`, props.onShows)}
       {row('🧾', 'Orders & Shipping', `${props.salesOrders.length} orders to fulfil`, props.onOrders)}
       {row('🏷️', 'Offers', 'Buyers can make offers on your Buy It Now items', () => props.notify('Offers will appear here when buyers make an offer.'))}
       {row('💰', 'Finances / Payouts', `Revenue ${fmt(revenue)} · Paid out ${fmt(paidOut)} (8% fee)`, () => props.notify(`Payouts: ${fmt(paidOut)} paid out so far. Next payout after delivery confirmation.`))}
@@ -211,6 +215,8 @@ export function InventoryPage(props: {
   const [tab, setTab] = useState<'active' | 'drafts' | 'inactive' | 'sold'>('active');
   const [query, setQuery] = useState('');
   const [preview, setPreview] = useState<Listing | null>(null);
+  const [pickerId, setPickerId] = useState<string | null>(null);
+  const [expandedFeatures, setExpandedFeatures] = useState<string[]>([]);
   const counts = {
     active: store.listings.filter((l) => l.status === 'active').length,
     drafts: store.listings.filter((l) => l.status === 'draft').length,
@@ -268,13 +274,25 @@ export function InventoryPage(props: {
                 <span className="inv-badges">
                   <span className={'format-badge fmt-' + l.format}>{FORMAT_LABEL[l.format]}</span>
                   <span className="inv-price">{fmt(listingPrice(l))}</span>
+                  {l.isTemporary && <span className="reserve-badge">Temporary</span>}
                   {l.reserveForLive && <span className="reserve-badge">Reserved for Live</span>}
-                  <span className="muted small">{l.showIds.length} show{l.showIds.length === 1 ? '' : 's'}</span>
+                  {l.showIds.length > 0 ? (
+                    <button type="button" className="linkbtn featured-btn" onClick={() => setExpandedFeatures((prev) => prev.includes(l.id) ? prev.filter((x) => x !== l.id) : [...prev, l.id])}>
+                      Featured in {l.showIds.length} show{l.showIds.length === 1 ? '' : 's'} {expandedFeatures.includes(l.id) ? '▴' : '▾'}
+                    </button>
+                  ) : (
+                    <span className="muted small">0 shows</span>
+                  )}
                 </span>
+                {expandedFeatures.includes(l.id) && (
+                  <span className="muted small featured-list">
+                    {l.showIds.map((sid) => props.store.shows.find((s) => s.id === sid)?.title || 'Removed show').join(' · ')}
+                  </span>
+                )}
                 <span className="inv-actions">
                   <button className="btn ghost small" onClick={() => props.onEditListing(l.id)}>Edit</button>
                   <button className="btn ghost small" onClick={() => duplicate(l)}>Duplicate</button>
-                  <button className="btn ghost small" onClick={() => props.onAddToShow(l.id)}>Add to Show</button>
+                  <button className="btn ghost small" onClick={() => setPickerId(l.id)}>Add to Show</button>
                   {l.status === 'inactive' ? (
                     <button className="btn ghost small" onClick={() => { update(l.id, { status: 'active' }); props.notify('Reactivated — buyers can see it again.'); }}>Reactivate</button>
                   ) : l.status !== 'sold' && (
@@ -288,6 +306,37 @@ export function InventoryPage(props: {
           ))}
         </div>
       )}
+      {pickerId && (() => {
+        const listing = store.listings.find((l) => l.id === pickerId);
+        const upcoming = store.shows.filter((s) => showBucket(s) === 'upcoming');
+        return (
+          <div className="overlay sheet-overlay" role="dialog" aria-modal="true" aria-label="Add to show" onClick={() => setPickerId(null)}>
+            <div className="store-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="store-head"><strong>Add to Show</strong><button className="iconbtn" onClick={() => setPickerId(null)} aria-label="Close">✕</button></div>
+              <p className="muted small">Add “{listing?.title || 'this item'}” to:</p>
+              {upcoming.length === 0 ? <p className="muted center">No upcoming shows yet — schedule one first.</p> : upcoming.map((s) => {
+                const inShow = listing?.showIds.includes(s.id);
+                return (
+                  <button key={s.id} className="hub-row" disabled={inShow} onClick={() => {
+                    if (!listing || inShow) return;
+                    props.onChange({
+                      ...store,
+                      listings: store.listings.map((l) => (l.id === listing.id ? { ...l, showIds: [...l.showIds, s.id] } : l)),
+                      shows: store.shows.map((x) => (x.id === s.id ? { ...x, listingIds: [...x.listingIds, listing.id] } : x)),
+                    });
+                    props.notify(`Added to “${s.title}”.`);
+                    setPickerId(null);
+                  }}>
+                    <span className="hub-row-text"><strong>{s.title}</strong><small>{formatShowDateTime(s.dateTime, s.timezone)} · {s.listingIds.length} item(s)</small></span>
+                    <span>{inShow ? '✓ Added' : '＋ Add'}</span>
+                  </button>
+                );
+              })}
+              <button className="btn ghost full" onClick={() => { props.onAddToShow(pickerId); setPickerId(null); }}>Schedule a new Show →</button>
+            </div>
+          </div>
+        );
+      })()}
       {preview && <ListingPreviewModal listing={preview} onClose={() => setPreview(null)} onBuy={props.onBuyListing} />}
     </main>
   );
@@ -609,10 +658,10 @@ export function CreateListingPage(props: {
             </>
           )}
           <h4>Select Shows</h4>
-          {props.store.shows.filter((s) => s.status !== 'past').length === 0 ? (
+          {props.store.shows.filter((s) => s.status === 'scheduled' || s.status === 'live').length === 0 ? (
             <p className="muted small">No upcoming shows yet.</p>
           ) : (
-            props.store.shows.filter((s) => s.status !== 'past').map((s) => (
+            props.store.shows.filter((s) => s.status === 'scheduled' || s.status === 'live').map((s) => (
               <label key={s.id} className="check">
                 <input type="checkbox" checked={form.showIds.includes(s.id)} onChange={() => toggleShow(s.id)} />
                 {s.title} <span className="muted small">({s.dateTime.replace('T', ' ')} · {s.status})</span>
@@ -625,8 +674,10 @@ export function CreateListingPage(props: {
               title: `${form.category || 'Live'} — Quick Show`,
               description: '', category: form.category || 'Collectibles',
               dateTime: new Date(Date.now() + 3600_000).toISOString().slice(0, 16),
-              thumbnailUrl: '', repeat: 'none', shippingProfileId: form.shippingProfileId || props.store.shippingProfiles[0]?.id || '',
-              shippingNote: '', listingIds: [], status: 'scheduled',
+              timezone: deviceTimeZone(), thumbnailUrl: '', tags: [], repeat: 'none', durationMins: '1h',
+              shippingProfileId: form.shippingProfileId || props.store.shippingProfiles[0]?.id || '',
+              shippingNote: '', combinedShipping: false, sellerNotes: '', visibility: 'public',
+              listingIds: [], status: 'scheduled',
               createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
             };
             props.onChange({ ...props.store, shows: [show, ...props.store.shows] });
@@ -754,49 +805,120 @@ export function CreateListingPage(props: {
 
 /* ------------------------------ Schedule Show ------------------------------ */
 
+/* ------------------------------ Schedule Show ------------------------------ */
+
+const SHOW_STEPS = ['Details', 'Date & Time', 'Add Products', 'Shipping & Settings', 'Review'];
+
+function localInputValue(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`;
+}
+
 export function ScheduleShowPage(props: {
   store: SellerStore;
   onChange: (next: SellerStore) => void;
   sellerId: string | number;
+  sellerName: string;
   initialShowId?: string;
   presetListingId?: string;
+  initialStep?: number;
   liveStreamIds: number[];
   onCreateQuality: (showId: string) => void;
   onGoLive: (show: ScheduledShow) => Promise<void>;
-  onOpenRoom: (streamId: number) => void;
+  onViewShow: (showId: string) => void;
+  onDoneHub: () => void;
   notify: (m: string) => void;
 }) {
-  const blankShow = (): ScheduledShow => {
-    const d = new Date(Date.now() + 24 * 3600_000);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return {
-      id: uid('show'), sellerId: props.sellerId, title: '', description: '', category: '',
-      dateTime: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`,
-      thumbnailUrl: '', repeat: 'none', shippingProfileId: props.store.shippingProfiles[0]?.id || '',
-      shippingNote: '', listingIds: props.presetListingId ? [props.presetListingId] : [], status: 'scheduled',
-      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    };
-  };
-  const [form, setForm] = useState<ScheduledShow>(() => props.store.shows.find((s) => s.id === props.initialShowId) ?? blankShow());
-  const [listTab, setListTab] = useState<'upcoming' | 'live' | 'past'>('upcoming');
-  const [temp, setTemp] = useState({ title: '', category: 'Collectibles', format: 'auction' as Listing['format'], price: '10', qty: '1', shippingProfileId: props.store.shippingProfiles[0]?.id || '', photoUrl: '' });
+  const blankShow = (): ScheduledShow => ({
+    id: uid('show'), sellerId: props.sellerId, title: '', description: '', category: '',
+    dateTime: localInputValue(new Date(Date.now() + 24 * 3600_000)),
+    timezone: deviceTimeZone(), thumbnailUrl: '', tags: [], repeat: 'none', durationMins: '1h',
+    shippingProfileId: props.store.shippingProfiles[0]?.id || '', shippingNote: '',
+    combinedShipping: false, sellerNotes: '', visibility: 'public',
+    listingIds: props.presetListingId ? [props.presetListingId] : [], status: 'scheduled',
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  });
+  const [form, setForm] = useState<ScheduledShow>(() => {
+    const existing = props.store.shows.find((s) => s.id === props.initialShowId);
+    return existing ? { ...existing, tags: [...(existing.tags || [])], listingIds: [...existing.listingIds] } : blankShow();
+  });
+  const [step, setStep] = useState(props.initialStep && props.initialStep >= 1 && props.initialStep <= 5 ? props.initialStep : 1);
+  const [listTab, setListTab] = useState<'upcoming' | 'drafts' | 'live' | 'past'>('upcoming');
+  const [showSearch, setShowSearch] = useState('');
+  const [doneShow, setDoneShow] = useState<ScheduledShow | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [tagInput, setTagInput] = useState('');
+  const [importQuery, setImportQuery] = useState('');
+  const [temp, setTemp] = useState({ title: '', category: 'Collectibles', format: 'auction' as Listing['format'], price: '10', qty: '1', shippingProfileId: props.store.shippingProfiles[0]?.id || '', photo: null as MediaItem | null });
   const set = (patch: Partial<ScheduledShow>) => setForm((f) => ({ ...f, ...patch, updatedAt: new Date().toISOString() }));
-  const tz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return 'local time'; } })();
-  const saveShow = (status: ScheduledShow['status']) => {
-    const saved: ScheduledShow = { ...form, status, updatedAt: new Date().toISOString() };
-    const exists = props.store.shows.some((s) => s.id === saved.id);
-    props.onChange({
-      ...props.store,
-      shows: exists ? props.store.shows.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...props.store.shows],
-      listings: props.store.listings.map((l) => (saved.listingIds.includes(l.id) && !l.showIds.includes(saved.id) ? { ...l, showIds: [...l.showIds, saved.id] } : l)),
+
+  // Keep Product.showIds and Show.listingIds in sync both ways.
+  const syncListings = (listings: Listing[], show: ScheduledShow): Listing[] =>
+    listings.map((l) => {
+      const inShow = show.listingIds.includes(l.id);
+      if (inShow && !l.showIds.includes(show.id)) return { ...l, showIds: [...l.showIds, show.id] };
+      if (!inShow && l.showIds.includes(show.id)) return { ...l, showIds: l.showIds.filter((x) => x !== show.id) };
+      return l;
     });
+
+  const upsertShow = (show: ScheduledShow, extraShows: ScheduledShow[] = []) => {
+    const all = props.store.shows.some((s) => s.id === show.id)
+      ? props.store.shows.map((s) => (s.id === show.id ? show : s))
+      : [show, ...props.store.shows];
+    props.onChange({ ...props.store, shows: [...all, ...extraShows.filter((s) => !all.some((x) => x.id === s.id))], listings: syncListings(props.store.listings, show) });
+  };
+
+  const saveShow = (status: ScheduledShow['status'], withRepeats = false): ScheduledShow => {
+    const saved: ScheduledShow = { ...form, status, updatedAt: new Date().toISOString() };
+    let extras: ScheduledShow[] = [];
+    if (withRepeats && status === 'scheduled' && !saved.seriesId) {
+      const count = saved.repeat === 'weekly' ? 4 : saved.repeat === 'daily' ? 7 : 1;
+      const stepDays = saved.repeat === 'weekly' ? 7 : 1;
+      saved.seriesId = saved.id;
+      const base = new Date(saved.dateTime);
+      if (!Number.isNaN(base.getTime())) {
+        extras = Array.from({ length: count - 1 }, (_, i) => {
+          const d = new Date(base.getTime() + (i + 1) * stepDays * 86400_000);
+          return { ...saved, id: uid('show'), dateTime: localInputValue(d), seriesId: saved.id, streamId: undefined, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        });
+      }
+    }
+    upsertShow(saved, extras);
     setForm(saved);
-    props.notify(status === 'draft' ? 'Show saved as draft.' : 'Show scheduled.');
     return saved;
+  };
+
+  const stepErrors = (s: number, forPublish = false): string[] => {
+    const errs: string[] = [];
+    if (s === 1) {
+      if (!form.title.trim()) errs.push('Show title is required.');
+      if (!form.category.trim()) errs.push('Category is required.');
+      if (forPublish && !form.thumbnailUrl.trim()) errs.push('Add a thumbnail photo or video.');
+    }
+    if (s === 2) {
+      if (!form.dateTime) errs.push('Pick a date and start time.');
+      else if (forPublish && new Date(form.dateTime).getTime() <= Date.now()) errs.push('This start time has already passed — pick a future time.');
+    }
+    return errs;
+  };
+  const allErrors = () => [1, 2].flatMap((s) => stepErrors(s, true).map((msg) => ({ step: s, msg })));
+  const lineup = form.listingIds.map((id) => props.store.listings.find((l) => l.id === id)).filter((l): l is Listing => !!l);
+  const counts = {
+    total: lineup.length,
+    auction: lineup.filter((l) => l.format === 'auction').length,
+    buy_now: lineup.filter((l) => l.format === 'buy_now').length,
+    giveaway: lineup.filter((l) => l.format === 'giveaway').length,
+  };
+  const moveLineup = (i: number, dir: -1 | 1) => {
+    const j = i + dir;
+    if (j < 0 || j >= form.listingIds.length) return;
+    const ids = [...form.listingIds];
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    set({ listingIds: ids });
   };
   const addTempListing = () => {
     if (!temp.title.trim()) { props.notify('Temporary listings still need a title.'); return; }
-    const savedShow = saveShow(form.status === 'draft' ? 'scheduled' : form.status);
+    const showDraft: ScheduledShow = { ...form, status: form.status === 'scheduled' ? 'scheduled' : 'draft' };
     const listing: Listing = {
       ...blankListing(props.sellerId),
       title: temp.title.trim(),
@@ -805,126 +927,404 @@ export function ScheduleShowPage(props: {
       startingBid: temp.format === 'auction' ? temp.price : '',
       fixedPrice: temp.format === 'buy_now' ? temp.price : '',
       quantity: Math.max(1, Number(temp.qty) || 1),
-      shippingProfileId: temp.shippingProfileId,
-      showIds: [savedShow.id],
+      shippingProfileId: temp.shippingProfileId || form.shippingProfileId,
+      showIds: [showDraft.id],
+      isTemporary: true,
       status: Number(temp.price) > 0 || temp.format === 'giveaway' ? 'active' : 'draft',
-      media: temp.photoUrl.trim() ? [{ kind: temp.photoUrl.includes('.mp4') ? 'video' : 'photo', url: temp.photoUrl.trim(), name: temp.photoUrl.trim() }] : [],
+      media: temp.photo ? [temp.photo] : [],
     };
-    const shows = props.store.shows.map((s) => s.id === savedShow.id ? { ...s, listingIds: [...new Set([...s.listingIds, listing.id])] } : s);
-    props.onChange({ ...props.store, shows: props.store.shows.some((s) => s.id === savedShow.id) ? shows : [savedShow, ...shows], listings: [listing, ...props.store.listings] });
-    setForm((f) => ({ ...f, listingIds: [...new Set([...f.listingIds, listing.id])] }));
-    setTemp({ ...temp, title: '', photoUrl: '' });
-    props.notify(`“${listing.title}” added to this show.`);
+    const nextShow: ScheduledShow = { ...showDraft, listingIds: [...showDraft.listingIds, listing.id] };
+    const shows = props.store.shows.some((s) => s.id === nextShow.id)
+      ? props.store.shows.map((s) => (s.id === nextShow.id ? nextShow : s))
+      : [nextShow, ...props.store.shows];
+    props.onChange({ ...props.store, shows, listings: [listing, ...syncListings(props.store.listings, nextShow)] });
+    setForm(nextShow);
+    setTemp({ ...temp, title: '', photo: null });
+    props.notify(`“${listing.title}” (Temporary) added to the lineup.`);
   };
-  const showList = (s: ScheduledShow) => {
-    const isLive = s.status === 'live' || (s.streamId !== undefined && props.liveStreamIds.includes(s.streamId));
-    const when = new Date(s.dateTime).getTime();
-    if (isLive) return 'live';
-    if (s.status === 'past' || (!s.dateTime || when < Date.now() - 3600_000)) return 'past';
-    return 'upcoming';
+  const scheduleNow = () => {
+    const errs = allErrors();
+    if (errs.length) { setStep(errs[0].step); props.notify(errs[0].msg); return; }
+    const saved = saveShow('scheduled', true);
+    setDoneShow(saved);
+    window.scrollTo({ top: 0 });
   };
-  const visibleShows = props.store.shows.filter((s) => showList(s) === listTab);
+  const cancelShow = (id: string) => {
+    props.onChange({
+      ...props.store,
+      shows: props.store.shows.filter((s) => s.id !== id),
+      listings: props.store.listings.map((l) => ({ ...l, showIds: l.showIds.filter((x) => x !== id) })),
+    });
+    setConfirmId(null);
+    props.notify('Show cancelled — its products stay in your Inventory.');
+    if (form.id === id) setForm(blankShow());
+  };
+  const duplicateShow = (s: ScheduledShow) => {
+    const copy: ScheduledShow = {
+      ...s, id: uid('show'), title: `${s.title} (Copy)`, dateTime: '', status: 'draft', streamId: undefined, seriesId: undefined,
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    };
+    props.onChange({
+      ...props.store,
+      shows: [copy, ...props.store.shows],
+      listings: props.store.listings.map((l) => (copy.listingIds.includes(l.id) ? { ...l, showIds: [...new Set([...l.showIds, copy.id])] } : l)),
+    });
+    props.notify('Duplicated as a draft with no date — pick a new date to schedule it.');
+    setListTab('drafts');
+  };
+  const goLive = async (s: ScheduledShow) => {
+    const saved = props.store.shows.find((x) => x.id === s.id) ?? s;
+    await props.onGoLive(saved);
+  };
+  const bucket = (s: ScheduledShow) => props.liveStreamIds.includes(s.streamId ?? -1) || s.status === 'live' ? 'live' as const : s.status === 'draft' ? 'drafts' as const : showBucket(s, props.liveStreamIds) === 'past' ? 'past' as const : 'upcoming' as const;
+  const allShows = props.store.shows;
+  const tabCounts = {
+    upcoming: allShows.filter((s) => bucket(s) === 'upcoming').length,
+    drafts: allShows.filter((s) => bucket(s) === 'drafts').length,
+    live: allShows.filter((s) => bucket(s) === 'live').length,
+    past: allShows.filter((s) => bucket(s) === 'past').length,
+  };
+  const visibleShows = allShows.filter((s) => bucket(s) === listTab && (!showSearch.trim() || `${s.title} ${s.category}`.toLowerCase().includes(showSearch.trim().toLowerCase())));
+
+  if (doneShow) {
+    return (
+      <main className="hub-page">
+        <div className="activity-empty">
+          <div className="success-icon" aria-hidden>✓</div>
+          <p className="activity-empty-title">Your show is scheduled</p>
+          <p className="activity-empty-sub">{doneShow.title} · {formatShowDateTime(doneShow.dateTime, doneShow.timezone)} · {doneShow.listingIds.length} product(s)</p>
+        </div>
+        <div className="success-actions">
+          <button className="btn primary big full" onClick={() => props.onViewShow(doneShow.id)}>View Show</button>
+          <button className="btn yellow big full" onClick={() => { setDoneShow(null); setStep(3); }}>Add More Products</button>
+          <button className="btn ghost big full" onClick={() => { setForm(blankShow()); setStep(1); setDoneShow(null); }}>Schedule Another Show</button>
+          <button className="btn ghost big full" onClick={props.onDoneHub}>Back to Seller Hub</button>
+        </div>
+      </main>
+    );
+  }
+
   return (
-    <main className="hub-page">
+    <main className="hub-page listing-page">
       <h1 className="hub-title">{props.store.shows.some((s) => s.id === form.id) ? 'Edit Show' : 'Schedule a Show'}</h1>
-      <section className="form-card">
-        <label>Show title *<input value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder="Friday Night Grails" /></label>
-        <label>Show description / notes<textarea value={form.description} onChange={(e) => set({ description: e.target.value })} rows={3} placeholder="What will you be selling? Any house rules?" /></label>
-        <label>Category *
-          <select value={form.category} onChange={(e) => set({ category: e.target.value })}>
-            <option value="">Select category…</option>
-            {ALL_CATEGORY_NAMES.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
-        </label>
-        <div className="form-row">
-          <label>Date & start time<input type="datetime-local" value={form.dateTime} onChange={(e) => set({ dateTime: e.target.value })} /></label>
-          <label>Repeat
-            <select value={form.repeat} onChange={(e) => set({ repeat: e.target.value as ScheduledShow['repeat'] })}>
-              <option value="none">Does not repeat</option>
-              <option value="daily">Daily</option>
-              <option value="weekly">Weekly</option>
-            </select>
-          </label>
-        </div>
-        <p className="muted small">Timezone: {tz} (your device time)</p>
-        <label>Thumbnail photo or video link<input value={form.thumbnailUrl} onChange={(e) => set({ thumbnailUrl: e.target.value })} placeholder="https://… (or upload below)" /></label>
-        <label className="btn ghost small media-btn">⬆ Upload thumbnail<input type="file" accept="image/*,video/*" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; const m = await fileToMedia(f); if (m) set({ thumbnailUrl: m.url }); }} /></label>
-        <label>Shipping profile for this show
-          <select value={form.shippingProfileId} onChange={(e) => set({ shippingProfileId: e.target.value })}>
-            <option value="">Select…</option>
-            {props.store.shippingProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        </label>
-        <label>Shipping notes<input value={form.shippingNote} onChange={(e) => set({ shippingNote: e.target.value })} placeholder="e.g. Ships next business day" /></label>
-      </section>
-
-      <section className="form-card">
-        <h3>Add products to the show</h3>
-        <h4>Import from Inventory</h4>
-        {props.store.listings.length === 0 ? <p className="muted small">No listings yet — create one below.</p> : props.store.listings.map((l) => (
-          <label key={l.id} className="check">
-            <input type="checkbox" checked={form.listingIds.includes(l.id)} onChange={() => set({ listingIds: form.listingIds.includes(l.id) ? form.listingIds.filter((x) => x !== l.id) : [...form.listingIds, l.id] })} />
-            {l.title || 'Untitled'} <span className="muted small">({FORMAT_LABEL[l.format]} · {l.status})</span>
-          </label>
-        ))}
-        <h4>Create a listing for this show</h4>
-        <div className="dock-row">
-          <button type="button" className="btn ghost small" onClick={() => { const saved = saveShow('draft'); props.onCreateQuality(saved.id); }}>✨ Create Quality Listing</button>
-        </div>
-        <div className="temp-listing-form">
-          <strong className="small">Create Temporary Listing (quick)</strong>
-          <input value={temp.title} onChange={(e) => setTemp({ ...temp, title: e.target.value })} placeholder="Title" aria-label="Temporary listing title" />
-          <input value={temp.photoUrl} onChange={(e) => setTemp({ ...temp, photoUrl: e.target.value })} placeholder="Photo/video link (optional)" aria-label="Temporary listing photo link" />
-          <div className="dock-row">
-            <select value={temp.category} onChange={(e) => setTemp({ ...temp, category: e.target.value })} aria-label="Temporary listing category">
-              {ALL_CATEGORY_NAMES.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-            <select value={temp.format} onChange={(e) => setTemp({ ...temp, format: e.target.value as Listing['format'] })} aria-label="Temporary listing format">
-              <option value="auction">🔨 Auction</option>
-              <option value="buy_now">🛍️ Buy It Now</option>
-              <option value="giveaway">🎁 Giveaway</option>
-            </select>
-            <input type="number" min="1" value={temp.price} onChange={(e) => setTemp({ ...temp, price: e.target.value })} placeholder="£" aria-label="Temporary listing price" style={{ width: 70 }} />
-            <input type="number" min="0" value={temp.qty} onChange={(e) => setTemp({ ...temp, qty: e.target.value })} placeholder="Qty" aria-label="Temporary listing quantity" style={{ width: 64 }} />
-            <select value={temp.shippingProfileId} onChange={(e) => setTemp({ ...temp, shippingProfileId: e.target.value })} aria-label="Temporary listing shipping">
-              {props.store.shippingProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-            <button type="button" className="btn primary small" onClick={addTempListing}>Add</button>
-          </div>
-        </div>
-        <div className="dock-row">
-          <button type="button" className="btn ghost" onClick={() => saveShow('draft')}>Save as Draft</button>
-          <button type="button" className="btn primary" onClick={() => { if (!form.title.trim() || !form.category) { props.notify('Show title and category are required.'); return; } saveShow('scheduled'); }}>Schedule Show</button>
-          <button type="button" className="btn yellow" onClick={() => void props.onGoLive(saveShow('live'))}>🔴 Go Live Now</button>
-        </div>
-      </section>
-
-      <h2 className="hub-section-title">My Shows</h2>
-      <div className="activity-tabs" role="tablist" aria-label="Shows">
-        {([['upcoming', 'Upcoming'], ['live', 'Live'], ['past', 'Past']] as const).map(([key, label]) => (
-          <button key={key} role="tab" aria-selected={listTab === key} className={'activity-tab' + (listTab === key ? ' active' : '')} onClick={() => setListTab(key)}>{label}</button>
+      <div className="step-progress" aria-label={`Step ${step} of 5`}>
+        {SHOW_STEPS.map((label, i) => (
+          <span key={label} className={'step-dot-wrap' + (step === i + 1 ? ' active' : '') + (step > i + 1 ? ' done' : '')}>
+            <span className="step-dot">{step > i + 1 ? '✓' : i + 1}</span>
+            <span className="step-dot-label">{label}</span>
+          </span>
         ))}
       </div>
-      {visibleShows.length === 0 ? (
-        <div className="activity-empty">
-          <div className="activity-empty-icon" aria-hidden><span>w</span></div>
-          <p className="activity-empty-title">No {listTab} shows</p>
-          <p className="activity-empty-sub">Schedule a show above to see it here.</p>
-        </div>
-      ) : visibleShows.map((s) => (
-        <div key={s.id} className="inv-card">
-          <span className="inv-thumb">{s.thumbnailUrl ? <img src={s.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <span className="media-fallback" aria-hidden>{emojiFor(s.category)}</span>}</span>
-          <div className="inv-meta">
-            <strong className="inv-title">{s.title}</strong>
-            <span className="muted small">{s.category} · {s.dateTime.replace('T', ' ')} · {s.listingIds.length} item(s)</span>
-            <span className="inv-actions">
-              <button className="btn ghost small" onClick={() => setForm({ ...s })}>Edit</button>
-              {showList(s) !== 'live' && <button className="btn yellow small" onClick={() => void props.onGoLive(s)}>🔴 Go Live</button>}
-              {s.streamId !== undefined && <button className="btn ghost small" onClick={() => props.onOpenRoom(s.streamId!)}>Open Room</button>}
+
+      {step === 1 && (
+        <section className="form-card">
+          <h3>Show Details</h3>
+          <label>Show title *<input value={form.title} onChange={(e) => set({ title: e.target.value.slice(0, 80) })} placeholder="Friday Night Grails" /></label>
+          <p className="muted small">{form.title.length}/80</p>
+          <label>Show description / notes<textarea value={form.description} onChange={(e) => set({ description: e.target.value })} rows={3} placeholder="What will be sold, starting prices, giveaways, shipping notes…" /></label>
+          <label>Category *
+            <select value={form.category} onChange={(e) => set({ category: e.target.value })}>
+              <option value="">Select category…</option>
+              {ALL_CATEGORY_NAMES.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+          {props.store.recentCategories.length > 0 && (
+            <div className="dock-row"><span className="muted small">Recently used:</span>
+              {props.store.recentCategories.map((c) => <button key={c} type="button" className="duration-chip" onClick={() => set({ category: c })}>{c}</button>)}
+            </div>
+          )}
+          <label>Thumbnail photo or video URL<input value={form.thumbnailUrl} onChange={(e) => set({ thumbnailUrl: e.target.value })} placeholder="https://… (required to schedule)" /></label>
+          <label className="btn ghost small media-btn">⬆ Upload thumbnail<input type="file" accept="image/*,video/*" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; const m = await fileToMedia(f); if (m) set({ thumbnailUrl: m.url }); }} /></label>
+          {form.thumbnailUrl && (
+            <div className="review-preview" style={{ cursor: 'default' }}>
+              <span className="inv-thumb"><MediaView item={{ kind: form.thumbnailUrl.includes('.mp4') ? 'video' : 'photo', url: form.thumbnailUrl, name: form.thumbnailUrl }} emoji={emojiFor(form.category)} /></span>
+              <span className="inv-meta"><strong>{form.title || 'Your show title'}</strong><span className="muted small">{form.category || 'Category'} · buyer preview</span></span>
+            </div>
+          )}
+          <label>Tags / keywords</label>
+          <div className="dock-row">
+            <input value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="Add a tag and press Enter" aria-label="New tag" style={{ flex: 1, minWidth: 120 }} onKeyDown={(e) => { if (e.key === 'Enter' && tagInput.trim()) { e.preventDefault(); set({ tags: [...new Set([...form.tags, tagInput.trim().toLowerCase()])] }); setTagInput(''); } }} />
+            <button type="button" className="btn ghost small" onClick={() => { if (tagInput.trim()) { set({ tags: [...new Set([...form.tags, tagInput.trim().toLowerCase()])] }); setTagInput(''); } }}>Add tag</button>
+          </div>
+          <div className="dock-row">
+            {form.tags.map((t) => (
+              <span key={t} className="tag-chip">{t} <button type="button" aria-label={`Remove tag ${t}`} onClick={() => set({ tags: form.tags.filter((x) => x !== t) })}>✕</button></span>
+            ))}
+          </div>
+          {stepErrors(1).map((e) => <p key={e} className="error" role="alert">{e}</p>)}
+        </section>
+      )}
+
+      {step === 2 && (
+        <section className="form-card">
+          <h3>Date &amp; Time</h3>
+          <div className="form-row">
+            <label>Date *<input type="date" value={form.dateTime.slice(0, 10)} onChange={(e) => set({ dateTime: `${e.target.value}T${form.dateTime.slice(11) || '19:00'}` })} /></label>
+            <label>Start time *<input type="time" value={form.dateTime.slice(11) || '19:00'} onChange={(e) => set({ dateTime: `${form.dateTime.slice(0, 10)}T${e.target.value}` })} /></label>
+          </div>
+          <p className="muted small">🕐 {formatShowDateTime(form.dateTime, form.timezone)} · Timezone: {form.timezone}</p>
+          {form.dateTime && new Date(form.dateTime).getTime() <= Date.now() && (
+            <p className="error" role="alert">This start time has already passed — pick a future time to schedule (drafts can keep any date).</p>
+          )}
+          <label>Repeat show
+            <select value={form.repeat} onChange={(e) => set({ repeat: e.target.value as ScheduledShow['repeat'] })}>
+              <option value="none">Does not repeat</option>
+              <option value="daily">Daily (next 7 days)</option>
+              <option value="weekly">Weekly (next 4 weeks)</option>
+            </select>
+          </label>
+          <p className="muted small">Repeating creates separate shows you can edit or cancel one at a time.</p>
+          <label>Estimated duration
+            <select value={form.durationMins} onChange={(e) => set({ durationMins: e.target.value })}>
+              {['30m', '1h', '2h', '3h', '4h+'].map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          </label>
+        </section>
+      )}
+
+      {step === 3 && (
+        <section className="form-card">
+          <h3>Add Products</h3>
+          <p className="muted small">Lineup: <strong>{counts.total} total</strong> · 🔨 {counts.auction} auction · 🛍️ {counts.buy_now} Buy It Now · 🎁 {counts.giveaway} giveaway</p>
+          {lineup.length === 0 ? <div className="empty-box"><p>No products yet — import below, create a full listing, or add a temporary one. You can save a draft show with zero products.</p></div> : lineup.map((l, i) => (
+            <div key={l.id} className="inv-card lineup-row">
+              <span className="inv-thumb"><MediaView item={l.media[0]} emoji={emojiFor(l.category)} /></span>
+              <div className="inv-meta">
+                <strong className="inv-title">#{i + 1} {l.title}</strong>
+                <span className="inv-badges"><span className={'format-badge fmt-' + l.format}>{FORMAT_LABEL[l.format]}</span><span className="inv-price">{l.format === 'giveaway' ? 'FREE' : fmt(listingPrice(l))}</span><span className="muted small">Qty {effectiveQty(l)}</span></span>
+              </div>
+              <span className="lineup-actions">
+                <button type="button" className="iconbtn" onClick={() => moveLineup(i, -1)} disabled={i === 0} aria-label="Move up">↑</button>
+                <button type="button" className="iconbtn" onClick={() => moveLineup(i, 1)} disabled={i === lineup.length - 1} aria-label="Move down">↓</button>
+                <button type="button" className="iconbtn" onClick={() => set({ listingIds: form.listingIds.filter((x) => x !== l.id) })} aria-label="Remove from show">✕</button>
+              </span>
+            </div>
+          ))}
+          <h4>Import from Inventory</h4>
+          <div className="searchbox inv-search" role="search">
+            <span aria-hidden>🔎</span>
+            <input value={importQuery} onChange={(e) => setImportQuery(e.target.value)} placeholder="Search your products…" aria-label="Search inventory to import" />
+          </div>
+          {props.store.listings.filter((l) => !importQuery.trim() || `${l.title} ${l.category}`.toLowerCase().includes(importQuery.trim().toLowerCase())).map((l) => {
+            const inShow = form.listingIds.includes(l.id);
+            const canAdd = l.status === 'active';
+            return (
+              <label key={l.id} className={'inv-card import-row' + (canAdd ? '' : ' disabled-row')}>
+                <input type="checkbox" checked={inShow} disabled={!canAdd} onChange={() => set({ listingIds: inShow ? form.listingIds.filter((x) => x !== l.id) : [...form.listingIds, l.id] })} />
+                <span className="inv-thumb"><MediaView item={l.media[0]} emoji={emojiFor(l.category)} /></span>
+                <span className="inv-meta">
+                  <strong className="inv-title">{l.title || 'Untitled'}{l.isTemporary ? ' · Temporary' : ''}</strong>
+                  <span className="inv-badges"><span className={'format-badge fmt-' + l.format}>{FORMAT_LABEL[l.format]}</span><span className="inv-price">{fmt(listingPrice(l))}</span>{l.reserveForLive && <span className="reserve-badge">Reserved for Live</span>}</span>
+                  <span className="muted small">{inShow ? '✓ In this show' : canAdd ? `Qty ${effectiveQty(l)}` : `${l.status === 'draft' ? 'Draft — publish it first to add it' : l.status === 'inactive' ? 'Inactive — reactivate it first' : 'Sold — cannot be added'}`}</span>
+                </span>
+              </label>
+            );
+          })}
+          <h4>Create a listing for this show</h4>
+          <div className="dock-row">
+            <button type="button" className="btn ghost small" onClick={() => { const saved = saveShow('draft'); props.onCreateQuality(saved.id); }}>✨ Create Quality Listing</button>
+          </div>
+          <div className="temp-listing-form">
+            <strong className="small">Create Temporary Listing (quick)</strong>
+            <label className="btn ghost small media-btn">⬆ Photo<input type="file" accept="image/*,video/*" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; const m = await fileToMedia(f); if (m) setTemp({ ...temp, photo: m }); }} /></label>
+            {temp.photo && <span className="muted small">Photo ready: {temp.photo.name}</span>}
+            <input value={temp.title} onChange={(e) => setTemp({ ...temp, title: e.target.value })} placeholder="Title" aria-label="Temporary listing title" />
+            <input value={temp.photo?.kind === 'photo' ? '' : ''} readOnly hidden />
+            <div className="dock-row">
+              <select value={temp.category} onChange={(e) => setTemp({ ...temp, category: e.target.value })} aria-label="Temporary listing category">
+                {ALL_CATEGORY_NAMES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <select value={temp.format} onChange={(e) => setTemp({ ...temp, format: e.target.value as Listing['format'] })} aria-label="Temporary listing format">
+                <option value="auction">🔨 Auction</option>
+                <option value="buy_now">🛍️ Buy It Now</option>
+                <option value="giveaway">🎁 Giveaway</option>
+              </select>
+              <input type="number" min="1" value={temp.price} onChange={(e) => setTemp({ ...temp, price: e.target.value })} placeholder="£" aria-label="Temporary listing price" style={{ width: 72 }} />
+              <input type="number" min="0" value={temp.qty} onChange={(e) => setTemp({ ...temp, qty: e.target.value })} placeholder="Qty" aria-label="Temporary listing quantity" style={{ width: 64 }} />
+              <select value={temp.shippingProfileId} onChange={(e) => setTemp({ ...temp, shippingProfileId: e.target.value })} aria-label="Temporary listing shipping">
+                {props.store.shippingProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <button type="button" className="btn primary small" onClick={addTempListing}>Add Temporary</button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {step === 4 && (
+        <section className="form-card">
+          <h3>Shipping &amp; Settings</h3>
+          <label>Default shipping profile (for temporary listings in this show)
+            <select value={form.shippingProfileId} onChange={(e) => set({ shippingProfileId: e.target.value })}>
+              <option value="">Select…</option>
+              {props.store.shippingProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+          <label className="check"><input type="checkbox" checked={form.combinedShipping} onChange={(e) => set({ combinedShipping: e.target.checked })} /> Combined shipping — buyers who win multiple items pay one combined shipping</label>
+          <label>Seller notes for buyers<textarea value={form.sellerNotes} onChange={(e) => set({ sellerNotes: e.target.value })} rows={3} placeholder="e.g. All items ship together next day…" /></label>
+          <label>Visibility
+            <select value={form.visibility} onChange={(e) => set({ visibility: e.target.value as ScheduledShow['visibility'] })}>
+              <option value="public">Public — anyone can find and bookmark</option>
+              <option value="followers">Followers Only</option>
+            </select>
+          </label>
+        </section>
+      )}
+
+      {step === 5 && (
+        <section className="form-card">
+          <h3>Review &amp; Schedule</h3>
+          <div className="review-preview" role="button" tabIndex={0} onClick={() => props.onViewShow(form.id)} aria-label="Buyer preview of this show">
+            <span className="inv-thumb">{form.thumbnailUrl ? <img src={form.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <span className="media-fallback" aria-hidden>{emojiFor(form.category)}</span>}</span>
+            <span className="inv-meta">
+              <strong className="inv-title">{form.title || 'Your show title'}</strong>
+              <span className="muted small">{form.category || 'Category'} · {formatShowDateTime(form.dateTime, form.timezone)}</span>
+              <span className="muted small">{props.sellerName} · {counts.total} product(s){form.tags.length ? ` · ${form.tags.map((t) => '#' + t).join(' ')}` : ''}</span>
+              <span className="thumb-row">{lineup.slice(0, 4).map((l) => <span key={l.id} className="mini-thumb"><MediaView item={l.media[0]} emoji={emojiFor(l.category)} /></span>)}</span>
             </span>
           </div>
+          <ul className="specs">
+            <li><span>Title</span><strong>{form.title || '—'} <button type="button" className="linkbtn edit-link" onClick={() => setStep(1)}>Edit</button></strong></li>
+            <li><span>Category</span><strong>{form.category || '—'} <button type="button" className="linkbtn edit-link" onClick={() => setStep(1)}>Edit</button></strong></li>
+            <li><span>When</span><strong>{form.dateTime ? formatShowDateTime(form.dateTime, form.timezone) : 'Not set'} <button type="button" className="linkbtn edit-link" onClick={() => setStep(2)}>Edit</button></strong></li>
+            <li><span>Products</span><strong>{counts.total} (🔨 {counts.auction} · 🛍️ {counts.buy_now} · 🎁 {counts.giveaway}) <button type="button" className="linkbtn edit-link" onClick={() => setStep(3)}>Edit</button></strong></li>
+            <li><span>Shipping</span><strong>{props.store.shippingProfiles.find((p) => p.id === form.shippingProfileId)?.name || '—'}{form.combinedShipping ? ' · Combined' : ''} <button type="button" className="linkbtn edit-link" onClick={() => setStep(4)}>Edit</button></strong></li>
+            <li><span>Visibility</span><strong>{form.visibility === 'public' ? 'Public' : 'Followers Only'}</strong></li>
+          </ul>
+          {counts.total === 0 && <p className="warning-box" role="alert">⚠️ This show has no products yet — you can still schedule it and add products later.</p>}
+          {allErrors().length > 0 && (
+            <div className="validation-box">
+              <strong>Fix these before scheduling:</strong>
+              {allErrors().map((e, i) => (
+                <p key={i} className="error" role="alert">{e.msg} <button type="button" className="linkbtn" onClick={() => setStep(e.step)}>Go to {SHOW_STEPS[e.step - 1]}</button></p>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      <div className="listing-bottombar">
+        <button className="btn ghost" onClick={() => { const s = saveShow('draft'); props.notify('Show saved as draft.'); setListTab('drafts'); document.querySelector('.shows-list-section')?.scrollIntoView({ block: 'start' }); void s; }}>Save Draft</button>
+        {step > 1 && <button className="btn ghost" onClick={() => setStep(step - 1)}>← Back</button>}
+        {step < 5 ? (
+          <button className="btn primary" onClick={() => { const errs = stepErrors(step); if (errs.length) { props.notify(errs[0]); return; } setStep(step + 1); window.scrollTo({ top: 0 }); }}>Next →</button>
+        ) : (
+          <button className="btn yellow" onClick={scheduleNow}>Schedule Show</button>
+        )}
+      </div>
+
+      <section className="shows-list-section">
+        <h2 className="hub-section-title">My Shows</h2>
+        <div className="searchbox inv-search" role="search">
+          <span aria-hidden>🔎</span>
+          <input value={showSearch} onChange={(e) => setShowSearch(e.target.value)} placeholder="Search shows by title or category…" aria-label="Search shows" />
         </div>
-      ))}
+        <div className="activity-tabs inv-tabs" role="tablist" aria-label="Shows">
+          <button role="tab" aria-selected={listTab === 'upcoming'} className={'activity-tab' + (listTab === 'upcoming' ? ' active' : '')} onClick={() => setListTab('upcoming')}>Upcoming ({tabCounts.upcoming})</button>
+          <button role="tab" aria-selected={listTab === 'drafts'} className={'activity-tab' + (listTab === 'drafts' ? ' active' : '')} onClick={() => setListTab('drafts')}>Drafts ({tabCounts.drafts})</button>
+          {tabCounts.live > 0 && <button role="tab" aria-selected={listTab === 'live'} className={'activity-tab' + (listTab === 'live' ? ' active' : '')} onClick={() => setListTab('live')}>Live ({tabCounts.live})</button>}
+          <button role="tab" aria-selected={listTab === 'past'} className={'activity-tab' + (listTab === 'past' ? ' active' : '')} onClick={() => setListTab('past')}>Past ({tabCounts.past})</button>
+        </div>
+        {visibleShows.length === 0 ? (
+          <div className="activity-empty">
+            <div className="activity-empty-icon" aria-hidden><span>w</span></div>
+            <p className="activity-empty-title">No {listTab} shows</p>
+            <p className="activity-empty-sub">Schedule a show above to see it here.</p>
+          </div>
+        ) : visibleShows.map((s) => {
+          const ls = s.listingIds.map((id) => props.store.listings.find((l) => l.id === id)).filter((l): l is Listing => !!l);
+          const isDraft = s.status === 'draft';
+          return (
+            <div key={s.id} className="inv-card">
+              <span className="inv-thumb">{s.thumbnailUrl ? <img src={s.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <span className="media-fallback" aria-hidden>{emojiFor(s.category)}</span>}</span>
+              <div className="inv-meta">
+                <strong className="inv-title">{s.title}</strong>
+                <span className="muted small">{s.category} · {s.dateTime ? formatShowDateTime(s.dateTime, s.timezone) : 'No date set'}</span>
+                <span className="inv-badges">
+                  <span className={'format-badge ' + (isDraft ? 'fmt-giveaway' : bucket(s) === 'live' ? 'fmt-buy_now' : '')}>{isDraft ? 'Draft' : bucket(s) === 'live' ? '🔴 LIVE' : bucket(s) === 'past' ? 'Past' : 'Scheduled'}</span>
+                  <span className="muted small">🔨 {ls.filter((l) => l.format === 'auction').length} · 🛍️ {ls.filter((l) => l.format === 'buy_now').length} · 🎁 {ls.filter((l) => l.format === 'giveaway').length} · {s.visibility === 'public' ? 'Public' : 'Followers Only'}</span>
+                </span>
+                <span className="inv-actions">
+                  <button className="btn ghost small" onClick={() => props.onViewShow(s.id)}>View / Preview</button>
+                  <button className="btn ghost small" onClick={() => { setForm({ ...s, tags: [...(s.tags || [])], listingIds: [...s.listingIds] }); setStep(1); window.scrollTo({ top: 0 }); }}>Edit</button>
+                  <button className="btn ghost small" onClick={() => { setForm({ ...s, tags: [...(s.tags || [])], listingIds: [...s.listingIds] }); setStep(3); window.scrollTo({ top: 0 }); }}>Add Products</button>
+                  <button className="btn ghost small" onClick={() => duplicateShow(s)}>Duplicate</button>
+                  {bucket(s) !== 'live' && <button className="btn yellow small" onClick={() => void goLive(s)}>🔴 Go Live</button>}
+                  {isDraft ? (
+                    <button className="btn ghost small danger" onClick={() => { if (confirmId === s.id) cancelShow(s.id); else { setConfirmId(s.id); props.notify('Tap Delete again to confirm.'); } }}>{confirmId === s.id ? 'Confirm Delete?' : 'Delete Draft'}</button>
+                  ) : bucket(s) !== 'past' && (
+                    <button className="btn ghost small danger" onClick={() => { if (confirmId === s.id) cancelShow(s.id); else { setConfirmId(s.id); props.notify('Tap Cancel again to confirm — products stay in Inventory.'); } }}>{confirmId === s.id ? 'Confirm Cancel?' : 'Cancel Show'}</button>
+                  )}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </section>
+    </main>
+  );
+}
+
+/* ------------------------------ Show Detail ------------------------------ */
+
+export function ShowDetailPage(props: {
+  show: ScheduledShow;
+  store: SellerStore;
+  sellerName: string;
+  isOwner: boolean;
+  bookmarked: boolean;
+  onToggleBookmark: () => void;
+  onEdit: (step?: number) => void;
+  onCancel: () => void;
+  onGoLive: (show: ScheduledShow) => Promise<void>;
+  onBuyListing: (l: Listing) => void;
+  onBack: () => void;
+  notify: (m: string) => void;
+}) {
+  const { show } = props;
+  const [preview, setPreview] = useState<Listing | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const lineup = show.listingIds.map((id) => props.store.listings.find((l) => l.id === id)).filter((l): l is Listing => !!l);
+  return (
+    <main className="hub-page">
+      <button className="linkbtn back" onClick={props.onBack}>← Back</button>
+      <div className="detail-hero">
+        {show.thumbnailUrl ? <img src={show.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <span className="media-fallback" aria-hidden>{emojiFor(show.category)}</span>}
+      </div>
+      <h1 className="hub-title">{show.title}</h1>
+      <p className="muted small">{show.category} · {formatShowDateTime(show.dateTime, show.timezone)} · {show.visibility === 'public' ? 'Public' : 'Followers Only'}</p>
+      <p className="muted small">by {props.sellerName}{show.tags.length ? ` · ${show.tags.map((t) => '#' + t).join(' ')}` : ''}</p>
+      {show.description && <p>{show.description}</p>}
+      {!props.isOwner && (
+        <button className={'btn big full ' + (props.bookmarked ? 'yellow' : 'ghost')} onClick={props.onToggleBookmark}>
+          {props.bookmarked ? '🔖 Bookmarked — Remind Me ON' : '🔖 Bookmark / Remind Me'}
+        </button>
+      )}
+      {props.isOwner && (
+        <div className="success-actions">
+          <button className="btn yellow big full" onClick={() => void props.onGoLive(show)}>🔴 Go Live Now</button>
+          <button className="btn primary big full" onClick={() => props.onEdit(1)}>Edit Show</button>
+          <button className="btn ghost big full" onClick={() => props.onEdit(3)}>Add Products</button>
+          <button className="btn ghost big full danger" onClick={() => { if (confirmCancel) props.onCancel(); else { setConfirmCancel(true); props.notify('Tap Cancel again to confirm — products stay in Inventory.'); } }}>{confirmCancel ? 'Confirm Cancel Show?' : 'Cancel Show'}</button>
+        </div>
+      )}
+      <h2 className="hub-section-title">Lineup ({lineup.length})</h2>
+      {lineup.length === 0 ? (
+        <div className="activity-empty"><div className="activity-empty-icon" aria-hidden><span>w</span></div><p className="activity-empty-title">No products yet</p><p className="activity-empty-sub">Products added to this show will appear here.</p></div>
+      ) : (
+        <div className="inv-list">
+          {lineup.map((l, i) => (
+            <div key={l.id} className="inv-card">
+              <button className="inv-thumb" onClick={() => setPreview(l)} aria-label={`Preview ${l.title}`}><MediaView item={l.media[0]} emoji={emojiFor(l.category)} /></button>
+              <div className="inv-meta">
+                <strong className="inv-title">#{i + 1} {l.title}</strong>
+                <span className="inv-badges"><span className={'format-badge fmt-' + l.format}>{FORMAT_LABEL[l.format]}</span><span className="inv-price">{l.format === 'giveaway' ? 'FREE' : fmt(listingPrice(l))}</span><span className="muted small">Qty {effectiveQty(l)}</span></span>
+                <span className="inv-actions"><button className="btn ghost small" onClick={() => setPreview(l)}>View</button></span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {preview && <ListingPreviewModal listing={preview} sellerName={props.sellerName} onClose={() => setPreview(null)} onBuy={(l) => props.onBuyListing(l)} />}
     </main>
   );
 }
@@ -939,6 +1339,8 @@ export function ProfileShopPage(props: {
   onBack: () => void;
   onOpenRoom: (id: string) => void;
   onBuyListing: (l: Listing) => void;
+  onViewShow?: (showId: string) => void;
+  liveStreamIds?: number[];
   notify: (m: string) => void;
 }) {
   const [tab, setTab] = useState<'buy' | 'shows' | 'reviews'>('buy');
@@ -987,7 +1389,7 @@ export function ProfileShopPage(props: {
       )}
       {tab === 'shows' && (
         [...myRooms.map((r) => ({ key: r.id, title: r.title, sub: `${r.category} · LIVE · 👁 ${r.viewers}`, onClick: () => props.onOpenRoom(r.id) })),
-         ...myShows.map((s) => ({ key: s.id, title: s.title, sub: `${s.category} · ${s.dateTime.replace('T', ' ')} · ${s.status}`, onClick: s.streamId !== undefined ? () => props.onOpenRoom(`be-stream-${s.streamId}`) : () => props.notify('This show has not gone live yet.') }))]
+         ...myShows.map((s) => ({ key: s.id, title: s.title, sub: `${s.category} · ${s.dateTime.replace('T', ' ')} · ${s.status}`, onClick: s.streamId !== undefined && props.liveStreamIds?.includes(s.streamId) ? () => props.onOpenRoom(`be-stream-${s.streamId}`) : () => (props.onViewShow ? props.onViewShow(s.id) : props.notify('Show preview is not available.')) }))]
           .map((row) => (
             <button key={row.key} className="hub-row" onClick={row.onClick}>
               <span className="hub-row-icon" aria-hidden>🎬</span>
