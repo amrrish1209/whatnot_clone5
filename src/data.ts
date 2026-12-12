@@ -23,13 +23,19 @@ export type Lot = {
   backendId?: number;
   backendStatus?: string;
   /** Auction item (timed) or fixed-price Buy It Now item. */
-  listingType?: 'auction' | 'buy_now';
+  listingType?: 'auction' | 'buy_now' | 'giveaway';
   /** Remaining stock for Buy It Now items. */
   stock?: number;
   /** Seller-set minimum bid increment (backend-derived when absent). */
   minIncrement?: number;
   /** True while a Sudden Death auction is running on this lot. */
   suddenDeath?: boolean;
+  /** Phase 3 live-sale flags mirrored from the backend product. */
+  allowPreBids?: boolean;
+  acceptOffers?: boolean;
+  flashSale?: boolean;
+  flashPrice?: number;
+  flashEndsAt?: string;
 };
 export type Room = {
   id: string;
@@ -49,6 +55,8 @@ export type Room = {
   /** Set when this room mirrors a backend Stream (FastAPI). */
   backendId?: number;
   backendSellerId?: number;
+  streamStatus?: string;
+  startedAt?: string;
 };
 
 export const CATEGORIES = [
