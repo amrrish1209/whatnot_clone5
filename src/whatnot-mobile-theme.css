@@ -809,3 +809,6 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .exit-splash-card{display:grid;gap:10px;justify-items:center;text-align:center;padding:20px}
 .exit-splash-logo{font-size:4rem;font-weight:900;line-height:1}
 
+
+.camera-on-cta{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(150px + env(safe-area-inset-bottom, 0px));z-index:7;box-shadow:0 6px 18px rgba(0,0,0,.45)}
+
