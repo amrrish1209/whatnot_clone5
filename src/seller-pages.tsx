@@ -1424,9 +1424,16 @@ export function PreLivePage(props: {
   const { show } = props;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const [camOn, setCamOn] = useState(true);
+  const [camOn, setCamOn] = useState(() => {
+    try { return sessionStorage.getItem('bidlive-stage-mode-pref') !== 'image'; } catch { return true; }
+  });
   const [micOn, setMicOn] = useState(true);
   const [camReady, setCamReady] = useState(false);
+  // Hand the pre-live camera choice to the live room: "Camera ON" here
+  // must mean the camera actually publishes once the show starts.
+  useEffect(() => {
+    try { sessionStorage.setItem('bidlive-stage-mode-pref', camOn ? 'camera' : 'image'); } catch { /* ignore */ }
+  }, [camOn]);
   const [confirmStart, setConfirmStart] = useState(false);
   const counts = {
     auction: props.listings.filter((l) => l.format === 'auction').length,
