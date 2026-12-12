@@ -169,6 +169,7 @@ _stream_locks: dict[int, asyncio.Lock] = {}
 _product_qa_last: dict[tuple[int, int], float] = {}  # (stream_id, user_id) -> monotonic time
 _chat_disabled: set[int] = set()
 _slow_mode: set[int] = set()
+_stage_modes: dict[int, str] = {}
 _last_user_chat: dict[tuple[int, int], float] = {}
 _giveaways: dict[int, dict] = {}  # stream_id -> {product_id, ends_at, task}
 _last_chat_at: dict[tuple[int, int], float] = _last_user_chat
@@ -620,6 +621,7 @@ async def stream_socket(
         "viewer_count": manager.viewer_count(stream_id),
         "chat_enabled": stream_id not in _chat_disabled,
         "slow_mode": stream_id in _slow_mode,
+        "stage_mode": _stage_modes.get(stream_id),
     })
     await _broadcast_viewer_count(stream_id, session_factory)
     # Replay recent chat so late joiners see the conversation so far.
@@ -1308,6 +1310,27 @@ async def stream_socket(
                     "type": "chat:settings",
                     "chat_enabled": stream_id not in _chat_disabled,
                     "slow_mode": stream_id in _slow_mode,
+                    "server_time": _server_time_ms(),
+                })
+
+            # ------------------------------------------------------ stage mode (seller camera vs product)
+            elif mtype == "stage_mode":
+                mode = str(msg.get("mode") or "").lower()
+                if mode not in ("camera", "image"):
+                    await send_error("stage mode must be 'camera' or 'image'")
+                    continue
+                db = session_factory()
+                try:
+                    stream = db.get(Stream, stream_id)
+                    if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
+                        await send_error("Only the stream's seller can change the stage mode")
+                        continue
+                finally:
+                    db.close()
+                _stage_modes[stream_id] = mode
+                await manager.broadcast(stream_id, {
+                    "type": "stage:mode",
+                    "mode": mode,
                     "server_time": _server_time_ms(),
                 })
 

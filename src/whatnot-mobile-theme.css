@@ -812,3 +812,10 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 
 .camera-on-cta{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(150px + env(safe-area-inset-bottom, 0px));z-index:7;box-shadow:0 6px 18px rgba(0,0,0,.45)}
 
+
+/* Product mode: seller camera keeps publishing as a small face window over the product (buyers see face + item). Camera mode keeps it fullscreen. */
+.app.room-full .stage-mode-image .lk-stage-wrap{inset:auto;top:calc(64px + env(safe-area-inset-top, 0px));right:12px;left:auto;width:min(38%,190px);height:auto;aspect-ratio:4 / 3;border:2px solid rgba(255,255,255,.9);border-radius:12px;box-shadow:0 8px 20px rgba(0,0,0,.5);z-index:5}
+.app.room-full .stage-mode-image .lk-stage-wrap .live-video-badge{top:6px;left:6px;font-size:.6rem;padding:3px 8px}
+.app.room-full .stage-mode-image .lk-stage-wrap .lk-controls{left:auto;right:6px;transform:none;bottom:6px}
+.app.room-full .stage-mode-image .lk-stage-wrap .lk-controls button{font-size:.62rem;padding:5px 8px}
+
