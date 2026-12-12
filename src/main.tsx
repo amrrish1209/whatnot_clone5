@@ -22,6 +22,12 @@ registerSW({
   },
 });
 
+// Deliberately no reload on controllerchange: force-reloading the tab
+// when a new service worker takes over made the UI flash (details
+// appear -> vanish -> reappear) on every post-deploy open, and could
+// interrupt a live room mid-show. The new bundle simply applies on the
+// next natural app open; the running session keeps its current shell.
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <App />
