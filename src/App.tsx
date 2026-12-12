@@ -12,6 +12,22 @@ import {
   type Lot,
   type Room,
 } from './data';
+import {
+  effectiveQty,
+  listingPrice,
+  loadSellerStore,
+  saveSellerStore,
+  type Listing,
+  type ScheduledShow,
+  type SellerStore,
+} from './seller-store';
+import {
+  CreateListingPage,
+  InventoryPage,
+  ProfileShopPage,
+  ScheduleShowPage,
+  SellerHubPage,
+} from './seller-pages';
 
 type User = { id?: number; name: string; email: string; country: string; role?: string };
 type Order = {
@@ -24,7 +40,7 @@ type Order = {
   sellerId?: number;
   status: 'Awaiting payment' | 'Paid' | 'Shipped' | 'Delivered' | 'Cancelled' | 'Refunded';
 };
-type View = 'home' | 'categories' | 'seller' | 'orders' | 'dashboard' | 'settings';
+type View = 'home' | 'categories' | 'seller' | 'orders' | 'dashboard' | 'settings' | 'createlisting' | 'inventory' | 'scheduleshow' | 'profileshop';
 type WsEventMsg = {
   type?: string; product_id?: number; amount?: string; current_price?: string;
   remaining_seconds?: number; username?: string; user_id?: number; text?: string; status?: string; detail?: string;
@@ -425,6 +441,122 @@ export default function App() {
   const refreshBackendOrders = () => {
     if (!token) return;
     fetchBackendOrders(token).then(setBackendOrders).catch(() => {});
+  };
+
+  // ---- Seller Hub / listing flow / scheduled shows (device-local store) ----
+  const [sellerStore, setSellerStore] = useState<SellerStore>(() => loadSellerStore(user?.id ?? 'seed'));
+  useEffect(() => { saveSellerStore(sellerStore); }, [sellerStore]);
+  const [sellMenuOpen, setSellMenuOpen] = useState(false);
+  const [listingIntent, setListingIntent] = useState<{ id?: string; returnShowId?: string; nonce: number } | null>(null);
+  const [schedulePreset, setSchedulePreset] = useState<{ showId?: string; listingId?: string } | null>(null);
+  const [shopSeller, setShopSeller] = useState<{ id: string | number; name: string } | null>(null);
+  const openCreateListing = (opts?: { id?: string; returnShowId?: string }) => {
+    setListingIntent({ id: opts?.id, returnShowId: opts?.returnShowId, nonce: Date.now() });
+    setView('createlisting');
+    setOpenRoomId(null);
+    window.scrollTo({ top: 0 });
+  };
+  const createBackendProduct = async (listing: Listing, streamId: number): Promise<ApiProduct | null> => {
+    if (!token || listing.format === 'giveaway') return null;
+    const firstMedia = listing.media[0]?.url || '';
+    const imageUrl = /^https?:\/\//i.test(firstMedia) || firstMedia.startsWith('/media/') ? firstMedia : '';
+    try {
+      return await apiJson<ApiProduct>(`/streams/${streamId}/products`, {
+        method: 'POST',
+        token,
+        body: {
+          title: listing.title || 'Untitled',
+          description: listing.description || 'Listed from Seller Hub.',
+          category: listing.category || 'Collectibles',
+          condition: listing.condition || 'As described',
+          image_url: imageUrl,
+          video_url: '',
+          starting_price: String(Math.max(1, listingPrice(listing) || 1)),
+          buy_now_price: listing.format === 'buy_now' ? String(Math.max(1, listingPrice(listing) || 1)) : null,
+          listing_type: listing.format,
+          stock: Math.max(1, effectiveQty(listing) || 1),
+          min_increment: null,
+        },
+      });
+    } catch {
+      return null;
+    }
+  };
+  const publishListingToBackend = async (listing: Listing) => {
+    if (!token) return;
+    let updated = listing;
+    for (const showId of listing.showIds) {
+      const show = sellerStore.shows.find((s) => s.id === showId);
+      if (!show?.streamId || updated.productId) continue;
+      const p = await createBackendProduct(updated, show.streamId);
+      if (p) updated = { ...updated, productId: p.id, streamId: show.streamId };
+    }
+    if (updated !== listing) {
+      setSellerStore((prev) => ({ ...prev, listings: prev.listings.map((l) => (l.id === updated.id ? updated : l)) }));
+    }
+  };
+  const goLiveShow = async (show: ScheduledShow) => {
+    if (!token) { setAuthOpen('login'); return; }
+    try {
+      const stream = await apiJson<ApiStream>('/streams', { method: 'POST', body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles' }, token });
+      await apiJson(`/streams/${stream.id}/status`, { method: 'PATCH', body: { status: 'live' }, token }).catch(() => {});
+      const created: Record<string, number> = {};
+      for (const lid of show.listingIds) {
+        const listing = sellerStore.listings.find((l) => l.id === lid);
+        if (!listing || listing.productId) continue;
+        const p = await createBackendProduct(listing, stream.id);
+        if (p) created[listing.id] = p.id;
+      }
+      setSellerStore((prev) => ({
+        ...prev,
+        shows: prev.shows.map((s) => (s.id === show.id ? { ...s, streamId: stream.id, status: 'live' } : s)),
+        listings: prev.listings.map((l) => (created[l.id] ? { ...l, productId: created[l.id], streamId: stream.id } : l)),
+      }));
+      fetchBackendRooms().then((fresh) => { if (fresh.length) setRooms(fresh); }).catch(() => {});
+      setOpenRoomId(`be-stream-${stream.id}`);
+      setToast('🔴 You are LIVE!');
+    } catch (err) {
+      setToast(err instanceof ApiError ? err.message : 'Could not go live — backend unreachable.');
+    }
+  };
+  const buyListingLocal = (listing: Listing) => {
+    if (!user) { setAuthOpen('signup'); return; }
+    if (listing.format === 'giveaway') {
+      const me = user.name || user.email;
+      setSellerStore((prev) => ({
+        ...prev,
+        listings: prev.listings.map((l) => l.id === listing.id && !(l.entrants || []).includes(me) ? { ...l, entrants: [...(l.entrants || []), me] } : l),
+      }));
+      setToast(`Entered the giveaway for “${listing.title}” — good luck!`);
+      return;
+    }
+    if (listing.productId && token) {
+      apiJson(`/products/${listing.productId}/buy-now`, { method: 'POST', token })
+        .then((o: unknown) => {
+          const ord = o as { amount?: string };
+          setSellerStore((prev) => ({
+            ...prev,
+            listings: prev.listings.map((l) => {
+              if (l.id !== listing.id) return l;
+              const qty = Math.max(0, effectiveQty(l) - 1);
+              return { ...l, quantity: l.variantsEnabled ? l.quantity : qty, status: qty === 0 ? 'sold' : l.status };
+            }),
+          }));
+          setToast(`Bought “${listing.title}”${ord?.amount ? ` for ${fmt(Number(ord.amount))}` : ''} — charged to your saved card.`);
+          refreshBackendOrders();
+        })
+        .catch((err) => setToast(err instanceof ApiError ? err.message : 'Purchase failed — try again in the live room.'));
+      return;
+    }
+    setSellerStore((prev) => ({
+      ...prev,
+      listings: prev.listings.map((l) => {
+        if (l.id !== listing.id) return l;
+        const qty = Math.max(0, effectiveQty(l) - 1);
+        return { ...l, quantity: l.variantsEnabled ? l.quantity : qty, status: qty === 0 ? 'sold' : l.status };
+      }),
+    }));
+    setToast(`Bought “${listing.title}” (demo checkout).`);
   };
 
   const roomsRefreshing = useRef(false);
@@ -838,6 +970,21 @@ export default function App() {
           onLotAdded={(newLot) =>
             setRooms((prev) => prev.map((r) => (r.id === openRoom.id ? { ...r, lots: [...r.lots, newLot] } : r)))
           }
+          onViewShop={() => { setShopSeller({ id: openRoom.backendSellerId ?? openRoom.handle, name: openRoom.seller }); setOpenRoomId(null); setView('profileshop'); }}
+          giveawayListings={sellerStore.listings.filter((l) => l.format === 'giveaway' && ((l.productId !== undefined && openRoom.lots.some((x) => x.backendId === l.productId)) || l.showIds.some((sid) => sellerStore.shows.find((s) => s.id === sid)?.streamId === openRoom.backendId)))}
+          onStartGiveaway={(listing) => {
+            const candidates = [...new Set([...openRoom.lots.flatMap((x) => x.bids.map((b) => b.user)), ...openRoom.chat.map((c) => c.user)])].filter((u) => u !== openRoom.seller && u !== 'System' && u !== 'Product Assistant');
+            if (!candidates.length) { setToast('No eligible viewers yet — wait for bids or chat first.'); return; }
+            const winner = candidates[Math.floor(Math.random() * candidates.length)];
+            setSellerStore((prev) => ({ ...prev, listings: prev.listings.map((l) => (l.id === listing.id ? { ...l, status: 'sold' } : l)) }));
+            setToast(`🎉 @${winner} won the giveaway “${listing.title}”!`);
+          }}
+          onEnterGiveaway={(listing) => {
+            if (!user) { setAuthOpen('login'); return; }
+            const me = user.name || user.email;
+            setSellerStore((prev) => ({ ...prev, listings: prev.listings.map((l) => (l.id === listing.id && !(l.entrants || []).includes(me) ? { ...l, entrants: [...(l.entrants || []), me] } : l)) }));
+            setToast(`Entered the giveaway for “${listing.title}” — good luck!`);
+          }}
         />
       ) : view === 'categories' ? (
         <CategoriesPage
@@ -884,58 +1031,84 @@ export default function App() {
           onLogout={() => { logoutAccount(); go('home'); }}
           go={go}
         />
-      ) : view === 'dashboard' ? (
-        <Dashboard
-          user={user}
-          token={token}
-          onCreate={async (room) => {
-            if (token) {
-              try {
-                const stream = await apiJson<ApiStream>('/streams', {
-                  method: 'POST',
-                  body: { title: room.title, category: room.category },
-                  token,
-                });
-                const lot0 = room.lots[0];
-                const product = await apiJson<ApiProduct>(`/streams/${stream.id}/products`, {
-                  method: 'POST',
-                  body: {
-                    title: lot0.title,
-                    description: lot0.detail,
-                    category: room.category,
-                    condition: lot0.condition,
-                    image_url: lot0.imageUrl ?? '',
-                    video_url: lot0.videoUrl ?? '',
-                    starting_price: String(lot0.startPrice),
-                    buy_now_price: lot0.buyNow ? String(lot0.buyNow) : null,
-                    listing_type: lot0.listingType ?? 'auction',
-                    stock: lot0.stock ?? 1,
-                    min_increment: null,
-                  },
-                  token,
-                });
-                await apiJson(`/streams/${stream.id}/status`, { method: 'PATCH', body: { status: 'live' }, token }).catch(() => {});
-                // Lot stays queued: seller pins it to showcase, then starts the timer in the room.
-                const backendRooms = await fetchBackendRooms();
-                const mine = backendRooms.find((r) => r.backendId === stream.id);
-                if (mine) {
-                  setRooms((prev) => [mine, ...prev.filter((r) => r.id !== mine.id)]);
-                  setView('home');
-                  setOpenRoomId(mine.id);
-                  setToast('Your show is live on the backend!');
-                  return;
-                }
-              } catch (err) {
-                setToast(err instanceof ApiError ? err.message : 'Backend unreachable right now — if the server was asleep, wait a minute and try again.');
-                return;
+            ) : view === 'createlisting' ? (
+        <CreateListingPage
+          key={listingIntent?.nonce ?? 'new-listing'}
+          store={sellerStore}
+          onChange={setSellerStore}
+          sellerId={user?.id ?? 'seed'}
+          initial={listingIntent?.id ? sellerStore.listings.find((l) => l.id === listingIntent.id) : undefined}
+          onDone={(dest, listingId) => {
+            if (dest === 'schedule') {
+              if (listingId && listingIntent?.returnShowId) {
+                setSellerStore((prev) => ({
+                  ...prev,
+                  shows: prev.shows.map((s) => (s.id === listingIntent.returnShowId ? { ...s, listingIds: [...new Set([...s.listingIds, listingId])] } : s)),
+                  listings: prev.listings.map((l) => (l.id === listingId ? { ...l, showIds: [...new Set([...l.showIds, listingIntent.returnShowId!])] } : l)),
+                }));
+                setSchedulePreset({ showId: listingIntent.returnShowId });
+              } else if (listingId) {
+                setSchedulePreset({ listingId });
               }
+              go('scheduleshow');
+            } else if (dest === 'inventory') {
+              go('inventory');
             } else {
-              setToast('Log in with a seller account to go live.');
-              setAuthOpen('signup');
-              return;
+              go('dashboard');
             }
           }}
+          onPublishBackend={publishListingToBackend}
+          notify={setToast}
         />
+      ) : view === 'inventory' ? (
+        <InventoryPage
+          store={sellerStore}
+          onChange={setSellerStore}
+          onCreateListing={() => openCreateListing()}
+          onEditListing={(id) => openCreateListing({ id })}
+          onAddToShow={(listingId) => { setSchedulePreset({ listingId }); go('scheduleshow'); }}
+          onBuyListing={buyListingLocal}
+          notify={setToast}
+        />
+      ) : view === 'scheduleshow' ? (
+        <ScheduleShowPage
+          key={schedulePreset?.showId || schedulePreset?.listingId || 'shows'}
+          store={sellerStore}
+          onChange={setSellerStore}
+          sellerId={user?.id ?? 'seed'}
+          initialShowId={schedulePreset?.showId}
+          presetListingId={schedulePreset?.listingId}
+          liveStreamIds={rooms.map((r) => r.backendId).filter((x): x is number => x !== undefined)}
+          onCreateQuality={(showId) => openCreateListing({ returnShowId: showId })}
+          onGoLive={goLiveShow}
+          onOpenRoom={(streamId) => setOpenRoomId(`be-stream-${streamId}`)}
+          notify={setToast}
+        />
+      ) : view === 'profileshop' ? (
+        <ProfileShopPage
+          sellerId={shopSeller?.id ?? ''}
+          sellerName={shopSeller?.name ?? 'Seller'}
+          store={sellerStore}
+          rooms={rooms}
+          onBack={() => setView('home')}
+          onOpenRoom={(id) => setOpenRoomId(id)}
+          onBuyListing={buyListingLocal}
+          notify={setToast}
+        />
+      ) : view === 'dashboard' ? (
+        <SellerHubPage
+          store={sellerStore}
+          userName={user?.name ?? ''}
+          salesOrders={backendOrders.filter((o) => o.sellerId === user?.id)}
+          onCreateListing={() => openCreateListing()}
+          onScheduleShow={() => { setSchedulePreset({}); go('scheduleshow'); }}
+          onInventory={() => go('inventory')}
+          onShows={() => go('scheduleshow')}
+          onOrders={() => go('orders')}
+          onSettings={() => go('settings')}
+          notify={setToast}
+        />
+
       ) : (
         <Home
           rooms={filteredRooms}
@@ -971,9 +1144,9 @@ export default function App() {
           <span className="mobile-nav-icon" aria-hidden>🏠</span>Home
         </button>
         <button className={view === 'categories' ? 'active' : ''} onClick={() => go('categories')}>
-          <span className="mobile-nav-icon" aria-hidden>🔍</span>Categories
+          <span className="mobile-nav-icon" aria-hidden>🔍</span>Browse
         </button>
-        <button className={view === 'seller' || view === 'dashboard' ? 'active' : ''} onClick={() => go('seller')}>
+        <button className={view === 'seller' || view === 'dashboard' || view === 'createlisting' || view === 'inventory' || view === 'scheduleshow' ? 'active' : ''} onClick={() => (user ? setSellMenuOpen(true) : setAuthOpen('signup'))}>
           <span className="mobile-nav-icon nav-sell" aria-hidden>+</span>Sell
         </button>
         <button className={view === 'orders' ? 'active' : ''} onClick={() => (user ? go('orders') : setAuthOpen('login'))}>
@@ -983,6 +1156,34 @@ export default function App() {
           <span className="mobile-nav-icon nav-avatar" aria-hidden>{user ? user.name.slice(0, 1).toUpperCase() : '👤'}</span>Account
         </button>
       </nav>
+
+      {sellMenuOpen && (
+        <div className="overlay sheet-overlay" role="dialog" aria-modal="true" aria-label="Sell menu" onClick={() => setSellMenuOpen(false)}>
+          <div className="store-sheet sell-menu-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="store-head">
+              <strong>Sell</strong>
+              <button className="iconbtn" onClick={() => setSellMenuOpen(false)} aria-label="Close sell menu">✕</button>
+            </div>
+            <div className="sell-menu-list">
+              <button className="hub-row" onClick={() => { setSellMenuOpen(false); openCreateListing(); }}>
+                <span className="hub-row-icon" aria-hidden>＋</span>
+                <span className="hub-row-text"><strong>List an Item</strong><small>Auction, Buy It Now, or Giveaway</small></span>
+                <span className="hub-row-arrow">›</span>
+              </button>
+              <button className="hub-row" onClick={() => { setSellMenuOpen(false); setSchedulePreset({}); go('scheduleshow'); }}>
+                <span className="hub-row-icon" aria-hidden>📅</span>
+                <span className="hub-row-text"><strong>Schedule a Show</strong><small>Plan your next live show</small></span>
+                <span className="hub-row-arrow">›</span>
+              </button>
+              <button className="hub-row" onClick={() => { setSellMenuOpen(false); go('dashboard'); }}>
+                <span className="hub-row-icon" aria-hidden>🏪</span>
+                <span className="hub-row-text"><strong>Seller Hub / My Inventory</strong><small>Listings, orders, finances, analytics</small></span>
+                <span className="hub-row-arrow">›</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {authOpen && (
         <AuthModal
@@ -1279,6 +1480,10 @@ function LiveRoom(props: {
   onWsEvent: (msg: WsEventMsg) => void;
   notify: (msg: string) => void;
   onLotAdded?: (lot: Lot) => void;
+  onViewShop?: () => void;
+  giveawayListings?: Listing[];
+  onStartGiveaway?: (listing: Listing) => void;
+  onEnterGiveaway?: (listing: Listing) => void;
 }) {
   const { room } = props;
   const lot = room.lots[room.lotIndex];
@@ -1322,7 +1527,7 @@ function LiveRoom(props: {
   const [durationSel, setDurationSel] = useState<10 | 15 | 30>(30);
   const [suddenSel, setSuddenSel] = useState(false);
   const [storeOpen, setStoreOpen] = useState(false);
-  const [storeTab, setStoreTab] = useState<'queue' | 'buy' | 'sold'>('queue');
+  const [storeTab, setStoreTab] = useState<'queue' | 'buy' | 'sold' | 'giveaway' | 'offers' | 'tips'>('queue');
   const [newProto, setNewProto] = useState(false);
   const serverOffsetRef = useRef(0);
   // Add-to-queue form (seller): title, price, listing type, stock.
@@ -1524,7 +1729,11 @@ function LiveRoom(props: {
           <div className="room-seller">
             <span className="avatar" aria-hidden>{room.seller.slice(0, 1)}</span>
             <div>
-              <strong>{room.seller}</strong>
+              {props.onViewShop ? (
+                <button type="button" className="seller-name-link" onClick={props.onViewShop}>{room.seller}</button>
+              ) : (
+                <strong>{room.seller}</strong>
+              )}
               <span className="muted small block">{room.handle} · ★ {room.rating} · {room.followers} followers</span>
             </div>
             <button className={'btn small' + (props.following ? ' ghost' : ' primary')} onClick={props.onFollow}>
@@ -1779,7 +1988,7 @@ function LiveRoom(props: {
               <button className="iconbtn" onClick={() => setStoreOpen(false)} aria-label="Close store">✕</button>
             </div>
             <div className="store-tabs" role="tablist" aria-label="Store">
-              {([['queue', 'Auction Queue'], ['buy', 'Buy It Now'], ['sold', 'Sold']] as const).map(([key, label]) => (
+              {([['queue', 'Auction Queue'], ['buy', 'Buy It Now'], ['sold', 'Sold'], ['giveaway', 'Giveaway'], ['offers', 'Offers'], ['tips', 'Tips']] as const).map(([key, label]) => (
                 <button key={key} role="tab" aria-selected={storeTab === key} className={'store-tab' + (storeTab === key ? ' active' : '')} onClick={() => setStoreTab(key)}>
                   {label}
                 </button>
@@ -1830,6 +2039,37 @@ function LiveRoom(props: {
                       <span className="paid">✓ Sold</span>
                     </div>
                   ))
+              )}
+              {storeTab === 'giveaway' && (
+                (props.giveawayListings ?? []).length === 0
+                  ? <p className="muted center">No giveaways in this show yet.</p>
+                  : (props.giveawayListings ?? []).map((l) => (
+                    <div key={l.id} className="store-row">
+                      <span className="lot-emoji" style={{ background: '#eee' }}>{emojiForCategory(l.category)}</span>
+                      <span className="store-row-meta">
+                        <strong>🎁 {l.title}</strong>
+                        <span className="muted small">{l.followersOnly ? 'Followers only · ' : ''}{(l.entrants || []).length} entered</span>
+                      </span>
+                      {isOwner ? (
+                        <button className="btn yellow small" onClick={() => props.onStartGiveaway?.(l)}>🎉 Pick Winner</button>
+                      ) : (
+                        <button className="btn yellow small" disabled={(l.entrants || []).includes(props.user?.name || '')} onClick={() => props.onEnterGiveaway?.(l)}>
+                          {(l.entrants || []).includes(props.user?.name || '') ? 'Entered ✓' : 'Enter'}
+                        </button>
+                      )}
+                    </div>
+                  ))
+              )}
+              {storeTab === 'offers' && <p className="muted center">No offers yet — buyers can make offers on Buy It Now items.</p>}
+              {storeTab === 'tips' && (
+                <div className="tips-row">
+                  <p className="muted small">Enjoying the show? Send a tip (demo):</p>
+                  <div className="dock-row">
+                    {[1, 3, 5, 10].map((a) => (
+                      <button key={a} type="button" className="btn ghost small" onClick={() => props.notify(`Thanks for the £${a} tip! 💛`)}>£{a}</button>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
           </div>

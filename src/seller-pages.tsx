@@ -1,0 +1,1008 @@
+/**
+ * Seller Hub, multi-step Create Listing, Inventory, Schedule Show, and
+ * buyer-facing listing preview / Profile Shop screens.
+ * Device-local data lives in seller-store.ts; publishing into a live
+ * backend show is delegated to App via callbacks.
+ */
+import { useMemo, useState } from 'react';
+import { ALL_CATEGORY_NAMES, fmt } from './data';
+import {
+  CONDITIONS,
+  FORMAT_LABEL,
+  HAZMAT_OPTIONS,
+  blankListing,
+  effectiveQty,
+  fieldsForCategory,
+  listingPrice,
+  subcategoriesFor,
+  type Listing,
+  type MediaItem,
+  type ScheduledShow,
+  type SellerStore,
+  type ShippingProfile,
+} from './seller-store';
+
+const uid = (p: string) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const emojiFor = (cat: string) => {
+  const c = (cat || '').toLowerCase();
+  if (c.includes('watch')) return '⌚';
+  if (c.includes('sneak') || c.includes('shoe')) return '👟';
+  if (c.includes('card')) return '🃏';
+  if (c.includes('comic') || c.includes('manga')) return '📚';
+  if (c.includes('beauty')) return '💄';
+  if (c.includes('toy')) return '🧸';
+  if (c.includes('coin')) return '🪙';
+  if (c.includes('fashion') || c.includes('dress')) return '👕';
+  if (c.includes('game')) return '🎮';
+  if (c.includes('music')) return '🎸';
+  if (c.includes('book')) return '📚';
+  if (c.includes('jewel')) return '💍';
+  if (c.includes('electronic')) return '🎧';
+  return '🎁';
+};
+
+/** Read an image file into a downscaled JPEG data URL (keeps localStorage sane). */
+async function fileToMedia(file: File): Promise<MediaItem | null> {
+  if (file.type.startsWith('video/')) {
+    return { kind: 'video', url: URL.createObjectURL(file), name: file.name };
+  }
+  if (!file.type.startsWith('image/')) return null;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('no ctx');
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return { kind: 'photo', url: canvas.toDataURL('image/jpeg', 0.82), name: file.name };
+  } catch {
+    return null;
+  }
+}
+
+function MediaView({ item, emoji }: { item?: MediaItem; emoji: string }) {
+  if (!item) return <span className="media-fallback" aria-hidden>{emoji}</span>;
+  if (item.kind === 'video') {
+    return (
+      <span className="media-fallback media-video" aria-hidden>
+        ▶<small>{item.name}</small>
+      </span>
+    );
+  }
+  return <img src={item.url} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} />;
+}
+
+export function ListingPreviewModal({ listing, sellerName, onClose, onBuy }: {
+  listing: Listing;
+  sellerName?: string;
+  onClose: () => void;
+  onBuy?: (l: Listing, variantLabel?: string) => void;
+}) {
+  const [idx, setIdx] = useState(0);
+  const [variant, setVariant] = useState('');
+  const price = listingPrice(listing);
+  const qty = effectiveQty(listing);
+  const chosenVariant = listing.variants.find((v) => v.value === variant);
+  const left = listing.variantsEnabled
+    ? chosenVariant ? Math.max(0, Number(chosenVariant.qty) || 0) : qty
+    : qty;
+  return (
+    <div className="overlay" role="dialog" aria-modal="true" aria-label={listing.title} onClick={onClose}>
+      <div className="modal detail-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <strong>{listing.title || 'Untitled listing'}</strong>
+          <button className="iconbtn" onClick={onClose} aria-label="Close">✕</button>
+        </div>
+        <div className="detail-gallery">
+          <MediaView item={listing.media[idx]} emoji={emojiFor(listing.category)} />
+          {listing.media.length > 1 && (
+            <div className="detail-thumbs">
+              {listing.media.map((m, i) => (
+                <button key={i} className={i === idx ? 'active' : ''} onClick={() => setIdx(i)} aria-label={`Media ${i + 1}`}>
+                  <MediaView item={m} emoji={emojiFor(listing.category)} />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <p className="detail-price">
+          {listing.format === 'auction' && <>Starting bid <strong>{fmt(price)}</strong> · live auction</>}
+          {listing.format === 'buy_now' && <><strong>{fmt(price)}</strong></>}
+          {listing.format === 'giveaway' && <strong>FREE Giveaway</strong>}
+        </p>
+        <p className="muted small">{sellerName ? `Seller: ${sellerName} · ` : ''}{left > 0 ? `${left} left` : 'Sold out'}</p>
+        {listing.variantsEnabled && listing.variants.length > 0 && (
+          <label className="detail-field">Choose an Option
+            <select value={variant} onChange={(e) => setVariant(e.target.value)}>
+              <option value="">Select…</option>
+              {listing.variants.map((v) => (
+                <option key={v.id} value={v.value}>{v.name} {v.value} - {Math.max(0, Number(v.qty) || 0)} left</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <ul className="specs">
+          <li><span>Category</span><strong>{listing.subcategory ? `${listing.category} › ${listing.subcategory}` : listing.category || '—'}</strong></li>
+          <li><span>Condition</span><strong>{listing.condition || '—'}</strong></li>
+          {listing.brand && <li><span>Brand</span><strong>{listing.brand}</strong></li>}
+          {Object.entries(listing.attrs).filter(([, v]) => v).map(([k, v]) => (
+            <li key={k}><span>{k}</span><strong>{v}</strong></li>
+          ))}
+        </ul>
+        <p>{listing.description || 'No description provided.'}</p>
+        <p className="muted small">Shipping calculated at checkout. Taxes may apply.</p>
+        {onBuy && (
+          <button
+            className="btn yellow big full"
+            disabled={left <= 0 || (listing.variantsEnabled && listing.variants.length > 0 && !variant)}
+            onClick={() => onBuy(listing, variant || undefined)}
+          >
+            {listing.format === 'auction' ? 'Bid in live show' : listing.format === 'giveaway' ? 'Enter Giveaway' : `Buy Now · ${fmt(price)}`}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------- Seller Hub ------------------------------- */
+
+export function SellerHubPage(props: {
+  store: SellerStore;
+  userName: string;
+  salesOrders: { amount: number; status: string }[];
+  onCreateListing: () => void;
+  onScheduleShow: () => void;
+  onInventory: () => void;
+  onShows: () => void;
+  onOrders: () => void;
+  onSettings: () => void;
+  notify: (m: string) => void;
+}) {
+  const { store } = props;
+  const active = store.listings.filter((l) => l.status === 'active').length;
+  const drafts = store.listings.filter((l) => l.status === 'draft').length;
+  const sold = store.listings.filter((l) => l.status === 'sold').length;
+  const upcoming = store.shows.filter((s) => s.status === 'scheduled').length;
+  const revenue = props.salesOrders.reduce((sum, o) => sum + (o.amount || 0), 0);
+  const paidOut = props.salesOrders.filter((o) => ['paid', 'shipped', 'delivered'].includes(o.status)).reduce((s, o) => s + o.amount, 0);
+  const row = (icon: string, title: string, sub: string, onClick: () => void) => (
+    <button key={title} className="hub-row" onClick={onClick}>
+      <span className="hub-row-icon" aria-hidden>{icon}</span>
+      <span className="hub-row-text"><strong>{title}</strong><small>{sub}</small></span>
+      <span className="hub-row-arrow">›</span>
+    </button>
+  );
+  return (
+    <main className="hub-page">
+      <h1 className="hub-title">Seller Hub</h1>
+      <p className="muted small">Signed in as {props.userName}</p>
+      <div className="hub-cta-row">
+        <button className="btn primary big" onClick={props.onCreateListing}>＋ Create Product</button>
+        <button className="btn yellow big" onClick={props.onScheduleShow}>📅 Schedule Show</button>
+      </div>
+      {row('📦', 'Inventory', `${active} active · ${drafts} drafts · ${sold} sold`, props.onInventory)}
+      {row('🎬', 'Shows', `${upcoming} upcoming · ${store.shows.length} total`, props.onShows)}
+      {row('🧾', 'Orders & Shipping', `${props.salesOrders.length} orders to fulfil`, props.onOrders)}
+      {row('🏷️', 'Offers', 'Buyers can make offers on your Buy It Now items', () => props.notify('Offers will appear here when buyers make an offer.'))}
+      {row('💰', 'Finances / Payouts', `Revenue ${fmt(revenue)} · Paid out ${fmt(paidOut)} (8% fee)`, () => props.notify(`Payouts: ${fmt(paidOut)} paid out so far. Next payout after delivery confirmation.`))}
+      {row('📊', 'Analytics', `${store.listings.length} listings · ${sold} sold · ${fmt(revenue)} revenue`, () => props.notify(`${store.listings.length} listings, ${sold} sold, ${fmt(revenue)} total sales.`))}
+      {row('🚚', 'Shipping Profiles', `${store.shippingProfiles.length} profiles saved`, props.onCreateListing)}
+      {row('⚙️', 'Settings', 'Account, payment methods, password', props.onSettings)}
+      <p className="muted small center">Tip: tap Sell (+) at the bottom anytime to list an item, schedule a show, or open this hub.</p>
+    </main>
+  );
+}
+
+/* ------------------------------- Inventory ------------------------------- */
+
+export function InventoryPage(props: {
+  store: SellerStore;
+  onChange: (next: SellerStore) => void;
+  onCreateListing: () => void;
+  onEditListing: (id: string) => void;
+  onAddToShow: (listingId: string) => void;
+  onBuyListing?: (l: Listing) => void;
+  notify: (m: string) => void;
+}) {
+  const { store } = props;
+  const [tab, setTab] = useState<'active' | 'drafts' | 'inactive' | 'sold'>('active');
+  const [query, setQuery] = useState('');
+  const [preview, setPreview] = useState<Listing | null>(null);
+  const counts = {
+    active: store.listings.filter((l) => l.status === 'active').length,
+    drafts: store.listings.filter((l) => l.status === 'draft').length,
+    inactive: store.listings.filter((l) => l.status === 'inactive').length,
+    sold: store.listings.filter((l) => l.status === 'sold').length,
+  };
+  const q = query.trim().toLowerCase();
+  const statusForTab: Listing['status'] = tab === 'drafts' ? 'draft' : tab;
+  const visible = store.listings.filter((l) => l.status === statusForTab && (!q || `${l.title} ${l.sku} ${l.category}`.toLowerCase().includes(q)));
+  const update = (id: string, patch: Partial<Listing>) =>
+    props.onChange({ ...store, listings: store.listings.map((l) => (l.id === id ? { ...l, ...patch, updatedAt: new Date().toISOString() } : l)) });
+  const duplicate = (l: Listing) => {
+    const copy: Listing = { ...l, id: uid('listing'), title: `${l.title} (copy)`, status: 'draft', productId: undefined, streamId: undefined, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    props.onChange({ ...store, listings: [copy, ...store.listings] });
+    props.notify('Duplicated as a draft — edit it to publish.');
+  };
+  const EMPTY: Record<string, [string, string]> = {
+    active: ['No active listings yet', 'Create a product and publish it to see it here.'],
+    drafts: ['No drafts', 'Save an unfinished listing and it will wait here.'],
+    inactive: ['Nothing inactive', 'Deactivated items hide from buyers and wait here.'],
+    sold: ['Nothing sold yet', 'Sold items will appear here once an auction ends or stock runs out.'],
+  };
+  return (
+    <main className="hub-page">
+      <div className="hub-page-head">
+        <h1 className="hub-title">Inventory</h1>
+        <button className="btn primary" onClick={props.onCreateListing}>＋ Create Product</button>
+      </div>
+      <div className="searchbox inv-search" role="search">
+        <span aria-hidden>🔎</span>
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search title, SKU, category…" aria-label="Search inventory" />
+      </div>
+      <div className="activity-tabs inv-tabs" role="tablist" aria-label="Inventory status">
+        {([['active', `Active (${counts.active})`], ['drafts', `Drafts (${counts.drafts})`], ['inactive', `Inactive (${counts.inactive})`], ['sold', `Sold (${counts.sold})`]] as const).map(([key, label]) => (
+          <button key={key} role="tab" aria-selected={tab === key} className={'activity-tab' + (tab === key ? ' active' : '')} onClick={() => setTab(key)}>{label}</button>
+        ))}
+      </div>
+      {visible.length === 0 ? (
+        <div className="activity-empty">
+          <div className="activity-empty-icon" aria-hidden><span>w</span></div>
+          <p className="activity-empty-title">{EMPTY[tab][0]}</p>
+          <p className="activity-empty-sub">{EMPTY[tab][1]}</p>
+          <p><button className="btn primary" onClick={props.onCreateListing}>＋ Create Product</button></p>
+        </div>
+      ) : (
+        <div className="inv-list">
+          {visible.map((l) => (
+            <div key={l.id} className="inv-card">
+              <button className="inv-thumb" onClick={() => setPreview(l)} aria-label={`Preview ${l.title}`}>
+                <MediaView item={l.media[0]} emoji={emojiFor(l.category)} />
+              </button>
+              <div className="inv-meta">
+                <strong className="inv-title">{l.title || 'Untitled'}</strong>
+                <span className="muted small">{l.category || 'No category'} · Qty {effectiveQty(l)} · {l.condition || 'No condition'}</span>
+                <span className="inv-badges">
+                  <span className={'format-badge fmt-' + l.format}>{FORMAT_LABEL[l.format]}</span>
+                  <span className="inv-price">{fmt(listingPrice(l))}</span>
+                  {l.reserveForLive && <span className="reserve-badge">Reserved for Live</span>}
+                  <span className="muted small">{l.showIds.length} show{l.showIds.length === 1 ? '' : 's'}</span>
+                </span>
+                <span className="inv-actions">
+                  <button className="btn ghost small" onClick={() => props.onEditListing(l.id)}>Edit</button>
+                  <button className="btn ghost small" onClick={() => duplicate(l)}>Duplicate</button>
+                  <button className="btn ghost small" onClick={() => props.onAddToShow(l.id)}>Add to Show</button>
+                  {l.status === 'inactive' ? (
+                    <button className="btn ghost small" onClick={() => { update(l.id, { status: 'active' }); props.notify('Reactivated — buyers can see it again.'); }}>Reactivate</button>
+                  ) : l.status !== 'sold' && (
+                    <button className="btn ghost small" onClick={() => { update(l.id, { status: 'inactive' }); props.notify('Deactivated — hidden from buyers.'); }}>Deactivate</button>
+                  )}
+                  <button className="btn ghost small" onClick={() => setPreview(l)}>View as Buyer</button>
+                  <button className="btn ghost small danger" onClick={() => { props.onChange({ ...store, listings: store.listings.filter((x) => x.id !== l.id) }); props.notify('Listing deleted.'); }}>Delete</button>
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {preview && <ListingPreviewModal listing={preview} onClose={() => setPreview(null)} onBuy={props.onBuyListing} />}
+    </main>
+  );
+}
+
+/* ---------------------------- Create Listing flow ---------------------------- */
+
+const STEP_LABELS = ['Media', 'Details', 'Pricing', 'Shipping', 'Review'];
+
+export function CreateListingPage(props: {
+  store: SellerStore;
+  onChange: (next: SellerStore) => void;
+  sellerId: string | number;
+  initial?: Listing;
+  onDone: (dest: 'inventory' | 'schedule' | 'hub', listingId?: string) => void;
+  onPublishBackend: (listing: Listing) => Promise<void>;
+  notify: (m: string) => void;
+}) {
+  const editing = !!props.initial;
+  const [form, setForm] = useState<Listing>(() => props.initial ? { ...props.initial, variants: props.initial.variants.map((v) => ({ ...v })), media: [...props.initial.media] } : blankListing(props.sellerId));
+  const [step, setStep] = useState(1);
+  const [done, setDone] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [catQuery, setCatQuery] = useState('');
+  const [mediaUrl, setMediaUrl] = useState('');
+  const [scanOpen, setScanOpen] = useState(false);
+  const [showErrors, setShowErrors] = useState(false);
+  const [newProfile, setNewProfile] = useState<ShippingProfile>({ id: '', name: '', weight: '', dims: '', packageType: 'Box', costType: 'flat', cost: '' });
+  const [showProfileForm, setShowProfileForm] = useState(false);
+  const set = (patch: Partial<Listing>) => setForm((f) => ({ ...f, ...patch, updatedAt: new Date().toISOString() }));
+  const setAttr = (k: string, v: string) => setForm((f) => ({ ...f, attrs: { ...f.attrs, [k]: v } }));
+
+  const addFiles = async (files: FileList | null) => {
+    if (!files) return;
+    const items: MediaItem[] = [];
+    for (const file of Array.from(files)) {
+      const m = await fileToMedia(file);
+      if (m) items.push(m);
+    }
+    if (items.length) set({ media: [...form.media, ...items] });
+  };
+  const addUrl = () => {
+    const u = mediaUrl.trim();
+    if (!u) return;
+    const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(u) || u.includes('youtube.com') || u.includes('youtu.be');
+    set({ media: [...form.media, { kind: isVideo ? 'video' : 'photo', url: u, name: u }] });
+    setMediaUrl('');
+  };
+  const moveMedia = (i: number, dir: -1 | 1) => {
+    const j = i + dir;
+    if (j < 0 || j >= form.media.length) return;
+    const media = [...form.media];
+    [media[i], media[j]] = [media[j], media[i]];
+    set({ media });
+  };
+  const makeMain = (i: number) => {
+    if (i === 0) return;
+    const media = [...form.media];
+    const [m] = media.splice(i, 1);
+    media.unshift(m);
+    set({ media });
+  };
+
+  const stepErrors = (s: number): string[] => {
+    const errs: string[] = [];
+    if (s === 1) {
+      if (!form.media.some((m) => m.kind === 'photo')) errs.push('Add at least 1 photo (your main photo first).');
+    }
+    if (s === 2) {
+      if (!form.category.trim()) errs.push('Choose a category.');
+      if (!form.title.trim()) errs.push('Add a title buyers can search for.');
+      if (!form.description.trim()) errs.push('Add a description (condition details, flaws, measurements, what is included).');
+      if (!form.condition) errs.push('Pick a condition.');
+      if (form.variantsEnabled) {
+        if (!form.variants.length) errs.push('Add at least one variant, or turn variants off.');
+        form.variants.forEach((v, i) => {
+          if (!v.value.trim()) errs.push(`Variant ${i + 1} needs a value (e.g. Size 10).`);
+          if (Number(v.qty) < 0) errs.push(`Variant ${i + 1} quantity cannot be negative.`);
+        });
+      } else if (Number(form.quantity) < 1) {
+        errs.push('Quantity available must be at least 1.');
+      }
+    }
+    if (s === 3) {
+      if (form.format === 'auction' && !(Number(form.startingBid) > 0)) errs.push('Auction items need a starting bid greater than 0.');
+      if (form.format === 'buy_now' && !(Number(form.fixedPrice) > 0)) errs.push('Buy It Now items need a fixed price greater than 0.');
+      if (form.format === 'buy_now' && form.reserveForLive && form.showIds.length === 0) errs.push('Reserve for Live is ON — select at least one show, or turn it off to sell on your Profile Shop anytime.');
+      if (form.format === 'giveaway' && form.showIds.length === 0) errs.push('Giveaways need a show — select one.');
+    }
+    if (s === 4) {
+      if (!form.shippingProfileId) errs.push('Choose a shipping profile (or create one).');
+    }
+    return errs;
+  };
+  const allErrors = () => [1, 2, 3, 4].flatMap((s) => stepErrors(s).map((msg) => ({ step: s, msg })));
+  const subcats = subcategoriesFor(form.category);
+  const catFields = fieldsForCategory(form.category);
+  const filteredCats = ALL_CATEGORY_NAMES.filter((c) => !catQuery || c.toLowerCase().includes(catQuery.toLowerCase())).slice(0, 8);
+
+  const upsert = (listing: Listing) => {
+    const exists = props.store.listings.some((l) => l.id === listing.id);
+    props.onChange({
+      ...props.store,
+      listings: exists
+        ? props.store.listings.map((l) => (l.id === listing.id ? listing : l))
+        : [listing, ...props.store.listings],
+      recentCategories: form.category && !props.store.recentCategories.includes(form.category)
+        ? [form.category, ...props.store.recentCategories].slice(0, 5)
+        : props.store.recentCategories,
+    });
+  };
+  const saveDraft = () => {
+    const keepStatus = editing && form.status !== 'draft' ? form.status : 'draft';
+    upsert({ ...form, status: keepStatus, updatedAt: new Date().toISOString() });
+    props.notify('Draft saved — find it in Inventory > Drafts.');
+    props.onDone('inventory', form.id);
+  };
+  const publish = async () => {
+    const errs = allErrors();
+    if (errs.length) {
+      setShowErrors(true);
+      setStep(errs[0].step);
+      return;
+    }
+    const status: Listing['status'] = editing && form.status !== 'draft' ? form.status : 'active';
+    const saved: Listing = { ...form, status, updatedAt: new Date().toISOString() };
+    upsert(saved);
+    try {
+      await props.onPublishBackend(saved);
+    } catch { /* backend publish is best-effort; local listing is saved */ }
+    setForm(saved);
+    setDone(true);
+    window.scrollTo({ top: 0 });
+  };
+  const addProfile = () => {
+    if (!newProfile.name.trim()) return;
+    const prof: ShippingProfile = { ...newProfile, id: uid('ship') };
+    props.onChange({ ...props.store, shippingProfiles: [...props.store.shippingProfiles, prof] });
+    set({ shippingProfileId: prof.id });
+    setShowProfileForm(false);
+    setNewProfile({ id: '', name: '', weight: '', dims: '', packageType: 'Box', costType: 'flat', cost: '' });
+    props.notify(`Shipping profile “${prof.name}” created and selected.`);
+  };
+  const toggleShow = (id: string) => set({ showIds: form.showIds.includes(id) ? form.showIds.filter((x) => x !== id) : [...form.showIds, id] });
+
+  if (done) {
+    return (
+      <main className="hub-page">
+        <div className="activity-empty">
+          <div className="success-icon" aria-hidden>✓</div>
+          <p className="activity-empty-title">Your item is now listed for sale</p>
+          <p className="activity-empty-sub">{form.title} · {FORMAT_LABEL[form.format]} · {fmt(listingPrice(form))}</p>
+        </div>
+        <div className="success-actions">
+          <button className="btn primary big full" onClick={() => setPreviewOpen(true)}>View Listing</button>
+          <button className="btn yellow big full" onClick={() => { setForm(blankListing(props.sellerId)); setStep(1); setDone(false); setShowErrors(false); }}>Add Another Item</button>
+          <button className="btn ghost big full" onClick={() => props.onDone('inventory', form.id)}>Go to Inventory</button>
+          <button className="btn ghost big full" onClick={() => props.onDone('schedule', form.id)}>Add to Show</button>
+        </div>
+        {previewOpen && <ListingPreviewModal listing={form} onClose={() => setPreviewOpen(false)} />}
+      </main>
+    );
+  }
+
+  return (
+    <main className="hub-page listing-page">
+      <h1 className="hub-title">{editing ? 'Edit Listing' : 'Create Listing'}</h1>
+      <div className="step-progress" aria-label={`Step ${step} of 5`}>
+        {STEP_LABELS.map((label, i) => (
+          <span key={label} className={'step-dot-wrap' + (step === i + 1 ? ' active' : '') + (step > i + 1 ? ' done' : '')}>
+            <span className="step-dot">{step > i + 1 ? '✓' : i + 1}</span>
+            <span className="step-dot-label">{label}</span>
+          </span>
+        ))}
+      </div>
+
+      {step === 1 && (
+        <section className="form-card">
+          <h3>Media</h3>
+          <p className="small muted">Choose the product's <strong>main photo first</strong> — it is shown first in the gallery. Add multiple photos/video, reorder with ‹ ›, mark the main with ★.</p>
+          <div className="media-btn-row">
+            <label className="btn primary small media-btn">⬆ Upload Media<input type="file" accept="image/*,video/*" multiple hidden onChange={(e) => void addFiles(e.target.files)} /></label>
+            <label className="btn ghost small media-btn">📷 Take Photo<input type="file" accept="image/*" capture="environment" hidden onChange={(e) => void addFiles(e.target.files)} /></label>
+            <label className="btn ghost small media-btn">🎥 Record Video<input type="file" accept="video/*" hidden onChange={(e) => void addFiles(e.target.files)} /></label>
+            <button type="button" className="btn ghost small" onClick={() => setScanOpen(true)}>▦ Scan barcode / item</button>
+          </div>
+          <div className="dock-row">
+            <input value={mediaUrl} onChange={(e) => setMediaUrl(e.target.value)} placeholder="Paste photo or video link (https://…)" aria-label="Media link" style={{ flex: 1, minWidth: 0 }} />
+            <button type="button" className="btn small" onClick={addUrl}>Add link</button>
+          </div>
+          {form.media.length === 0 ? (
+            <div className="empty-box"><p>No media yet. Add at least 1 photo to publish — drafts can be saved without everything complete.</p></div>
+          ) : (
+            <div className="media-grid">
+              {form.media.map((m, i) => (
+                <div key={i} className={'media-thumb' + (i === 0 ? ' is-main' : '')}>
+                  <MediaView item={m} emoji={emojiFor(form.category)} />
+                  {i === 0 && <span className="main-badge">★ MAIN PHOTO</span>}
+                  <span className="media-thumb-actions">
+                    <button type="button" onClick={() => makeMain(i)} disabled={i === 0} aria-label="Make main photo">★</button>
+                    <button type="button" onClick={() => moveMedia(i, -1)} disabled={i === 0} aria-label="Move earlier">‹</button>
+                    <button type="button" onClick={() => moveMedia(i, 1)} disabled={i === form.media.length - 1} aria-label="Move later">›</button>
+                    <button type="button" onClick={() => set({ media: form.media.filter((_, x) => x !== i) })} aria-label="Delete media">✕</button>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {showErrors && stepErrors(1).map((e) => <p key={e} className="error" role="alert">{e}</p>)}
+        </section>
+      )}
+
+      {step === 2 && (
+        <section className="form-card">
+          <h3>Product Details</h3>
+          <label>Category *
+            <input value={catQuery || form.category} onChange={(e) => { setCatQuery(e.target.value); set({ category: e.target.value, subcategory: '' }); }} placeholder="Search categories…" aria-label="Search categories" />
+          </label>
+          {catQuery && (
+            <div className="cat-pick-list">
+              {filteredCats.map((c) => (
+                <button key={c} type="button" className="cat-pick" onClick={() => { set({ category: c, subcategory: '' }); setCatQuery(''); }}>{c}</button>
+              ))}
+              {filteredCats.length === 0 && <p className="muted small">No match — keep typing your own category name.</p>}
+            </div>
+          )}
+          {props.store.recentCategories.length > 0 && (
+            <div className="dock-row"><span className="muted small">Recently used:</span>
+              {props.store.recentCategories.map((c) => (
+                <button key={c} type="button" className="duration-chip" onClick={() => set({ category: c })}>{c}</button>
+              ))}
+            </div>
+          )}
+          {subcats.length > 0 && (
+            <label>Subcategory
+              <select value={form.subcategory} onChange={(e) => set({ subcategory: e.target.value })}>
+                <option value="">None</option>
+                {subcats.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </label>
+          )}
+          <label>Title *<input value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder="Clear, searchable title buyers would type" /></label>
+          <label>Description *<textarea value={form.description} onChange={(e) => set({ description: e.target.value })} rows={4} placeholder="Condition details, flaws, measurements/specs, what's included…" /></label>
+          <label>Condition *
+            <select value={form.condition} onChange={(e) => set({ condition: e.target.value })}>
+              <option value="">Select condition…</option>
+              {CONDITIONS.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+          <div className="form-row">
+            <label>Brand<input value={form.brand} onChange={(e) => set({ brand: e.target.value })} placeholder="Brand (when relevant)" /></label>
+            <label>SKU<input value={form.sku} onChange={(e) => set({ sku: e.target.value })} placeholder="Your own product code (optional)" /></label>
+          </div>
+          {catFields.map((f) => (
+            <label key={f.key}>{f.label}<input value={form.attrs[f.key] || ''} onChange={(e) => setAttr(f.key, e.target.value)} placeholder={f.placeholder} /></label>
+          ))}
+          {!form.variantsEnabled && (
+            <div className="form-row">
+              <label>Size<input value={form.size} onChange={(e) => set({ size: e.target.value })} placeholder="Size (when relevant)" /></label>
+              <label>Color<input value={form.color} onChange={(e) => set({ color: e.target.value })} placeholder="Color (when relevant)" /></label>
+            </div>
+          )}
+          <label className="check">
+            <input type="checkbox" checked={form.variantsEnabled} onChange={(e) => set({ variantsEnabled: e.target.checked, variants: e.target.checked && form.variants.length === 0 ? [{ id: uid('v'), name: 'Size', value: '', qty: 1 }] : form.variants })} />
+            Variants (sizes/colors with separate quantities)
+          </label>
+          {form.variantsEnabled ? (
+            <>
+              {form.variants.map((v, i) => (
+                <div key={v.id} className="variant-row">
+                  <input value={v.name} onChange={(e) => set({ variants: form.variants.map((x) => x.id === v.id ? { ...x, name: e.target.value } : x) })} placeholder="Name (Size)" aria-label="Variant name" style={{ width: 74 }} />
+                  <input value={v.value} onChange={(e) => set({ variants: form.variants.map((x) => x.id === v.id ? { ...x, value: e.target.value } : x) })} placeholder="Value (10)" aria-label="Variant value" style={{ width: 74 }} />
+                  <input type="number" min="0" value={v.qty} onChange={(e) => set({ variants: form.variants.map((x) => x.id === v.id ? { ...x, qty: Math.max(0, Number(e.target.value) || 0) } : x) })} aria-label="Variant quantity" style={{ width: 64 }} />
+                  <input value={v.price || ''} onChange={(e) => set({ variants: form.variants.map((x) => x.id === v.id ? { ...x, price: e.target.value } : x) })} placeholder="£ optional" aria-label="Variant price" style={{ width: 74 }} />
+                  <input value={v.sku || ''} onChange={(e) => set({ variants: form.variants.map((x) => x.id === v.id ? { ...x, sku: e.target.value } : x) })} placeholder="SKU" aria-label="Variant SKU" style={{ width: 74 }} />
+                  <button type="button" className="iconbtn" onClick={() => set({ variants: form.variants.filter((x) => x.id !== v.id) })} aria-label={`Remove variant ${i + 1}`}>✕</button>
+                </div>
+              ))}
+              <button type="button" className="btn ghost small" onClick={() => set({ variants: [...form.variants, { id: uid('v'), name: form.variants[0]?.name || 'Size', value: '', qty: 1 }] })}>＋ Add variant</button>
+              <p className="muted small">{form.variants.length} variants · Total quantity: <strong>{effectiveQty(form)}</strong></p>
+            </>
+          ) : (
+            <label>Quantity Available *<input type="number" min="1" value={form.quantity} onChange={(e) => set({ quantity: Math.max(0, Number(e.target.value) || 0) })} /></label>
+          )}
+          <label>Cost Per Item (£, optional · private — only you can see this, for profit tracking)<input type="number" min="0" step="0.01" value={form.costPerItem} onChange={(e) => set({ costPerItem: e.target.value })} placeholder="What it cost you" /></label>
+          {showErrors && stepErrors(2).map((e) => <p key={e} className="error" role="alert">{e}</p>)}
+        </section>
+      )}
+
+      {step === 3 && (
+        <section className="form-card">
+          <h3>Pricing / Selling Format</h3>
+          <div className="store-tabs" role="tablist" aria-label="Selling format">
+            {([['auction', '🔨 Auction'], ['buy_now', '🛍️ Buy It Now'], ['giveaway', '🎁 Giveaway']] as const).map(([key, label]) => (
+              <button key={key} type="button" role="tab" aria-selected={form.format === key} className={'store-tab' + (form.format === key ? ' active' : '')} onClick={() => set({ format: key, reserveForLive: key === 'auction' ? true : form.reserveForLive })}>{label}</button>
+            ))}
+          </div>
+          {form.format === 'auction' && (
+            <>
+              <label>Starting Bid (£) *<input type="number" min="1" step="0.01" value={form.startingBid} onChange={(e) => set({ startingBid: e.target.value })} placeholder="e.g. 10" /></label>
+              <label className="check"><input type="checkbox" checked={form.suddenDeath} onChange={(e) => set({ suddenDeath: e.target.checked })} /> ⚡ Sudden Death — auction ends at zero, late bids do NOT extend the timer</label>
+              <label className="check"><input type="checkbox" checked={form.reserveForLive} disabled onChange={() => {}} /> Reserve for Live <span className="muted small">(always ON for auctions — item appears in your live show)</span></label>
+              <label className="check"><input type="checkbox" checked={form.allowPreBids} onChange={(e) => set({ allowPreBids: e.target.checked })} /> Allow Pre-Bids (bids before the show starts)</label>
+            </>
+          )}
+          {form.format === 'buy_now' && (
+            <>
+              <label>Fixed Price (£) *<input type="number" min="1" step="0.01" value={form.fixedPrice} onChange={(e) => set({ fixedPrice: e.target.value })} placeholder="e.g. 80" /></label>
+              <label className="check"><input type="checkbox" checked={form.acceptOffers} onChange={(e) => set({ acceptOffers: e.target.checked })} /> Accept Offers</label>
+              <label className="check"><input type="checkbox" checked={form.flashSale} onChange={(e) => set({ flashSale: e.target.checked })} /> Flash Sale (temporary discount during a live show)</label>
+              <label className="check"><input type="checkbox" checked={form.reserveForLive} onChange={(e) => set({ reserveForLive: e.target.checked })} /> Reserve for Live {form.reserveForLive ? '— only in selected shows' : '— OFF: appears in your Profile Shop, buyable anytime'}</label>
+            </>
+          )}
+          {form.format === 'giveaway' && (
+            <>
+              <p className="muted small">Free item given away live. The seller covers shipping.</p>
+              <label className="check"><input type="checkbox" checked={form.followersOnly} onChange={(e) => set({ followersOnly: e.target.checked })} /> Followers Only</label>
+              <label className="check"><input type="checkbox" checked={form.buyerAppreciation} onChange={(e) => set({ buyerAppreciation: e.target.checked })} /> Buyer Appreciation (thank your bidders)</label>
+            </>
+          )}
+          <h4>Select Shows</h4>
+          {props.store.shows.filter((s) => s.status !== 'past').length === 0 ? (
+            <p className="muted small">No upcoming shows yet.</p>
+          ) : (
+            props.store.shows.filter((s) => s.status !== 'past').map((s) => (
+              <label key={s.id} className="check">
+                <input type="checkbox" checked={form.showIds.includes(s.id)} onChange={() => toggleShow(s.id)} />
+                {s.title} <span className="muted small">({s.dateTime.replace('T', ' ')} · {s.status})</span>
+              </label>
+            ))
+          )}
+          <button type="button" className="btn ghost small" onClick={() => {
+            const show: ScheduledShow = {
+              id: uid('show'), sellerId: props.sellerId,
+              title: `${form.category || 'Live'} — Quick Show`,
+              description: '', category: form.category || 'Collectibles',
+              dateTime: new Date(Date.now() + 3600_000).toISOString().slice(0, 16),
+              thumbnailUrl: '', repeat: 'none', shippingProfileId: form.shippingProfileId || props.store.shippingProfiles[0]?.id || '',
+              shippingNote: '', listingIds: [], status: 'scheduled',
+              createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+            };
+            props.onChange({ ...props.store, shows: [show, ...props.store.shows] });
+            set({ showIds: [...form.showIds, show.id] });
+          }}>＋ Quick Create Show</button>
+          {showErrors && stepErrors(3).map((e) => <p key={e} className="error" role="alert">{e}</p>)}
+        </section>
+      )}
+
+      {step === 4 && (
+        <section className="form-card">
+          <h3>Shipping</h3>
+          <label>Shipping Profile *
+            <select value={form.shippingProfileId} onChange={(e) => set({ shippingProfileId: e.target.value })}>
+              <option value="">Select a profile…</option>
+              {props.store.shippingProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+          {(() => {
+            const prof = props.store.shippingProfiles.find((p) => p.id === form.shippingProfileId);
+            if (!prof) return null;
+            return <p className="muted small">Buyer pays: {prof.costType === 'flat' ? `£${prof.cost || '0.00'} flat rate` : prof.costType === 'free' ? 'Free shipping' : 'Calculated at checkout by carrier'} · Packed weight {prof.weight} · {prof.dims} · {prof.packageType}</p>;
+          })()}
+          <button type="button" className="btn ghost small" onClick={() => setShowProfileForm((v) => !v)}>{showProfileForm ? 'Close profile form' : '＋ Create Shipping Profile'}</button>
+          {showProfileForm && (
+            <div className="profile-form">
+              <label>Profile name<input value={newProfile.name} onChange={(e) => setNewProfile({ ...newProfile, name: e.target.value })} placeholder="e.g. Small Box · 1 lb" /></label>
+              <div className="form-row">
+                <label>Packed weight<input value={newProfile.weight} onChange={(e) => setNewProfile({ ...newProfile, weight: e.target.value })} placeholder="e.g. 1 lb — include packaging!" /></label>
+                <label>Package dimensions<input value={newProfile.dims} onChange={(e) => setNewProfile({ ...newProfile, dims: e.target.value })} placeholder="12×9×6 in" /></label>
+              </div>
+              <p className="muted small">Reminders: include the packaging weight in the packed weight.</p>
+              <div className="form-row">
+                <label>Package type
+                  <select value={newProfile.packageType} onChange={(e) => setNewProfile({ ...newProfile, packageType: e.target.value })}>
+                    {['Box', 'Polymailer', 'Padded envelope', 'Tube', 'Parcel'].map((t) => <option key={t}>{t}</option>)}
+                  </select>
+                </label>
+                <label>Rate type
+                  <select value={newProfile.costType} onChange={(e) => setNewProfile({ ...newProfile, costType: e.target.value as ShippingProfile['costType'] })}>
+                    <option value="flat">Flat rate (£)</option>
+                    <option value="calculated">Carrier calculated</option>
+                    <option value="free">Free shipping</option>
+                  </select>
+                </label>
+              </div>
+              {newProfile.costType === 'flat' && (
+                <label>Flat shipping cost (£)<input type="number" min="0" step="0.01" value={newProfile.cost} onChange={(e) => setNewProfile({ ...newProfile, cost: e.target.value })} placeholder="4.99" /></label>
+              )}
+              <button type="button" className="btn primary small" onClick={addProfile}>Save profile & select it</button>
+            </div>
+          )}
+          <label>Hazardous Materials
+            <select value={form.hazmat} onChange={(e) => set({ hazmat: e.target.value })}>
+              {HAZMAT_OPTIONS.map((h) => <option key={h}>{h}</option>)}
+            </select>
+          </label>
+          {showErrors && stepErrors(4).map((e) => <p key={e} className="error" role="alert">{e}</p>)}
+        </section>
+      )}
+
+      {step === 5 && (
+        <section className="form-card">
+          <h3>Review & Publish</h3>
+          <p className="muted small">Buyer preview:</p>
+          <button type="button" className="review-preview" onClick={() => setPreviewOpen(true)} aria-label="Open buyer preview">
+            <span className="inv-thumb"><MediaView item={form.media[0]} emoji={emojiFor(form.category)} /></span>
+            <span className="inv-meta">
+              <strong>{form.title || 'Untitled listing'}</strong>
+              <span className="muted small">{form.category || 'No category'} · {form.condition || '—'}</span>
+              <span className="inv-price">{form.format === 'giveaway' ? 'FREE Giveaway' : fmt(listingPrice(form))}</span>
+            </span>
+            <span className="muted small">Tap to preview as buyer ›</span>
+          </button>
+          <ul className="specs">
+            <li><span>Media</span><strong>{form.media.length} item(s)</strong></li>
+            <li><span>Category</span><strong>{form.subcategory ? `${form.category} › ${form.subcategory}` : form.category || '—'}</strong></li>
+            <li><span>Title</span><strong>{form.title || '—'}</strong></li>
+            <li><span>Condition</span><strong>{form.condition || '—'}</strong></li>
+            <li><span>Quantity</span><strong>{effectiveQty(form)}{form.variantsEnabled ? ` (${form.variants.length} variants)` : ''}</strong></li>
+            <li><span>Format</span><strong>{FORMAT_LABEL[form.format]}</strong></li>
+            <li><span>Price</span><strong>{form.format === 'giveaway' ? 'Free' : fmt(listingPrice(form))}</strong></li>
+            <li><span>Shows</span><strong>{form.showIds.length ? form.showIds.map((id) => props.store.shows.find((s) => s.id === id)?.title || id).join(', ') : 'None'}</strong></li>
+            <li><span>Shipping</span><strong>{props.store.shippingProfiles.find((p) => p.id === form.shippingProfileId)?.name || '—'}</strong></li>
+            <li><span>SKU</span><strong>{form.sku || '—'}</strong></li>
+          </ul>
+          {showErrors && allErrors().length > 0 && (
+            <div className="validation-box">
+              <strong>Fix these before publishing:</strong>
+              {allErrors().map((e, i) => (
+                <p key={i} className="error" role="alert">
+                  {e.msg} <button type="button" className="linkbtn" onClick={() => setStep(e.step)}>Go to {STEP_LABELS[e.step - 1]}</button>
+                </p>
+              ))}
+            </div>
+          )}
+          {previewOpen && <ListingPreviewModal listing={form} onClose={() => setPreviewOpen(false)} />}
+        </section>
+      )}
+
+      {scanOpen && (
+        <div className="overlay" role="dialog" aria-modal="true" aria-label="Scan barcode" onClick={() => setScanOpen(false)}>
+          <div className="modal scan-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head"><strong>Scan barcode / item</strong><button className="iconbtn" onClick={() => setScanOpen(false)} aria-label="Close scanner">✕</button></div>
+            <div className="scan-viewfinder" aria-hidden><span className="scan-line" /></div>
+            <p className="muted small center">Point your camera at the barcode or item. (Demo scanner — camera scanning is simulated here.)</p>
+            <button className="btn primary full" onClick={() => { set({ sku: '012345678905' }); setScanOpen(false); props.notify('Scanned: 012345678905 — filled into SKU.'); }}>Simulate scan</button>
+          </div>
+        </div>
+      )}
+
+      <div className="listing-bottombar">
+        <button className="btn ghost" onClick={saveDraft}>Save Draft</button>
+        {step > 1 && <button className="btn ghost" onClick={() => setStep(step - 1)}>← Back</button>}
+        {step < 5 ? (
+          <button className="btn primary" onClick={() => { if (stepErrors(step).length && step === 1) { setShowErrors(true); return; } setShowErrors(false); setStep(step + 1); window.scrollTo({ top: 0 }); }}>Next →</button>
+        ) : (
+          <button className="btn yellow" onClick={() => void publish()}>Publish</button>
+        )}
+      </div>
+      {previewOpen && step !== 5 && <ListingPreviewModal listing={form} onClose={() => setPreviewOpen(false)} />}
+    </main>
+  );
+}
+
+/* ------------------------------ Schedule Show ------------------------------ */
+
+export function ScheduleShowPage(props: {
+  store: SellerStore;
+  onChange: (next: SellerStore) => void;
+  sellerId: string | number;
+  initialShowId?: string;
+  presetListingId?: string;
+  liveStreamIds: number[];
+  onCreateQuality: (showId: string) => void;
+  onGoLive: (show: ScheduledShow) => Promise<void>;
+  onOpenRoom: (streamId: number) => void;
+  notify: (m: string) => void;
+}) {
+  const blankShow = (): ScheduledShow => {
+    const d = new Date(Date.now() + 24 * 3600_000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return {
+      id: uid('show'), sellerId: props.sellerId, title: '', description: '', category: '',
+      dateTime: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`,
+      thumbnailUrl: '', repeat: 'none', shippingProfileId: props.store.shippingProfiles[0]?.id || '',
+      shippingNote: '', listingIds: props.presetListingId ? [props.presetListingId] : [], status: 'scheduled',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    };
+  };
+  const [form, setForm] = useState<ScheduledShow>(() => props.store.shows.find((s) => s.id === props.initialShowId) ?? blankShow());
+  const [listTab, setListTab] = useState<'upcoming' | 'live' | 'past'>('upcoming');
+  const [temp, setTemp] = useState({ title: '', category: 'Collectibles', format: 'auction' as Listing['format'], price: '10', qty: '1', shippingProfileId: props.store.shippingProfiles[0]?.id || '', photoUrl: '' });
+  const set = (patch: Partial<ScheduledShow>) => setForm((f) => ({ ...f, ...patch, updatedAt: new Date().toISOString() }));
+  const tz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return 'local time'; } })();
+  const saveShow = (status: ScheduledShow['status']) => {
+    const saved: ScheduledShow = { ...form, status, updatedAt: new Date().toISOString() };
+    const exists = props.store.shows.some((s) => s.id === saved.id);
+    props.onChange({
+      ...props.store,
+      shows: exists ? props.store.shows.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...props.store.shows],
+      listings: props.store.listings.map((l) => (saved.listingIds.includes(l.id) && !l.showIds.includes(saved.id) ? { ...l, showIds: [...l.showIds, saved.id] } : l)),
+    });
+    setForm(saved);
+    props.notify(status === 'draft' ? 'Show saved as draft.' : 'Show scheduled.');
+    return saved;
+  };
+  const addTempListing = () => {
+    if (!temp.title.trim()) { props.notify('Temporary listings still need a title.'); return; }
+    const savedShow = saveShow(form.status === 'draft' ? 'scheduled' : form.status);
+    const listing: Listing = {
+      ...blankListing(props.sellerId),
+      title: temp.title.trim(),
+      category: temp.category,
+      format: temp.format,
+      startingBid: temp.format === 'auction' ? temp.price : '',
+      fixedPrice: temp.format === 'buy_now' ? temp.price : '',
+      quantity: Math.max(1, Number(temp.qty) || 1),
+      shippingProfileId: temp.shippingProfileId,
+      showIds: [savedShow.id],
+      status: Number(temp.price) > 0 || temp.format === 'giveaway' ? 'active' : 'draft',
+      media: temp.photoUrl.trim() ? [{ kind: temp.photoUrl.includes('.mp4') ? 'video' : 'photo', url: temp.photoUrl.trim(), name: temp.photoUrl.trim() }] : [],
+    };
+    const shows = props.store.shows.map((s) => s.id === savedShow.id ? { ...s, listingIds: [...new Set([...s.listingIds, listing.id])] } : s);
+    props.onChange({ ...props.store, shows: props.store.shows.some((s) => s.id === savedShow.id) ? shows : [savedShow, ...shows], listings: [listing, ...props.store.listings] });
+    setForm((f) => ({ ...f, listingIds: [...new Set([...f.listingIds, listing.id])] }));
+    setTemp({ ...temp, title: '', photoUrl: '' });
+    props.notify(`“${listing.title}” added to this show.`);
+  };
+  const showList = (s: ScheduledShow) => {
+    const isLive = s.status === 'live' || (s.streamId !== undefined && props.liveStreamIds.includes(s.streamId));
+    const when = new Date(s.dateTime).getTime();
+    if (isLive) return 'live';
+    if (s.status === 'past' || (!s.dateTime || when < Date.now() - 3600_000)) return 'past';
+    return 'upcoming';
+  };
+  const visibleShows = props.store.shows.filter((s) => showList(s) === listTab);
+  return (
+    <main className="hub-page">
+      <h1 className="hub-title">{props.store.shows.some((s) => s.id === form.id) ? 'Edit Show' : 'Schedule a Show'}</h1>
+      <section className="form-card">
+        <label>Show title *<input value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder="Friday Night Grails" /></label>
+        <label>Show description / notes<textarea value={form.description} onChange={(e) => set({ description: e.target.value })} rows={3} placeholder="What will you be selling? Any house rules?" /></label>
+        <label>Category *
+          <select value={form.category} onChange={(e) => set({ category: e.target.value })}>
+            <option value="">Select category…</option>
+            {ALL_CATEGORY_NAMES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+        <div className="form-row">
+          <label>Date & start time<input type="datetime-local" value={form.dateTime} onChange={(e) => set({ dateTime: e.target.value })} /></label>
+          <label>Repeat
+            <select value={form.repeat} onChange={(e) => set({ repeat: e.target.value as ScheduledShow['repeat'] })}>
+              <option value="none">Does not repeat</option>
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+            </select>
+          </label>
+        </div>
+        <p className="muted small">Timezone: {tz} (your device time)</p>
+        <label>Thumbnail photo or video link<input value={form.thumbnailUrl} onChange={(e) => set({ thumbnailUrl: e.target.value })} placeholder="https://… (or upload below)" /></label>
+        <label className="btn ghost small media-btn">⬆ Upload thumbnail<input type="file" accept="image/*,video/*" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; const m = await fileToMedia(f); if (m) set({ thumbnailUrl: m.url }); }} /></label>
+        <label>Shipping profile for this show
+          <select value={form.shippingProfileId} onChange={(e) => set({ shippingProfileId: e.target.value })}>
+            <option value="">Select…</option>
+            {props.store.shippingProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </label>
+        <label>Shipping notes<input value={form.shippingNote} onChange={(e) => set({ shippingNote: e.target.value })} placeholder="e.g. Ships next business day" /></label>
+      </section>
+
+      <section className="form-card">
+        <h3>Add products to the show</h3>
+        <h4>Import from Inventory</h4>
+        {props.store.listings.length === 0 ? <p className="muted small">No listings yet — create one below.</p> : props.store.listings.map((l) => (
+          <label key={l.id} className="check">
+            <input type="checkbox" checked={form.listingIds.includes(l.id)} onChange={() => set({ listingIds: form.listingIds.includes(l.id) ? form.listingIds.filter((x) => x !== l.id) : [...form.listingIds, l.id] })} />
+            {l.title || 'Untitled'} <span className="muted small">({FORMAT_LABEL[l.format]} · {l.status})</span>
+          </label>
+        ))}
+        <h4>Create a listing for this show</h4>
+        <div className="dock-row">
+          <button type="button" className="btn ghost small" onClick={() => { const saved = saveShow('draft'); props.onCreateQuality(saved.id); }}>✨ Create Quality Listing</button>
+        </div>
+        <div className="temp-listing-form">
+          <strong className="small">Create Temporary Listing (quick)</strong>
+          <input value={temp.title} onChange={(e) => setTemp({ ...temp, title: e.target.value })} placeholder="Title" aria-label="Temporary listing title" />
+          <input value={temp.photoUrl} onChange={(e) => setTemp({ ...temp, photoUrl: e.target.value })} placeholder="Photo/video link (optional)" aria-label="Temporary listing photo link" />
+          <div className="dock-row">
+            <select value={temp.category} onChange={(e) => setTemp({ ...temp, category: e.target.value })} aria-label="Temporary listing category">
+              {ALL_CATEGORY_NAMES.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+            <select value={temp.format} onChange={(e) => setTemp({ ...temp, format: e.target.value as Listing['format'] })} aria-label="Temporary listing format">
+              <option value="auction">🔨 Auction</option>
+              <option value="buy_now">🛍️ Buy It Now</option>
+              <option value="giveaway">🎁 Giveaway</option>
+            </select>
+            <input type="number" min="1" value={temp.price} onChange={(e) => setTemp({ ...temp, price: e.target.value })} placeholder="£" aria-label="Temporary listing price" style={{ width: 70 }} />
+            <input type="number" min="0" value={temp.qty} onChange={(e) => setTemp({ ...temp, qty: e.target.value })} placeholder="Qty" aria-label="Temporary listing quantity" style={{ width: 64 }} />
+            <select value={temp.shippingProfileId} onChange={(e) => setTemp({ ...temp, shippingProfileId: e.target.value })} aria-label="Temporary listing shipping">
+              {props.store.shippingProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <button type="button" className="btn primary small" onClick={addTempListing}>Add</button>
+          </div>
+        </div>
+        <div className="dock-row">
+          <button type="button" className="btn ghost" onClick={() => saveShow('draft')}>Save as Draft</button>
+          <button type="button" className="btn primary" onClick={() => { if (!form.title.trim() || !form.category) { props.notify('Show title and category are required.'); return; } saveShow('scheduled'); }}>Schedule Show</button>
+          <button type="button" className="btn yellow" onClick={() => void props.onGoLive(saveShow('live'))}>🔴 Go Live Now</button>
+        </div>
+      </section>
+
+      <h2 className="hub-section-title">My Shows</h2>
+      <div className="activity-tabs" role="tablist" aria-label="Shows">
+        {([['upcoming', 'Upcoming'], ['live', 'Live'], ['past', 'Past']] as const).map(([key, label]) => (
+          <button key={key} role="tab" aria-selected={listTab === key} className={'activity-tab' + (listTab === key ? ' active' : '')} onClick={() => setListTab(key)}>{label}</button>
+        ))}
+      </div>
+      {visibleShows.length === 0 ? (
+        <div className="activity-empty">
+          <div className="activity-empty-icon" aria-hidden><span>w</span></div>
+          <p className="activity-empty-title">No {listTab} shows</p>
+          <p className="activity-empty-sub">Schedule a show above to see it here.</p>
+        </div>
+      ) : visibleShows.map((s) => (
+        <div key={s.id} className="inv-card">
+          <span className="inv-thumb">{s.thumbnailUrl ? <img src={s.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <span className="media-fallback" aria-hidden>{emojiFor(s.category)}</span>}</span>
+          <div className="inv-meta">
+            <strong className="inv-title">{s.title}</strong>
+            <span className="muted small">{s.category} · {s.dateTime.replace('T', ' ')} · {s.listingIds.length} item(s)</span>
+            <span className="inv-actions">
+              <button className="btn ghost small" onClick={() => setForm({ ...s })}>Edit</button>
+              {showList(s) !== 'live' && <button className="btn yellow small" onClick={() => void props.onGoLive(s)}>🔴 Go Live</button>}
+              {s.streamId !== undefined && <button className="btn ghost small" onClick={() => props.onOpenRoom(s.streamId!)}>Open Room</button>}
+            </span>
+          </div>
+        </div>
+      ))}
+    </main>
+  );
+}
+
+/* ------------------------------ Profile Shop ------------------------------ */
+
+export function ProfileShopPage(props: {
+  sellerId: string | number;
+  sellerName: string;
+  store: SellerStore;
+  rooms: { id: string; backendId?: number; seller: string; title: string; category: string; viewers: number }[];
+  onBack: () => void;
+  onOpenRoom: (id: string) => void;
+  onBuyListing: (l: Listing) => void;
+  notify: (m: string) => void;
+}) {
+  const [tab, setTab] = useState<'buy' | 'shows' | 'reviews'>('buy');
+  const [preview, setPreview] = useState<Listing | null>(null);
+  const mine = (id: string | number) => String(id) === String(props.sellerId) || id === 'seed';
+  const buyListings = props.store.listings.filter((l) => mine(l.sellerId) && l.status === 'active' && l.format === 'buy_now');
+  const myShows = props.store.shows.filter((s) => mine(s.sellerId));
+  const myRooms = props.rooms.filter((r) => String(r.backendId) !== 'undefined' && props.store.shows.some((s) => s.streamId === r.backendId));
+  const reviews = [
+    { user: 'collector_k', stars: 5, text: 'Fast shipping, exactly as described. Would buy again!' },
+    { user: 'maya.j', stars: 5, text: 'Great seller, answered all my questions in the live chat.' },
+    { user: 'retro_fan88', stars: 4, text: 'Item was better than the photos. Quick payout process.' },
+  ];
+  return (
+    <main className="hub-page">
+      <button className="linkbtn back" onClick={props.onBack}>← Back</button>
+      <div className="shop-head">
+        <span className="avatar lg" aria-hidden>{props.sellerName.slice(0, 1).toUpperCase()}</span>
+        <div>
+          <h1 className="hub-title" style={{ margin: 0 }}>{props.sellerName}</h1>
+          <span className="muted small">★ 5.0 · Seller</span>
+        </div>
+      </div>
+      <div className="activity-tabs" role="tablist" aria-label="Profile shop">
+        {([['buy', 'Buy It Now'], ['shows', 'Shows'], ['reviews', 'Reviews']] as const).map(([key, label]) => (
+          <button key={key} role="tab" aria-selected={tab === key} className={'activity-tab' + (tab === key ? ' active' : '')} onClick={() => setTab(key)}>{label}</button>
+        ))}
+      </div>
+      {tab === 'buy' && (
+        buyListings.length === 0 ? (
+          <div className="activity-empty"><div className="activity-empty-icon" aria-hidden><span>w</span></div><p className="activity-empty-title">No Buy It Now items right now</p><p className="activity-empty-sub">Check back during their next live show.</p></div>
+        ) : (
+          <div className="inv-list">
+            {buyListings.map((l) => (
+              <div key={l.id} className="inv-card">
+                <button className="inv-thumb" onClick={() => setPreview(l)} aria-label={`View ${l.title}`}><MediaView item={l.media[0]} emoji={emojiFor(l.category)} /></button>
+                <div className="inv-meta">
+                  <strong className="inv-title">{l.title}</strong>
+                  <span className="muted small">{l.category} · {effectiveQty(l)} left</span>
+                  <span className="inv-actions"><strong>{fmt(listingPrice(l))}</strong><button className="btn yellow small" disabled={effectiveQty(l) <= 0} onClick={() => props.onBuyListing(l)}>Buy Now</button></span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      )}
+      {tab === 'shows' && (
+        [...myRooms.map((r) => ({ key: r.id, title: r.title, sub: `${r.category} · LIVE · 👁 ${r.viewers}`, onClick: () => props.onOpenRoom(r.id) })),
+         ...myShows.map((s) => ({ key: s.id, title: s.title, sub: `${s.category} · ${s.dateTime.replace('T', ' ')} · ${s.status}`, onClick: s.streamId !== undefined ? () => props.onOpenRoom(`be-stream-${s.streamId}`) : () => props.notify('This show has not gone live yet.') }))]
+          .map((row) => (
+            <button key={row.key} className="hub-row" onClick={row.onClick}>
+              <span className="hub-row-icon" aria-hidden>🎬</span>
+              <span className="hub-row-text"><strong>{row.title}</strong><small>{row.sub}</small></span>
+              <span className="hub-row-arrow">›</span>
+            </button>
+          ))
+      )}
+      {tab === 'reviews' && reviews.map((r) => (
+        <div key={r.user} className="review-card">
+          <strong>@{r.user}</strong> <span aria-label={`${r.stars} stars`}>{'★'.repeat(r.stars)}{'☆'.repeat(5 - r.stars)}</span>
+          <p>{r.text}</p>
+        </div>
+      ))}
+      {preview && <ListingPreviewModal listing={preview} sellerName={props.sellerName} onClose={() => setPreview(null)} onBuy={(l) => props.onBuyListing(l)} />}
+    </main>
+  );
+}
