@@ -190,6 +190,20 @@ class Product(Base):
     sudden_death: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
     )
+    # Phase 3 live-sale extras (seller-set at listing time / while live).
+    allow_pre_bids: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    accept_offers: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    flash_sale: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    flash_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    flash_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
@@ -206,6 +220,24 @@ class Product(Base):
     orders: Mapped[list["Order"]] = relationship(
         back_populates="product",
         order_by="Order.created_at",
+    )
+    offers: Mapped[list["Offer"]] = relationship(
+        back_populates="product",
+        cascade="all, delete-orphan",
+        order_by="Offer.created_at.desc()",
+    )
+    giveaway_entries: Mapped[list["GiveawayEntry"]] = relationship(
+        back_populates="product",
+        cascade="all, delete-orphan",
+    )
+    offers: Mapped[list["Offer"]] = relationship(
+        back_populates="product",
+        cascade="all, delete-orphan",
+        order_by="Offer.created_at.desc()",
+    )
+    giveaway_entries: Mapped[list["GiveawayEntry"]] = relationship(
+        back_populates="product",
+        cascade="all, delete-orphan",
     )
 
 
@@ -327,3 +359,65 @@ class PaymentMethod(Base):
 
     user: Mapped[User] = relationship(back_populates="payment_methods")
     orders: Mapped[list["Order"]] = relationship(back_populates="payment_method")
+
+
+class Offer(Base):
+    """A buyer's offer on a Buy It Now item during a live show.
+    pending -> accepted (creates an Order at the offer price, decrements
+    stock) or declined. Seller decides from the Offers tab."""
+
+    __tablename__ = "offers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    stream_id: Mapped[int] = mapped_column(
+        ForeignKey("streams.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    buyer_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    seller_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending", index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    product: Mapped[Product] = relationship(back_populates="offers")
+    buyer: Mapped[User] = relationship("User", foreign_keys=[buyer_id])
+    seller: Mapped[User] = relationship("User", foreign_keys=[seller_id])
+
+
+class GiveawayEntry(Base):
+    """One viewer's entry into a running giveaway for a product."""
+
+    __tablename__ = "giveaway_entries"
+    __table_args__ = (
+        UniqueConstraint("product_id", "user_id", name="uq_giveaway_entry_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    stream_id: Mapped[int] = mapped_column(
+        ForeignKey("streams.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    product: Mapped[Product] = relationship(back_populates="giveaway_entries")
+    user: Mapped[User] = relationship("User", foreign_keys=[user_id])

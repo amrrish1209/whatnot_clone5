@@ -55,6 +55,7 @@ the in-memory AuctionState, under a per-stream asyncio lock.
 """
 
 import asyncio
+import random
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -65,10 +66,10 @@ from sqlalchemy import select, update
 
 from app.database import get_session_factory
 from app.events import feed_manager, product_payload
-from app.models import Bid, Order, OrderStatus, PaymentMethod, Product, ProductStatus, Role, Stream, User
+from app.models import Bid, GiveawayEntry, Offer, Order, OrderStatus, PaymentMethod, Product, ProductStatus, Role, Stream, StreamStatus, User
 from app.payments import charge_winner
 from app.product_qa import PRODUCT_QA_USERNAME, answer_product_question, is_product_question
-from app.routers.auction import _close_product, effective_increment
+from app.routers.auction import _close_product, active_flash_price, effective_increment
 from app.security import user_from_token
 
 # Standard mode anti-sniping: a bid landing with <= this many seconds left
@@ -107,6 +108,8 @@ class AuctionState:
     product_id: int
     ends_at: datetime
     sudden_death: bool = False
+    window_sec: float = 10.0   # anti-sniping window (seconds remaining)
+    ext_sec: float = 5.0       # extension added per qualifying bid
     task: asyncio.Task | None = None
 
     def remaining(self) -> float:
@@ -119,10 +122,15 @@ class AuctionState:
 class ConnectionManager:
     def __init__(self) -> None:
         self._rooms: dict[int, set[WebSocket]] = {}
+        self._users: dict[WebSocket, int] = {}
         # Recent chat per room (in-memory, like the auction timers): a
         # late joiner is replayed the last CHAT_HISTORY_LIMIT messages so
         # they can see what was said before they arrived.
         self._chat_history: dict[int, list[dict]] = {}
+
+    def viewer_count(self, stream_id: int) -> int:
+        room = self._rooms.get(stream_id, set())
+        return len({self._users[w] for w in room if w in self._users})
 
     def append_chat(self, stream_id: int, payload: dict) -> None:
         history = self._chat_history.setdefault(stream_id, [])
@@ -133,11 +141,14 @@ class ConnectionManager:
     def chat_history(self, stream_id: int) -> list[dict]:
         return list(self._chat_history.get(stream_id, []))
 
-    async def connect(self, stream_id: int, ws: WebSocket) -> None:
+    async def connect(self, stream_id: int, ws: WebSocket, user_id: int | None = None) -> None:
         await ws.accept()
         self._rooms.setdefault(stream_id, set()).add(ws)
+        if user_id is not None:
+            self._users[ws] = user_id
 
     def disconnect(self, stream_id: int, ws: WebSocket) -> None:
+        self._users.pop(ws, None)
         room = self._rooms.get(stream_id)
         if room:
             room.discard(ws)
@@ -156,6 +167,11 @@ manager = ConnectionManager()
 _auctions: dict[int, AuctionState] = {}
 _stream_locks: dict[int, asyncio.Lock] = {}
 _product_qa_last: dict[tuple[int, int], float] = {}  # (stream_id, user_id) -> monotonic time
+_chat_disabled: set[int] = set()
+_slow_mode: set[int] = set()
+_last_user_chat: dict[tuple[int, int], float] = {}
+_giveaways: dict[int, dict] = {}  # stream_id -> {product_id, ends_at, task}
+_last_chat_at: dict[tuple[int, int], float] = _last_user_chat
 
 
 def _current_product_dict(session_factory, stream_id: int) -> dict | None:
@@ -224,10 +240,17 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
             raise BidRejected("Product not found")
         if product.seller_id == user_id:
             raise BidRejected("Sellers cannot bid on their own products")
-        if product.status != ProductStatus.LIVE:
+        pre_bid_ok = bool(getattr(product, "allow_pre_bids", False)) and product.status in (
+            ProductStatus.QUEUED,
+            ProductStatus.PINNED,
+        )
+        if product.status != ProductStatus.LIVE and not pre_bid_ok:
             raise BidRejected(
                 f"Product is not open for bidding (status: {product.status.value})"
             )
+        if product.status == ProductStatus.LIVE and product.auction_ends_at is not None:
+            if _aware(product.auction_ends_at) <= datetime.now(timezone.utc):
+                raise BidRejected("Auction has ended")
         has_pm = db.scalar(
             select(PaymentMethod.id).where(PaymentMethod.user_id == user_id).limit(1)
         )
@@ -246,7 +269,7 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
             update(Product)
             .where(
                 Product.id == product_id,
-                Product.status == ProductStatus.LIVE,
+                Product.status.in_([ProductStatus.LIVE, ProductStatus.QUEUED, ProductStatus.PINNED]),
                 Product.current_price < amount,
             )
             .values(current_price=amount)
@@ -359,6 +382,86 @@ async def _countdown(stream_id: int, product_id: int, session_factory) -> None:
 # WebSocket endpoint
 # --------------------------------------------------------------------------
 
+async def _giveaway_countdown(stream_id: int, product_id: int, session_factory) -> None:
+    """Wait for the giveaway entry window, then pick a random entrant,
+    create a $0 seller-covered order, decrement stock, and broadcast."""
+    try:
+        while True:
+            gw = _giveaways.get(stream_id)
+            if gw is None or gw["product_id"] != product_id:
+                return
+            remaining = (_aware(gw["ends_at"]) - datetime.now(timezone.utc)).total_seconds()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(remaining, 0.25))
+        out_payloads: list[dict] = []
+        async with _stream_lock(stream_id):
+            gw = _giveaways.get(stream_id)
+            if gw is None or gw["product_id"] != product_id:
+                return
+            _giveaways.pop(stream_id, None)
+            db = session_factory()
+            try:
+                product = db.get(Product, product_id)
+                if product is None:
+                    return
+                entries = db.scalars(
+                    select(GiveawayEntry).where(GiveawayEntry.product_id == product_id)
+                ).all()
+                if not entries:
+                    product.status = ProductStatus.QUEUED
+                    product.auction_ends_at = None
+                    db.commit()
+                    db.refresh(product)
+                    out_payloads.append({
+                        "type": "giveaway:ended",
+                        "product_id": product_id,
+                        "winner_id": None,
+                        "winner_username": None,
+                        "server_time": _server_time_ms(),
+                    })
+                else:
+                    winner_entry = random.choice(entries)
+                    winner = db.get(User, winner_entry.user_id)
+                    order = Order(
+                        product_id=product.id,
+                        stream_id=product.stream_id,
+                        buyer_id=winner_entry.user_id,
+                        seller_id=product.seller_id,
+                        bid_id=None,
+                        amount=Decimal("0"),
+                        status=OrderStatus.PENDING_PAYMENT,
+                        payment_status="seller_covered",
+                        payment_error="Giveaway — seller covers shipping",
+                    )
+                    db.add(order)
+                    product.stock = max(0, product.stock - 1)
+                    if product.stock == 0:
+                        product.status = ProductStatus.SOLD
+                        product.closed_at = datetime.now(timezone.utc)
+                    db.commit()
+                    db.refresh(product)
+                    out_payloads.append({
+                        "type": "giveaway:winner",
+                        "product_id": product_id,
+                        "winner_id": winner_entry.user_id,
+                        "winner_username": winner.username if winner else None,
+                        "order_id": order.id,
+                        "stock_remaining": product.stock,
+                        "server_time": _server_time_ms(),
+                    })
+                out_payloads.append({"type": "store:updated", "product": product_payload(product), "server_time": _server_time_ms()})
+                feed_product = product_payload(product)
+            finally:
+                db.close()
+        for p in out_payloads:
+            await manager.broadcast(stream_id, p)
+        feed_manager.publish({"type": "product_updated", "product": feed_product})
+        feed_manager.publish({"type": "store:updated", "product": feed_product})
+    except asyncio.CancelledError:
+        return
+
+
 @router.websocket("/ws/feed")
 async def feed_socket(websocket: WebSocket):
     """Public home-feed channel: stream/product changes are pushed here
@@ -386,7 +489,46 @@ def _auction_payload(state: AuctionState, product: Product) -> dict:
         "sudden_death": state.sudden_death,
         "is_sudden_death": state.sudden_death,
         "mode": "sudden_death" if state.sudden_death else "standard",
+        "window_seconds": state.window_sec,
+        "extension_seconds": state.ext_sec,
         "server_time": _server_time_ms(),
+    }
+
+
+async def _broadcast_viewer_count(stream_id: int, session_factory) -> None:
+    """Real presence: unique connected users per room, persisted onto the
+    stream row so the home feed shows live viewer counts too."""
+    count = manager.viewer_count(stream_id)
+    try:
+        db = session_factory()
+        try:
+            stream = db.get(Stream, stream_id)
+            if stream is not None and stream.viewer_count != count:
+                stream.viewer_count = count
+                db.commit()
+        finally:
+            db.close()
+    except Exception:
+        pass
+    await manager.broadcast(stream_id, {
+        "type": "viewer:count",
+        "viewer_count": count,
+        "server_time": _server_time_ms(),
+    })
+
+
+def _offer_payload(offer, buyer_username: str | None = None) -> dict:
+    return {
+        "id": offer.id,
+        "product_id": offer.product_id,
+        "stream_id": offer.stream_id,
+        "buyer_id": offer.buyer_id,
+        "buyer_username": buyer_username,
+        "username": buyer_username,
+        "seller_id": offer.seller_id,
+        "amount": str(offer.amount),
+        "status": offer.status,
+        "created_at": offer.created_at.isoformat() if offer.created_at else None,
     }
 
 
@@ -411,12 +553,13 @@ async def stream_socket(
         await websocket.close(code=4404)  # no such stream
         return
 
-    await manager.connect(stream_id, websocket)
+    await manager.connect(stream_id, websocket, user.id)
     # Resync from DB-stored state: a mid-auction joiner (or everyone after a
     # server restart) gets the pinned item + the running countdown deadline.
     state = _auctions.get(stream_id)
     pinned_product_id = None
     auction_payload = None
+    giveaway_payload = None
     db = session_factory()
     try:
         if state is not None and state.remaining() <= 0:
@@ -453,6 +596,15 @@ async def stream_socket(
             current = db.get(Product, state.product_id)
             if current is not None:
                 auction_payload = _auction_payload(state, current)
+        gw = _giveaways.get(stream_id)
+        if gw is not None:
+            from sqlalchemy import func as _f
+            entrants = db.scalar(select(_f.count(GiveawayEntry.id)).where(GiveawayEntry.product_id == gw["product_id"])) or 0
+            giveaway_payload = {
+                "product_id": gw["product_id"],
+                "ends_at": _aware(gw["ends_at"]).isoformat(),
+                "entrants_count": entrants,
+            }
     finally:
         db.close()
     await websocket.send_json({
@@ -464,7 +616,12 @@ async def stream_socket(
         "server_time": _server_time_ms(),
         "pinned_product_id": pinned_product_id,
         "auction": auction_payload,
+        "giveaway": giveaway_payload,
+        "viewer_count": manager.viewer_count(stream_id),
+        "chat_enabled": stream_id not in _chat_disabled,
+        "slow_mode": stream_id in _slow_mode,
     })
+    await _broadcast_viewer_count(stream_id, session_factory)
     # Replay recent chat so late joiners see the conversation so far.
     history = manager.chat_history(stream_id)
     if history:
@@ -493,6 +650,16 @@ async def stream_socket(
                 if len(text) > 1000:
                     await send_error("Chat text is too long (max 1000 characters)")
                     continue
+                is_seller_role = user.role == Role.SELLER
+                if stream_id in _chat_disabled and not is_seller_role:
+                    await send_error("Chat is turned off by the seller right now")
+                    continue
+                if stream_id in _slow_mode and not is_seller_role:
+                    now_mono = time.monotonic()
+                    if now_mono - _last_chat_at.get((stream_id, user.id), 0.0) < 5.0:
+                        await send_error("Slow mode — please wait a few seconds between messages")
+                        continue
+                    _last_chat_at[(stream_id, user.id)] = now_mono
                 payload = {
                     "type": "chat",
                     "user_id": user.id,
@@ -589,6 +756,16 @@ async def stream_socket(
                     or msg.get("is_sudden_death")
                     or str(msg.get("mode") or "").lower() == "sudden_death"
                 )
+                try:
+                    ext_sec = float(msg.get("extension_seconds") or msg.get("ext_sec") or msg.get("counter_bid_seconds") or 5.0)
+                except (TypeError, ValueError):
+                    ext_sec = 5.0
+                try:
+                    window_sec = float(msg.get("window_seconds") or msg.get("anti_snipe_window") or 10.0)
+                except (TypeError, ValueError):
+                    window_sec = 10.0
+                ext_sec = min(max(ext_sec, 1.0), 60.0)
+                window_sec = min(max(window_sec, 1.0), 120.0)
 
                 async with _stream_lock(stream_id):
                     db = session_factory()
@@ -621,6 +798,8 @@ async def stream_socket(
                             product_id=product_id,
                             ends_at=ends_at,
                             sudden_death=sudden_death,
+                            window_sec=window_sec,
+                            ext_sec=ext_sec,
                         )
                         new_state.task = asyncio.create_task(
                             _countdown(stream_id, product_id, session_factory)
@@ -668,9 +847,9 @@ async def stream_socket(
                         active
                         and remaining is not None
                         and not state.sudden_death
-                        and remaining <= ANTI_SNIPING_WINDOW_SECONDS
+                        and remaining <= state.window_sec
                     ):
-                        state.ends_at = _aware(state.ends_at) + timedelta(seconds=ANTI_SNIPING_EXTENSION_SECONDS)
+                        state.ends_at = _aware(state.ends_at) + timedelta(seconds=state.ext_sec)
                         extended = True
                         # Persist the new deadline (server-authoritative).
                         db_ext = session_factory()
@@ -732,13 +911,447 @@ async def stream_socket(
                         "product_id": product_id,
                         "ends_at": state.ends_at_iso(),
                         "remaining_seconds": round(max(0.0, state.remaining()), 3),
-                        "extension_seconds": ANTI_SNIPING_EXTENSION_SECONDS,
+                        "extension_seconds": state.ext_sec,
+                        "window_seconds": state.window_sec,
                         "server_time": _server_time_ms(),
                     })
                 if ended_payload:
                     await manager.broadcast(stream_id, ended_payload)
                 feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
                 feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
+
+            # ------------------------------------------------------ cancel auction (seller, no winner/order)
+            elif mtype in ("cancel_auction", "cancel"):
+                try:
+                    product_id = int(msg.get("product_id") or 0)
+                except (TypeError, ValueError):
+                    await send_error("product_id must be an integer")
+                    continue
+                async with _stream_lock(stream_id):
+                    db = session_factory()
+                    try:
+                        stream = db.get(Stream, stream_id)
+                        product = db.get(Product, product_id)
+                        if product is None or product.stream_id != stream_id:
+                            await send_error("Product not found in this stream")
+                            continue
+                        if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
+                            await send_error("Only the stream's seller can cancel an auction")
+                            continue
+                        if product.status != ProductStatus.LIVE:
+                            await send_error("No auction is running on this item")
+                            continue
+                        from sqlalchemy import delete as _delete
+                        db.execute(_delete(Bid).where(Bid.product_id == product_id))
+                        product.status = ProductStatus.QUEUED
+                        product.current_price = product.starting_price
+                        product.auction_ends_at = None
+                        product.sudden_death = False
+                        db.commit()
+                        db.refresh(product)
+                        state = _auctions.pop(stream_id, None)
+                        if state is not None and state.task is not None:
+                            state.task.cancel()
+                        payload = {"type": "auction:cancelled", "product_id": product_id, "server_time": _server_time_ms()}
+                        store_payload = {"type": "store:updated", "product": product_payload(product), "server_time": _server_time_ms()}
+                    finally:
+                        db.close()
+                await manager.broadcast(stream_id, payload)
+                await manager.broadcast(stream_id, store_payload)
+                feed_manager.publish({"type": "product_updated", "product": store_payload["product"]})
+                feed_manager.publish(store_payload)
+
+            # ------------------------------------------------------ flash sale start/stop
+            elif mtype in ("flash_sale", "flash_start"):
+                try:
+                    product_id = int(msg.get("product_id") or 0)
+                    duration = float(msg.get("duration_seconds") or 300)
+                except (TypeError, ValueError):
+                    await send_error("product_id must be an integer")
+                    continue
+                duration = min(max(duration, 10.0), 3600.0)
+                async with _stream_lock(stream_id):
+                    db = session_factory()
+                    try:
+                        stream = db.get(Stream, stream_id)
+                        product = db.get(Product, product_id)
+                        if product is None or product.stream_id != stream_id:
+                            await send_error("Product not found in this stream")
+                            continue
+                        if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
+                            await send_error("Only the stream's seller can start a flash sale")
+                            continue
+                        if product.buy_now_price is None:
+                            await send_error("This item has no Buy It Now price to discount")
+                            continue
+                        price_raw = msg.get("price") or msg.get("flash_price")
+                        if price_raw is not None:
+                            try:
+                                flash_price = Decimal(str(price_raw))
+                            except (InvalidOperation, ValueError):
+                                await send_error("flash price must be a number")
+                                continue
+                        elif msg.get("percent") is not None:
+                            try:
+                                pct = Decimal(str(msg.get("percent")))
+                            except (InvalidOperation, ValueError):
+                                await send_error("percent must be a number")
+                                continue
+                            flash_price = (product.buy_now_price * (Decimal("100") - pct) / Decimal("100")).quantize(Decimal("0.01"))
+                        else:
+                            await send_error("Send a flash price or a discount percent")
+                            continue
+                        if flash_price <= 0 or flash_price >= product.buy_now_price:
+                            await send_error("Flash price must be below the regular price")
+                            continue
+                        product.flash_sale = True
+                        product.flash_price = flash_price
+                        product.flash_ends_at = datetime.now(timezone.utc) + timedelta(seconds=duration)
+                        db.commit()
+                        db.refresh(product)
+                        payload = {"type": "store:updated", "product": product_payload(product), "server_time": _server_time_ms()}
+                    finally:
+                        db.close()
+                await manager.broadcast(stream_id, payload)
+                feed_manager.publish({"type": "product_updated", "product": payload["product"]})
+                feed_manager.publish(payload)
+
+            elif mtype in ("flash_sale_stop", "flash_stop"):
+                try:
+                    product_id = int(msg.get("product_id") or 0)
+                except (TypeError, ValueError):
+                    await send_error("product_id must be an integer")
+                    continue
+                async with _stream_lock(stream_id):
+                    db = session_factory()
+                    try:
+                        stream = db.get(Stream, stream_id)
+                        product = db.get(Product, product_id)
+                        if product is None or product.stream_id != stream_id:
+                            await send_error("Product not found in this stream")
+                            continue
+                        if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
+                            await send_error("Only the stream's seller can stop a flash sale")
+                            continue
+                        product.flash_price = None
+                        product.flash_ends_at = None
+                        db.commit()
+                        db.refresh(product)
+                        payload = {"type": "store:updated", "product": product_payload(product), "server_time": _server_time_ms()}
+                    finally:
+                        db.close()
+                await manager.broadcast(stream_id, payload)
+                feed_manager.publish({"type": "product_updated", "product": payload["product"]})
+                feed_manager.publish(payload)
+
+            # ------------------------------------------------------ offers
+            elif mtype == "make_offer":
+                try:
+                    product_id = int(msg.get("product_id") or 0)
+                    amount = Decimal(str(msg.get("amount")))
+                except (TypeError, ValueError, InvalidOperation):
+                    await send_error("Make offer requires integer product_id and numeric amount")
+                    continue
+                async with _stream_lock(stream_id):
+                    db = session_factory()
+                    try:
+                        product = db.scalar(
+                            select(Product).where(Product.id == product_id).with_for_update()
+                        )
+                        if product is None or product.stream_id != stream_id:
+                            await send_error("Product not found in this stream")
+                            continue
+                        if product.seller_id == user.id:
+                            await send_error("Sellers cannot make offers on their own products")
+                            continue
+                        if (product.listing_type or "auction") != "buy_now" or not product.accept_offers:
+                            await send_error("This item does not accept offers")
+                            continue
+                        if product.stock <= 0 or product.status == ProductStatus.SOLD:
+                            await send_error("This item is out of stock")
+                            continue
+                        current_price = active_flash_price(product) or product.buy_now_price
+                        if amount <= 0 or (current_price is not None and amount >= current_price):
+                            await send_error("Offer must be below the Buy It Now price — use Buy Now instead")
+                            continue
+                        has_pm = db.scalar(
+                            select(PaymentMethod.id).where(PaymentMethod.user_id == user.id).limit(1)
+                        )
+                        if has_pm is None:
+                            await send_error("Save a payment method before making an offer")
+                            continue
+                        offer = Offer(
+                            product_id=product.id,
+                            stream_id=product.stream_id,
+                            buyer_id=user.id,
+                            seller_id=product.seller_id,
+                            amount=amount,
+                            status="pending",
+                        )
+                        db.add(offer)
+                        db.commit()
+                        db.refresh(offer)
+                        payload = {
+                            "type": "offer:created",
+                            "product_id": product_id,
+                            "offer": _offer_payload(offer, user.username),
+                            "server_time": _server_time_ms(),
+                        }
+                    finally:
+                        db.close()
+                await manager.broadcast(stream_id, payload)
+
+            elif mtype in ("accept_offer", "decline_offer"):
+                try:
+                    offer_id = int(msg.get("offer_id") or 0)
+                except (TypeError, ValueError):
+                    await send_error("offer_id must be an integer")
+                    continue
+                async with _stream_lock(stream_id):
+                    db = session_factory()
+                    try:
+                        offer = db.get(Offer, offer_id)
+                        if offer is None or offer.stream_id != stream_id:
+                            await send_error("Offer not found in this stream")
+                            continue
+                        if offer.seller_id != user.id or user.role != Role.SELLER:
+                            await send_error("Only the seller can accept or decline offers")
+                            continue
+                        if offer.status != "pending":
+                            await send_error("This offer is already decided")
+                            continue
+                        product = db.scalar(
+                            select(Product).where(Product.id == offer.product_id).with_for_update()
+                        )
+                        if mtype == "decline_offer":
+                            offer.status = "declined"
+                            db.commit()
+                            db.refresh(offer)
+                            payload = {"type": "offer:updated", "product_id": offer.product_id, "offer": _offer_payload(offer), "server_time": _server_time_ms()}
+                            extra = []
+                        else:
+                            if product is None or product.stock <= 0 or product.status == ProductStatus.SOLD:
+                                await send_error("This item is out of stock")
+                                continue
+                            product.stock -= 1
+                            if product.stock == 0:
+                                product.status = ProductStatus.SOLD
+                                product.closed_at = datetime.now(timezone.utc)
+                            order = Order(
+                                product_id=product.id,
+                                stream_id=product.stream_id,
+                                buyer_id=offer.buyer_id,
+                                seller_id=product.seller_id,
+                                bid_id=None,
+                                amount=offer.amount,
+                                status=OrderStatus.PENDING_PAYMENT,
+                            )
+                            db.add(order)
+                            offer.status = "accepted"
+                            db.commit()
+                            db.refresh(product)
+                            order = charge_winner(db, order)
+                            buyer_user = db.get(User, offer.buyer_id)
+                            payload = {"type": "offer:updated", "product_id": offer.product_id, "offer": _offer_payload(offer, buyer_user.username if buyer_user else None), "server_time": _server_time_ms()}
+                            extra = [
+                                {"type": "buy_now:claimed", "product_id": product.id, "buyer_id": offer.buyer_id, "username": buyer_user.username if buyer_user else None, "price": str(order.amount), "stock_remaining": product.stock, "order_id": order.id, "server_time": _server_time_ms()},
+                                {"type": "store:updated", "product": product_payload(product), "server_time": _server_time_ms()},
+                            ]
+                            feed_product = product_payload(product)
+                    finally:
+                        db.close()
+                await manager.broadcast(stream_id, payload)
+                for extra_payload in extra:
+                    await manager.broadcast(stream_id, extra_payload)
+                if mtype == "accept_offer":
+                    feed_manager.publish({"type": "product_updated", "product": feed_product})
+                    feed_manager.publish({"type": "store:updated", "product": feed_product})
+
+            # ------------------------------------------------------ giveaway
+            elif mtype == "giveaway_start":
+                try:
+                    product_id = int(msg.get("product_id") or 0)
+                    duration = float(msg.get("duration_seconds") or 30)
+                except (TypeError, ValueError):
+                    await send_error("product_id must be an integer")
+                    continue
+                duration = min(max(duration, 5.0), 600.0)
+                async with _stream_lock(stream_id):
+                    db = session_factory()
+                    try:
+                        stream = db.get(Stream, stream_id)
+                        product = db.get(Product, product_id)
+                        if product is None or product.stream_id != stream_id:
+                            await send_error("Product not found in this stream")
+                            continue
+                        if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
+                            await send_error("Only the stream's seller can start a giveaway")
+                            continue
+                        if (product.listing_type or "auction") != "giveaway":
+                            await send_error("This is not a giveaway item")
+                            continue
+                        if product.status in (ProductStatus.SOLD, ProductStatus.CANCELLED):
+                            await send_error("This item is already closed")
+                            continue
+                        if product.stock <= 0:
+                            await send_error("This item is out of stock")
+                            continue
+                        product.status = ProductStatus.PINNED
+                        product.auction_ends_at = None
+                        db.commit()
+                        db.refresh(product)
+                        old_gw = _giveaways.pop(stream_id, None)
+                        if old_gw is not None and old_gw.get("task") is not None:
+                            old_gw["task"].cancel()
+                        ends_at = datetime.now(timezone.utc) + timedelta(seconds=duration)
+                        task = asyncio.create_task(_giveaway_countdown(stream_id, product_id, session_factory))
+                        _giveaways[stream_id] = {"product_id": product_id, "ends_at": ends_at, "task": task}
+                        payload = {
+                            "type": "giveaway:started",
+                            "product_id": product_id,
+                            "ends_at": ends_at.isoformat(),
+                            "duration_seconds": duration,
+                            "entrants_count": 0,
+                            "server_time": _server_time_ms(),
+                        }
+                    finally:
+                        db.close()
+                await manager.broadcast(stream_id, payload)
+
+            elif mtype == "giveaway_enter":
+                try:
+                    product_id = int(msg.get("product_id") or 0)
+                except (TypeError, ValueError):
+                    await send_error("product_id must be an integer")
+                    continue
+                gw = _giveaways.get(stream_id)
+                if gw is None or gw["product_id"] != product_id:
+                    await send_error("No giveaway is running for this item")
+                    continue
+                db = session_factory()
+                try:
+                    product = db.get(Product, product_id)
+                    if product is not None and product.seller_id == user.id:
+                        await send_error("Sellers cannot enter their own giveaway")
+                        continue
+                    entry = GiveawayEntry(product_id=product_id, stream_id=stream_id, user_id=user.id)
+                    db.add(entry)
+                    try:
+                        db.commit()
+                    except Exception:
+                        db.rollback()
+                        await send_error("You have already entered this giveaway")
+                        continue
+                    from sqlalchemy import func as _f2
+                    count = db.scalar(select(_f2.count(GiveawayEntry.id)).where(GiveawayEntry.product_id == product_id)) or 0
+                finally:
+                    db.close()
+                await manager.broadcast(stream_id, {
+                    "type": "giveaway:entered",
+                    "product_id": product_id,
+                    "user_id": user.id,
+                    "username": user.username,
+                    "entrants_count": count,
+                    "server_time": _server_time_ms(),
+                })
+
+            elif mtype == "giveaway_cancel":
+                try:
+                    product_id = int(msg.get("product_id") or 0)
+                except (TypeError, ValueError):
+                    await send_error("product_id must be an integer")
+                    continue
+                async with _stream_lock(stream_id):
+                    db = session_factory()
+                    try:
+                        stream = db.get(Stream, stream_id)
+                        product = db.get(Product, product_id)
+                        if product is None or product.stream_id != stream_id:
+                            await send_error("Product not found in this stream")
+                            continue
+                        if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
+                            await send_error("Only the stream's seller can cancel a giveaway")
+                            continue
+                        gw = _giveaways.pop(stream_id, None)
+                        if gw is not None and gw.get("task") is not None:
+                            gw["task"].cancel()
+                        if product.status == ProductStatus.PINNED:
+                            product.status = ProductStatus.QUEUED
+                            db.commit()
+                        payload = {"type": "giveaway:cancelled", "product_id": product_id, "server_time": _server_time_ms()}
+                    finally:
+                        db.close()
+                await manager.broadcast(stream_id, payload)
+
+            # ------------------------------------------------------ chat settings (seller)
+            elif mtype in ("chat_toggle", "slow_mode"):
+                enabled = bool(msg.get("enabled", True))
+                db = session_factory()
+                try:
+                    stream = db.get(Stream, stream_id)
+                    if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
+                        await send_error("Only the stream's seller can change chat settings")
+                        continue
+                finally:
+                    db.close()
+                if mtype == "chat_toggle":
+                    if enabled:
+                        _chat_disabled.discard(stream_id)
+                    else:
+                        _chat_disabled.add(stream_id)
+                else:
+                    if enabled:
+                        _slow_mode.add(stream_id)
+                    else:
+                        _slow_mode.discard(stream_id)
+                await manager.broadcast(stream_id, {
+                    "type": "chat:settings",
+                    "chat_enabled": stream_id not in _chat_disabled,
+                    "slow_mode": stream_id in _slow_mode,
+                    "server_time": _server_time_ms(),
+                })
+
+            # ------------------------------------------------------ end show (seller)
+            elif mtype == "end_show":
+                async with _stream_lock(stream_id):
+                    db = session_factory()
+                    try:
+                        stream = db.get(Stream, stream_id)
+                        if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
+                            await send_error("Only the stream's seller can end the show")
+                            continue
+                        state = _auctions.pop(stream_id, None)
+                        if state is not None:
+                            if state.task is not None:
+                                state.task.cancel()
+                            running = db.get(Product, state.product_id)
+                            if running is not None and running.status == ProductStatus.LIVE:
+                                from sqlalchemy import delete as _del2
+                                db.execute(_del2(Bid).where(Bid.product_id == running.id))
+                                running.status = ProductStatus.QUEUED
+                                running.current_price = running.starting_price
+                                running.auction_ends_at = None
+                                running.sudden_death = False
+                        gw = _giveaways.pop(stream_id, None)
+                        if gw is not None and gw.get("task") is not None:
+                            gw["task"].cancel()
+                            gw_product = db.get(Product, gw["product_id"])
+                            if gw_product is not None and gw_product.status == ProductStatus.PINNED:
+                                gw_product.status = ProductStatus.QUEUED
+                        stream_products = db.scalars(select(Product).where(Product.stream_id == stream_id)).all()
+                        for sp in stream_products:
+                            sp.flash_price = None
+                            sp.flash_ends_at = None
+                        stream.status = StreamStatus.ENDED
+                        stream.ended_at = datetime.now(timezone.utc)
+                        stream.viewer_count = 0
+                        db.commit()
+                        payload = {"type": "show:ended", "stream_id": stream_id, "server_time": _server_time_ms()}
+                    finally:
+                        db.close()
+                await manager.broadcast(stream_id, payload)
+                feed_manager.publish({"type": "stream_updated", "stream": {"id": stream_id, "status": "ended"}})
+
 
             # ------------------------------------------------------ buy it now (fixed price)
             elif mtype in ("buy_now", "buy_it_now", "purchase"):
@@ -781,7 +1394,7 @@ async def stream_socket(
                             buyer_id=user.id,
                             seller_id=product.seller_id,
                             bid_id=None,
-                            amount=product.buy_now_price,
+                            amount=active_flash_price(product) or product.buy_now_price,
                             status=OrderStatus.PENDING_PAYMENT,
                         )
                         db.add(order)
@@ -793,7 +1406,7 @@ async def stream_socket(
                             "product_id": product.id,
                             "buyer_id": user.id,
                             "username": user.username,
-                            "price": str(product.buy_now_price),
+                            "price": str(order.amount),
                             "stock_remaining": product.stock,
                             "order_id": order.id,
                             "server_time": _server_time_ms(),
@@ -812,3 +1425,4 @@ async def stream_socket(
         pass
     finally:
         manager.disconnect(stream_id, websocket)
+        await _broadcast_viewer_count(stream_id, session_factory)

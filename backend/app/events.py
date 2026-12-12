@@ -46,6 +46,11 @@ def product_payload(product) -> dict:
         "min_increment": str(product.min_increment) if getattr(product, "min_increment", None) is not None else None,
         "auction_ends_at": product.auction_ends_at.isoformat() if getattr(product, "auction_ends_at", None) else None,
         "sudden_death": bool(getattr(product, "sudden_death", False)),
+        "allow_pre_bids": bool(getattr(product, "allow_pre_bids", False)),
+        "accept_offers": bool(getattr(product, "accept_offers", False)),
+        "flash_sale": bool(getattr(product, "flash_sale", False)),
+        "flash_price": str(product.flash_price) if getattr(product, "flash_price", None) is not None else None,
+        "flash_ends_at": product.flash_ends_at.isoformat() if getattr(product, "flash_ends_at", None) else None,
     }
 
 

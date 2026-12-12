@@ -1,3 +1,11 @@
+
+def recv(conn):
+    while True:
+        m = conn.receive_json()
+        if m.get("type") != "viewer:count":
+            return m
+
+
 """Payments tests: saved payment methods + automatic winner charging.
 
 Runs against the fake Stripe gateway (no STRIPE_SECRET_KEY set), which
@@ -119,9 +127,9 @@ def test_bid_requires_saved_payment_method(client, seller):
     assert "payment method" in r.json()["detail"].lower()
 
     with client.websocket_connect(f"/ws/stream/{product['stream_id']}?token={tok}") as conn:
-        assert conn.receive_json()["type"] == "connected"
+        assert recv(conn)["type"] == "connected"
         conn.send_json({"type": "place_bid", "product_id": pid, "amount": "120"})
-        err = conn.receive_json()
+        err = recv(conn)
         assert err["type"] == "error" and "payment method" in err["detail"].lower()
 
     save_pm(client, tok, "pm_card_visa")
@@ -194,14 +202,14 @@ def test_ws_buy_now_auto_charges(client, seller):
 
     with client.websocket_connect(f"/ws/stream/{stream['id']}?token={seller_tok}") as sconn, \
          client.websocket_connect(f"/ws/stream/{stream['id']}?token={tok}") as bconn:
-        sconn.receive_json(); bconn.receive_json()
+        recv(sconn); recv(bconn)
         sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 30})
-        assert sconn.receive_json()["type"] == "auction:started"
-        assert bconn.receive_json()["type"] == "auction:started"
+        assert recv(sconn)["type"] == "auction:started"
+        assert recv(bconn)["type"] == "auction:started"
         bconn.send_json({"type": "place_bid", "product_id": pid, "amount": "200"})
-        placed = bconn.receive_json()
+        placed = recv(bconn)
         assert placed["type"] == "bid:placed"
-        ended = bconn.receive_json()
+        ended = recv(bconn)
         assert ended["type"] == "auction:ended" and ended["status"] == "sold"
         assert ended["winner_id"] == buyer["id"] and ended["order_id"] is not None
         order_id = ended["order_id"]
