@@ -930,6 +930,130 @@ export default function App() {
     window.scrollTo({ top: 0 });
   };
 
+  // ---- Swipe-to-go-back (mobile) ----
+  // Live room: swipe right anywhere leaves the room (seller -> Seller Hub,
+  // buyer -> Home). Other screens: edge swipe from the left goes back one
+  // level. Home: swipe twice within 2.5s to exit — one accidental swipe
+  // only shows a hint. The physical/browser back button gets the same
+  // treatment via a history guard entry (mobile/standalone only).
+  const [exitSplash, setExitSplash] = useState(false);
+  const exitArmedAtRef = useRef(0);
+  const exitingRef = useRef(false);
+  const navRef = useRef({
+    view, openRoomId, authOpen, hasProduct: !!productLot, sellMenuOpen,
+    isSeller: user?.role === 'seller',
+    roomIsMine: !!openRoom && !!user?.id && openRoom.backendSellerId === user.id,
+    roomLive: openRoom?.streamStatus === 'live',
+  });
+  navRef.current = {
+    view, openRoomId, authOpen, hasProduct: !!productLot, sellMenuOpen,
+    isSeller: user?.role === 'seller',
+    roomIsMine: !!openRoom && !!user?.id && openRoom.backendSellerId === user.id,
+    roomLive: openRoom?.streamStatus === 'live',
+  };
+  const swipeBackNavigate = (): boolean => {
+    const n = navRef.current;
+    if (n.authOpen) return false;
+    if (n.hasProduct) { setProductLot(null); return true; }
+    if (n.sellMenuOpen) { setSellMenuOpen(false); return true; }
+    if (n.openRoomId) {
+      if (n.roomIsMine) {
+        go('dashboard');
+        if (n.roomLive) setToast('👀 You are still LIVE — reopen your show any time from Seller Hub.');
+      } else {
+        go('home');
+      }
+      return true;
+    }
+    switch (n.view) {
+      case 'prelive':
+      case 'rehearsal':
+        go('scheduleshow');
+        return true;
+      case 'createlisting':
+      case 'inventory':
+      case 'scheduleshow':
+      case 'showdetail':
+      case 'showsummary':
+        go(n.isSeller ? 'dashboard' : 'home');
+        return true;
+      case 'home':
+        return false;
+      default:
+        go('home');
+        return true;
+    }
+  };
+  const attemptExitApp = () => {
+    exitingRef.current = true;
+    exitArmedAtRef.current = 0;
+    setExitSplash(true);
+    window.setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 350);
+    window.setTimeout(() => { try { window.history.back(); } catch { /* ignore */ } }, 750);
+  };
+  const handleHomeSwipeBack = () => {
+    const now = Date.now();
+    if (now - exitArmedAtRef.current < 2500) {
+      attemptExitApp();
+    } else {
+      exitArmedAtRef.current = now;
+      setToast('Swipe again to exit 👋');
+    }
+  };
+  const askInnerSheetsToClose = (): boolean => {
+    const ev = new CustomEvent('bidlive-swipe-back', { cancelable: true });
+    window.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+  useEffect(() => {
+    let start: { x: number; y: number; t: number; id: number } | null = null;
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) { start = null; return; }
+      const t = e.changedTouches[0];
+      if (t) start = { x: t.clientX, y: t.clientY, t: Date.now(), id: t.identifier };
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (!start) return;
+      const s = start;
+      start = null;
+      const t = Array.from(e.changedTouches).find((x) => x.identifier === s.id);
+      if (!t) return;
+      const dx = t.clientX - s.x;
+      const dy = Math.abs(t.clientY - s.y);
+      if (Date.now() - s.t > 800 || dy > 70) return;
+      const inRoom = !!navRef.current.openRoomId;
+      // Live room: swipe right anywhere. Everywhere else: left-edge swipe
+      // only, so horizontal tile/category rows keep scrolling normally.
+      if (inRoom ? dx < 80 : s.x > 36 || dx < 60) return;
+      if (askInnerSheetsToClose()) return;
+      const n = navRef.current;
+      if (n.openRoomId || n.view !== 'home') swipeBackNavigate();
+      else handleHomeSwipeBack();
+    };
+    window.addEventListener('touchstart', onStart, { passive: true });
+    window.addEventListener('touchend', onEnd, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onStart);
+      window.removeEventListener('touchend', onEnd);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (!(isMobileBrowser || isStandalone)) return;
+    if (!window.history.state?.bidliveGuard) window.history.pushState({ bidliveGuard: true }, '');
+    const onPop = () => {
+      if (exitingRef.current) return; // intentional exit in progress
+      window.history.pushState({ bidliveGuard: true }, '');
+      if (askInnerSheetsToClose()) return;
+      const n = navRef.current;
+      if (n.openRoomId || n.view !== 'home') swipeBackNavigate();
+      else handleHomeSwipeBack();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const actionableOrders = backendOrders.filter(
     (o) =>
       (o.buyerId === user?.id && o.status === 'Awaiting payment') ||
@@ -1426,6 +1550,16 @@ export default function App() {
         <ProductModal lot={productLot} onClose={() => setProductLot(null)} />
       )}
 
+      {exitSplash && (
+        <div className="exit-splash" role="dialog" aria-label="App closing">
+          <div className="exit-splash-card">
+            <span className="exit-splash-logo" aria-hidden>w</span>
+            <strong>See you soon 👋</strong>
+            <p className="muted small">Closing the app…</p>
+            <button className="btn yellow" onClick={() => { exitingRef.current = false; setExitSplash(false); }}>Reopen app</button>
+          </div>
+        </div>
+      )}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   );
@@ -2208,6 +2342,29 @@ function LiveRoom(props: {
   const msgKey = (m: { user: string; text: string; at?: string }) => `${m.user}|${m.text}|${m.at ?? ''}`;
   const elapsedSec = room.startedAt ? Math.max(0, Math.floor((nowTick - Date.parse(room.startedAt)) / 1000)) : 0;
   const visibleChat = room.chat.filter((m) => !hiddenMsgs.includes(msgKey(m)) && !mutedUsers.includes(m.user));
+  // Swipe/back closes an open sheet or confirm first; only then does the
+  // app-level handler leave the live room.
+  useEffect(() => {
+    const onSwipeBack = (e: Event) => {
+      if (checkoutOpen) {
+        setCheckoutOpen(false);
+        pendingActionRef.current = null;
+        e.preventDefault();
+      } else if (storeOpen) {
+        setStoreOpen(false);
+        e.preventDefault();
+      } else if (endConfirm || cancelConfirm) {
+        setEndConfirm(false);
+        setCancelConfirm(false);
+        e.preventDefault();
+      } else if (selectedMsg) {
+        setSelectedMsg(null);
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('bidlive-swipe-back', onSwipeBack);
+    return () => window.removeEventListener('bidlive-swipe-back', onSwipeBack);
+  }, [checkoutOpen, storeOpen, endConfirm, cancelConfirm, selectedMsg]);
 
   return (
     <main className="room">
