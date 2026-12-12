@@ -931,12 +931,11 @@ export default function App() {
   };
 
   // ---- Swipe-to-go-back (mobile) ----
-  // Live room: swipe right anywhere leaves the room (seller -> Seller Hub,
-  // buyer -> Home). Other screens: edge swipe from the left goes back one
-  // level. Home: swipe twice within 2.5s to exit — one accidental swipe
-  // only shows a hint. The physical/browser back button gets the same
-  // treatment via a history guard entry (mobile/standalone only).
-  const [exitSplash, setExitSplash] = useState(false);
+  // Swipe right anywhere: live room leaves on the first swipe (seller ->
+  // Seller Hub, buyer -> Home), other screens go back one level, and Home
+  // exits on the second quick swipe (the first only shows a hint). The
+  // physical/browser back button gets the same treatment via a history
+  // guard entry (mobile/standalone only).
   const exitArmedAtRef = useRef(0);
   const exitingRef = useRef(false);
   const navRef = useRef({
@@ -987,13 +986,12 @@ export default function App() {
   const attemptExitApp = () => {
     exitingRef.current = true;
     exitArmedAtRef.current = 0;
-    setExitSplash(true);
-    window.setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 350);
-    window.setTimeout(() => { try { window.history.back(); } catch { /* ignore */ } }, 750);
+    try { window.close(); } catch { /* ignore */ }
+    try { window.history.back(); } catch { /* ignore */ }
   };
   const handleHomeSwipeBack = () => {
     const now = Date.now();
-    if (now - exitArmedAtRef.current < 2500) {
+    if (now - exitArmedAtRef.current < 3000) {
       attemptExitApp();
     } else {
       exitArmedAtRef.current = now;
@@ -1021,10 +1019,9 @@ export default function App() {
       const dx = t.clientX - s.x;
       const dy = Math.abs(t.clientY - s.y);
       if (Date.now() - s.t > 800 || dy > 70) return;
-      const inRoom = !!navRef.current.openRoomId;
-      // Live room: swipe right anywhere. Everywhere else: left-edge swipe
-      // only, so horizontal tile/category rows keep scrolling normally.
-      if (inRoom ? dx < 80 : s.x > 36 || dx < 60) return;
+      // Swipe right anywhere counts: live room leaves on one swipe,
+      // Home exits on two quick swipes, other screens go back one level.
+      if (dx < 70) return;
       if (askInnerSheetsToClose()) return;
       const n = navRef.current;
       if (n.openRoomId || n.view !== 'home') swipeBackNavigate();
@@ -1550,16 +1547,6 @@ export default function App() {
         <ProductModal lot={productLot} onClose={() => setProductLot(null)} />
       )}
 
-      {exitSplash && (
-        <div className="exit-splash" role="dialog" aria-label="App closing">
-          <div className="exit-splash-card">
-            <span className="exit-splash-logo" aria-hidden>w</span>
-            <strong>See you soon 👋</strong>
-            <p className="muted small">Closing the app…</p>
-            <button className="btn yellow" onClick={() => { exitingRef.current = false; setExitSplash(false); }}>Reopen app</button>
-          </div>
-        </div>
-      )}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   );
