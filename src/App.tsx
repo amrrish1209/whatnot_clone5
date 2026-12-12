@@ -2477,15 +2477,6 @@ function LiveRoom(props: {
           </form>
         </section>
           <div className="right-rail">
-            <button type="button" className="rail-btn" onClick={() => props.notify('More actions are coming soon to this demo room.')} aria-label="More">
-              <span className="rail-icon" aria-hidden>•••</span><span>More</span>
-            </button>
-            <button type="button" className="rail-btn" onClick={() => props.notify('🎬 Clips are not available in this demo yet.')} aria-label="Clip">
-              <span className="rail-icon" aria-hidden>🎬</span><span>Clip</span>
-            </button>
-            <button type="button" className="rail-btn" onClick={() => props.notify('🚀 Boost is not available in this demo yet.')} aria-label="Boost">
-              <span className="rail-icon" aria-hidden>🚀</span><span>Boost</span>
-            </button>
             <button
               type="button"
               className="rail-btn"
