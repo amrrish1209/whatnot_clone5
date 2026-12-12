@@ -534,6 +534,12 @@ export default function App() {
     try {
       const stream = await apiJson<ApiStream>('/streams', { method: 'POST', body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles' }, token });
       await apiJson(`/streams/${stream.id}/status`, { method: 'PATCH', body: { status: 'live' }, token }).catch(() => {});
+      // Carry the Pre-Live camera choice into this show's room (the room
+      // reads `stage-mode-<streamId>` on mount, before it first renders).
+      try {
+        const pref = sessionStorage.getItem('bidlive-stage-mode-pref');
+        if (pref === 'camera' || pref === 'image') sessionStorage.setItem(`stage-mode-${stream.id}`, pref);
+      } catch { /* ignore */ }
       const created: Record<string, number> = {};
       for (const lid of show.listingIds) {
         const listing = sellerStore.listings.find((l) => l.id === lid);
@@ -1906,7 +1912,10 @@ function LiveRoom(props: {
   // switching items must never turn the seller's camera off.
   const [stageMode, setStageMode] = useState<'image' | 'camera'>(() => {
     try {
-      return sessionStorage.getItem(`stage-mode-${room.backendId}`) === 'camera' ? 'camera' : 'image';
+      const stored = sessionStorage.getItem(`stage-mode-${room.backendId}`);
+      if (stored === 'camera' || stored === 'image') return stored;
+      // New show: honour the Pre-Live check camera choice.
+      return sessionStorage.getItem('bidlive-stage-mode-pref') === 'camera' ? 'camera' : 'image';
     } catch {
       return 'image';
     }
@@ -2397,6 +2406,11 @@ function LiveRoom(props: {
               fallback={null}
             />
           </Suspense>
+          {isOwner && stageMode === 'image' && !showEnded && (
+            <button type="button" className="btn yellow camera-on-cta" onClick={() => setStageMode('camera')}>
+              🎥 Turn camera ON
+            </button>
+          )}
           {lot.backendStatus === 'live' && !lot.sold && (
             <>
               <div className="watch-earn" aria-hidden>
