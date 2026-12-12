@@ -4,7 +4,7 @@
  * Device-local data lives in seller-store.ts; publishing into a live
  * backend show is delegated to App via callbacks.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ALL_CATEGORY_NAMES, fmt } from './data';
 import {
   CONDITIONS,
@@ -824,7 +824,8 @@ export function ScheduleShowPage(props: {
   initialStep?: number;
   liveStreamIds: number[];
   onCreateQuality: (showId: string) => void;
-  onGoLive: (show: ScheduledShow) => Promise<void>;
+  onPreLive: (showId: string) => void;
+  onRehearse: (showId: string) => void;
   onViewShow: (showId: string) => void;
   onDoneHub: () => void;
   notify: (m: string) => void;
@@ -972,10 +973,7 @@ export function ScheduleShowPage(props: {
     props.notify('Duplicated as a draft with no date — pick a new date to schedule it.');
     setListTab('drafts');
   };
-  const goLive = async (s: ScheduledShow) => {
-    const saved = props.store.shows.find((x) => x.id === s.id) ?? s;
-    await props.onGoLive(saved);
-  };
+  const goLive = (s: ScheduledShow) => props.onPreLive(s.id);
   const bucket = (s: ScheduledShow) => props.liveStreamIds.includes(s.streamId ?? -1) || s.status === 'live' ? 'live' as const : s.status === 'draft' ? 'drafts' as const : showBucket(s, props.liveStreamIds) === 'past' ? 'past' as const : 'upcoming' as const;
   const allShows = props.store.shows;
   const tabCounts = {
@@ -1248,7 +1246,8 @@ export function ScheduleShowPage(props: {
                   <button className="btn ghost small" onClick={() => { setForm({ ...s, tags: [...(s.tags || [])], listingIds: [...s.listingIds] }); setStep(1); window.scrollTo({ top: 0 }); }}>Edit</button>
                   <button className="btn ghost small" onClick={() => { setForm({ ...s, tags: [...(s.tags || [])], listingIds: [...s.listingIds] }); setStep(3); window.scrollTo({ top: 0 }); }}>Add Products</button>
                   <button className="btn ghost small" onClick={() => duplicateShow(s)}>Duplicate</button>
-                  {bucket(s) !== 'live' && <button className="btn yellow small" onClick={() => void goLive(s)}>🔴 Go Live</button>}
+                  {bucket(s) !== 'live' && <button className="btn yellow small" onClick={() => goLive(s)}>🔴 Go Live</button>}
+                  {bucket(s) !== 'live' && bucket(s) !== 'past' && <button className="btn ghost small" onClick={() => props.onRehearse(s.id)}>🎬 Rehearse</button>}
                   {isDraft ? (
                     <button className="btn ghost small danger" onClick={() => { if (confirmId === s.id) cancelShow(s.id); else { setConfirmId(s.id); props.notify('Tap Delete again to confirm.'); } }}>{confirmId === s.id ? 'Confirm Delete?' : 'Delete Draft'}</button>
                   ) : bucket(s) !== 'past' && (
@@ -1275,7 +1274,8 @@ export function ShowDetailPage(props: {
   onToggleBookmark: () => void;
   onEdit: (step?: number) => void;
   onCancel: () => void;
-  onGoLive: (show: ScheduledShow) => Promise<void>;
+  onPreLive: (showId: string) => void;
+  onRehearse?: (showId: string) => void;
   onBuyListing: (l: Listing) => void;
   onBack: () => void;
   notify: (m: string) => void;
@@ -1301,7 +1301,8 @@ export function ShowDetailPage(props: {
       )}
       {props.isOwner && (
         <div className="success-actions">
-          <button className="btn yellow big full" onClick={() => void props.onGoLive(show)}>🔴 Go Live Now</button>
+          <button className="btn yellow big full" onClick={() => props.onPreLive(show.id)}>🔴 Go Live Now</button>
+          {props.onRehearse && <button className="btn ghost big full" onClick={() => props.onRehearse!(show.id)}>🎬 Rehearse (practice — not live)</button>}
           <button className="btn primary big full" onClick={() => props.onEdit(1)}>Edit Show</button>
           <button className="btn ghost big full" onClick={() => props.onEdit(3)}>Add Products</button>
           <button className="btn ghost big full danger" onClick={() => { if (confirmCancel) props.onCancel(); else { setConfirmCancel(true); props.notify('Tap Cancel again to confirm — products stay in Inventory.'); } }}>{confirmCancel ? 'Confirm Cancel Show?' : 'Cancel Show'}</button>
@@ -1405,6 +1406,402 @@ export function ProfileShopPage(props: {
         </div>
       ))}
       {preview && <ListingPreviewModal listing={preview} sellerName={props.sellerName} onClose={() => setPreview(null)} onBuy={(l) => props.onBuyListing(l)} />}
+    </main>
+  );
+}
+
+
+/* --------------------------- Pre-Live Check --------------------------- */
+
+export function PreLivePage(props: {
+  show: ScheduledShow;
+  listings: Listing[];
+  sellerName: string;
+  onStart: () => void;
+  onBack: () => void;
+  notify: (m: string) => void;
+}) {
+  const { show } = props;
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [camOn, setCamOn] = useState(true);
+  const [micOn, setMicOn] = useState(true);
+  const [camReady, setCamReady] = useState(false);
+  const [confirmStart, setConfirmStart] = useState(false);
+  const counts = {
+    auction: props.listings.filter((l) => l.format === 'auction').length,
+    buy_now: props.listings.filter((l) => l.format === 'buy_now').length,
+    giveaway: props.listings.filter((l) => l.format === 'giveaway').length,
+  };
+  const checkCamera = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+      setCamReady(true);
+    } catch {
+      setCamReady(false);
+      props.notify('Camera/mic unavailable on this device — you can still go live with the placeholder stage.');
+    }
+  };
+  useEffect(() => () => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+  }, []);
+  const toggleTrack = (kind: 'audio' | 'video', on: boolean) => {
+    streamRef.current?.getTracks().filter((t) => t.kind === kind).forEach((t) => { t.enabled = on; });
+  };
+  return (
+    <main className="hub-page">
+      <button className="linkbtn back" onClick={props.onBack}>← Back</button>
+      <h1 className="hub-title">Pre-live check</h1>
+      <section className="form-card">
+        <div className="prelive-video">
+          <video ref={videoRef} playsInline muted autoPlay className={camReady && camOn ? '' : 'prelive-video-off'} />
+          {(!camReady || !camOn) && (
+            <span className="media-fallback prelive-placeholder" aria-hidden>
+              {show.thumbnailUrl ? <img src={show.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : emojiFor(show.category)}
+              <small>{camReady ? 'Camera off' : 'Camera preview unavailable'}</small>
+            </span>
+          )}
+          <span className="live-pill prelive-live-badge">🔴 LIVE when you start</span>
+        </div>
+        <div className="dock-row">
+          <button type="button" className="btn ghost small" onClick={() => void checkCamera()}>📷 Check camera/mic</button>
+          <button type="button" className={'btn small' + (camOn ? ' primary' : ' ghost')} onClick={() => { const v = !camOn; setCamOn(v); toggleTrack('video', v); }}>{camOn ? '🎥 Camera ON' : '🎥 Camera OFF'}</button>
+          <button type="button" className={'btn small' + (micOn ? ' primary' : ' ghost')} onClick={() => { const v = !micOn; setMicOn(v); toggleTrack('audio', v); }}>{micOn ? '🎤 Mic ON' : '🎤 Mic OFF'}</button>
+        </div>
+      </section>
+      <section className="form-card">
+        <div className="review-preview" style={{ cursor: 'default' }}>
+          <span className="inv-thumb">{show.thumbnailUrl ? <img src={show.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <span className="media-fallback" aria-hidden>{emojiFor(show.category)}</span>}</span>
+          <span className="inv-meta">
+            <strong className="inv-title">{show.title}</strong>
+            <span className="muted small">{show.category} · {formatShowDateTime(show.dateTime, show.timezone)}</span>
+            <span className="muted small">by {props.sellerName} · {show.visibility === 'public' ? 'Public' : 'Followers Only'}{show.combinedShipping ? ' · Combined shipping' : ''}</span>
+          </span>
+        </div>
+        <ul className="specs">
+          <li><span>Products</span><strong>{props.listings.length} (🔨 {counts.auction} · 🛍️ {counts.buy_now} · 🎁 {counts.giveaway})</strong></li>
+          <li><span>Shipping</span><strong>{show.shippingProfileId ? 'Profile selected' : 'Default profile'}</strong></li>
+          <li><span>Camera</span><strong>{camReady ? (camOn ? 'Ready' : 'Off') : 'Not checked / unavailable'}</strong></li>
+        </ul>
+        {props.listings.length === 0 && <p className="warning-box" role="alert">⚠️ This show has no products yet — you can go live and add lots from the queue.</p>}
+      </section>
+      <div className="success-actions">
+        <button className="btn yellow big full" onClick={() => { if (!confirmStart) { setConfirmStart(true); return; } props.onStart(); }}>
+          {confirmStart ? 'Confirm — Start Show 🔴' : 'Start Show / Go Live'}
+        </button>
+        <button className="btn ghost big full" onClick={props.onBack}>Back</button>
+      </div>
+    </main>
+  );
+}
+
+/* ------------------------------- Rehearsal ------------------------------- */
+
+type SimBid = { user: string; amount: number };
+const MOCK_VIEWERS = ['collector_k', 'maya.j', 'retro_fan88', 'grail_hunter', 'sneaker_mia', 'watchguy_uk'];
+const incr = (price: number) => (price < 20 ? 1 : price < 100 ? 2 : price < 300 ? 5 : 10);
+
+export function RehearsalPage(props: {
+  show: ScheduledShow;
+  listings: Listing[];
+  sellerName: string;
+  onExit: () => void;
+  notify: (m: string) => void;
+}) {
+  const [camOn, setCamOn] = useState(true);
+  const [micOn, setMicOn] = useState(true);
+  const [camChecked, setCamChecked] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const [phase, setPhase] = useState<'idle' | 'pinned' | 'live' | 'ended'>('idle');
+  const [durationSel, setDurationSel] = useState(30);
+  const [customDur, setCustomDur] = useState('45');
+  const [sudden, setSudden] = useState(false);
+  const [endsAtMs, setEndsAtMs] = useState<number | null>(null);
+  const [remaining, setRemaining] = useState<number | null>(null);
+  const [currentBid, setCurrentBid] = useState(0);
+  const [highBidder, setHighBidder] = useState<string | null>(null);
+  const [bidCount, setBidCount] = useState(0);
+  const [bids, setBids] = useState<SimBid[]>([]);
+  const [viewers, setViewers] = useState(3);
+  const [chat, setChat] = useState<{ user: string; text: string; sys?: boolean }[]>([
+    { user: 'System', text: 'Rehearsal started — simulated viewers joined. Nothing here is real.', sys: true },
+  ]);
+  const [chatText, setChatText] = useState('');
+  const [checklist, setChecklist] = useState({ camera: false, pinned: false, started: false, sawBid: false, ended: false });
+  const pinned = props.listings.find((l) => l.id === pinnedId) || null;
+  const endsRef = useRef<number | null>(null);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const suddenRef = useRef(sudden);
+  suddenRef.current = sudden;
+  const pushChat = (user: string, text: string, sys = false) => setChat((prev) => [...prev.slice(-60), { user, text, sys }]);
+
+  const checkCamera = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      streamRef.current = stream;
+      if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => {}); }
+    } catch { /* mock preview below */ }
+    setChecklist((c) => ({ ...c, camera: true }));
+    props.notify('Camera/mic check done (mock if no device camera).');
+  };
+  useEffect(() => () => { streamRef.current?.getTracks().forEach((t) => t.stop()); }, []);
+
+  // Countdown derived from endsAt (drift-free)
+  useEffect(() => {
+    if (endsAtMs === null) return;
+    endsRef.current = endsAtMs;
+    const tick = () => {
+      const left = Math.max(0, (endsAtMs - Date.now()) / 1000);
+      setRemaining(left);
+      if (left <= 0 && phaseRef.current === 'live') {
+        setPhase('ended');
+        setChecklist((c) => ({ ...c, ended: true }));
+        pushChat('System', currentBid > 0 ? `Practice auction ended — simulated winner @${highBidder} at £${currentBid}. No real order was created.` : 'Practice auction ended with no bids — item passed. No real order was created.', true);
+      }
+    };
+    tick();
+    const iv = setInterval(tick, 200);
+    return () => clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endsAtMs]);
+
+  // Simulated viewers + chat + bids (rehearsal only, always simulated here)
+  useEffect(() => {
+    const viewerIv = setInterval(() => {
+      setViewers((v) => Math.max(1, v + (Math.random() > 0.5 ? 1 : -1)));
+    }, 5000);
+    const chatIv = setInterval(() => {
+      const user = MOCK_VIEWERS[Math.floor(Math.random() * MOCK_VIEWERS.length)];
+      const lines = ['Great item!', 'How much for shipping?', 'Been waiting for this one 🔥', 'Is this still available?', 'Love this show!', 'What condition is it in?'];
+      pushChat(user, lines[Math.floor(Math.random() * lines.length)]);
+    }, 6500);
+    return () => { clearInterval(viewerIv); clearInterval(chatIv); };
+  }, []);
+
+  useEffect(() => {
+    if (phase !== 'live') return;
+    let timer: ReturnType<typeof setTimeout>;
+    let cancelled = false;
+    const schedule = () => {
+      timer = setTimeout(() => {
+        if (cancelled || phaseRef.current !== 'live') return;
+        const user = MOCK_VIEWERS[Math.floor(Math.random() * MOCK_VIEWERS.length)];
+        setCurrentBid((cur) => {
+          const next = cur + incr(cur);
+          setHighBidder(user);
+          setBidCount((c) => c + 1);
+          setBids((b) => [{ user, amount: next }, ...b]);
+          setChecklist((c) => ({ ...c, sawBid: true }));
+          pushChat('System', `${user} bid £${next}`, true);
+          // mirror live anti-sniping rules in practice
+          if (!suddenRef.current && endsRef.current !== null && endsRef.current - Date.now() <= 10000) {
+            endsRef.current += 5000;
+            setEndsAtMs(endsRef.current);
+          }
+          return next;
+        });
+        schedule();
+      }, 1800 + Math.random() * 1800);
+    };
+    schedule();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [phase]);
+
+  const pin = (l: Listing) => {
+    setPinnedId(l.id);
+    setPhase('pinned');
+    setEndsAtMs(null);
+    setRemaining(null);
+    setCurrentBid(listingPrice(l));
+    setHighBidder(null);
+    setBidCount(0);
+    setBids([]);
+    setChecklist((c) => ({ ...c, pinned: true }));
+    pushChat('System', `Pinned for showcase: ${l.title}`, true);
+  };
+  const startPractice = () => {
+    if (!pinned) return;
+    const dur = durationSel;
+    setEndsAtMs(Date.now() + dur * 1000);
+    setPhase('live');
+    setChecklist((c) => ({ ...c, started: true }));
+    pushChat('System', `Practice auction started (${dur}s${sudden ? ', Sudden Death' : ''}) — simulated bids only.`, true);
+  };
+  const nextPractice = () => {
+    const idx = props.listings.findIndex((l) => l.id === pinnedId);
+    const next = props.listings[idx + 1];
+    if (!next) { props.notify('End of the lineup — practice again from the top!'); return; }
+    pin(next);
+  };
+
+  return (
+    <main className="hub-page rehearsal-page">
+      <div className="rehearsal-head">
+        <span className="format-badge fmt-giveaway">REHEARSAL — not live, bids are not real</span>
+        <button className="btn ghost small" onClick={props.onExit}>Exit Rehearsal</button>
+      </div>
+      <h1 className="hub-title">{props.show.title}</h1>
+      <p className="muted small">Practice mode: simulated viewers &amp; bids ON. Nothing here creates orders, decrements stock, or marks items sold.</p>
+      <section className="stage rehearsal-stage">
+        <div className="stage-top">
+          <span className="live-pill">REHEARSAL</span>
+          <span className="viewers">👁 {viewers} watching (simulated)</span>
+        </div>
+        <video ref={videoRef} playsInline muted autoPlay className="stage-video" style={{ display: camOn ? undefined : 'none' }} />
+        {!camOn && <span className="stage-emoji" aria-hidden>🎥</span>}
+        <strong className="stage-lot">{props.sellerName}</strong>
+        <span className="stage-detail">{camChecked ? 'Camera check done' : 'Mock camera preview'}</span>
+      </section>
+
+      <section className="form-card">
+        <h3>Rehearsal checklist</h3>
+        <ul className="checklist">
+          <li className={checklist.camera ? 'done' : ''}>{checklist.camera ? '✓' : '○'} Camera/mic check</li>
+          <li className={checklist.pinned ? 'done' : ''}>{checklist.pinned ? '✓' : '○'} Pin a product</li>
+          <li className={checklist.started ? 'done' : ''}>{checklist.started ? '✓' : '○'} Start a practice auction</li>
+          <li className={checklist.sawBid ? 'done' : ''}>{checklist.sawBid ? '✓' : '○'} See a simulated bid</li>
+          <li className={checklist.ended ? 'done' : ''}>{checklist.ended ? '✓' : '○'} End practice auction</li>
+        </ul>
+        <div className="dock-row">
+          <button type="button" className="btn ghost small" onClick={() => void checkCamera()}>📷 Check camera/mic</button>
+          <button type="button" className={'btn small' + (camOn ? ' primary' : ' ghost')} onClick={() => { const v = !camOn; setCamOn(v); streamRef.current?.getVideoTracks().forEach((t) => { t.enabled = v; }); }}>{camOn ? '🎥 Camera ON' : '🎥 Camera OFF'}</button>
+          <button type="button" className={'btn small' + (micOn ? ' primary' : ' ghost')} onClick={() => { const v = !micOn; setMicOn(v); streamRef.current?.getAudioTracks().forEach((t) => { t.enabled = v; }); }}>{micOn ? '🎤 Mic ON' : '🎤 Mic OFF'}</button>
+        </div>
+      </section>
+
+      <section className="form-card">
+        <h3>Practice lineup</h3>
+        {props.listings.length === 0 ? <p className="muted small">No products in this show yet — add some from Schedule Show first.</p> : props.listings.map((l) => (
+          <div key={l.id} className="inv-card lineup-row">
+            <span className="inv-thumb"><MediaView item={l.media[0]} emoji={emojiFor(l.category)} /></span>
+            <div className="inv-meta">
+              <strong className="inv-title">{l.title}</strong>
+              <span className="muted small">{FORMAT_LABEL[l.format]} · {fmt(listingPrice(l))}</span>
+            </div>
+            {pinnedId === l.id ? <span className="paid">📌 {phase === 'live' ? 'LIVE' : phase === 'ended' ? 'Ended' : 'Pinned'}</span> : (
+              <button type="button" className="btn ghost small" disabled={phase === 'live'} onClick={() => pin(l)}>📌 Pin</button>
+            )}
+          </div>
+        ))}
+        {pinned && (
+          <div className="bid-box rehearsal-bidbox">
+            <div className="bid-head">
+              <div>
+                <span className="muted small">{phase === 'live' ? 'Current bid (simulated)' : 'Starting price'}</span>
+                <strong className="bid-amount">{fmt(currentBid)}</strong>
+                <span className="muted small block">{highBidder ? `by ${highBidder} · ${bidCount} bid(s)` : 'No bids yet'}</span>
+              </div>
+              <div className={'countdown' + (phase === 'live' && remaining !== null && remaining <= 5 ? ' urgent' : '')}>
+                {phase === 'live' && remaining !== null ? `${Math.ceil(remaining)}s` : phase === 'ended' ? 'ENDED' : '—'}
+              </div>
+            </div>
+            {phase === 'pinned' && (
+              <>
+                <div className="dock-row">
+                  <span className="muted small">Duration</span>
+                  {([10, 15, 30, 60] as const).map((d) => (
+                    <button key={d} type="button" className={'duration-chip' + (durationSel === d ? ' active' : '')} onClick={() => setDurationSel(d)}>{d}s</button>
+                  ))}
+                  <input type="number" min="5" value={customDur} onChange={(e) => { setCustomDur(e.target.value); const v = Math.max(5, Number(e.target.value) || 5); setDurationSel(v); }} aria-label="Custom duration seconds" style={{ width: 64 }} />
+                </div>
+                <label className="check dock-check"><input type="checkbox" checked={sudden} onChange={(e) => setSudden(e.target.checked)} /> ⚡ Sudden Death (timer never extends)</label>
+                <button type="button" className="btn yellow big full" onClick={startPractice}>▶ Start Practice Auction ({durationSel}s{sudden ? ' · Sudden Death' : ''})</button>
+              </>
+            )}
+            {phase === 'ended' && (
+              <>
+                <p className="winning">{highBidder ? `🎉 Simulated winner: @${highBidder} at ${fmt(currentBid)} — no real order created.` : 'Passed — no simulated bids. No real order created.'}</p>
+                <button type="button" className="btn yellow big full" onClick={nextPractice}>⏭ Next Practice Item</button>
+              </>
+            )}
+            {phase === 'live' && <p className="muted small">Simulated bids are arriving…{sudden ? ' (Sudden Death — timer will not extend)' : ' (late bids extend +5s)'}</p>}
+          </div>
+        )}
+      </section>
+
+      <section className="chat-panel rehearsal-chat">
+        <h3>Chat (simulated)</h3>
+        <div className="chat">
+          {chat.map((m, i) => (
+            <p key={i} className={m.sys ? 'sys' : ''}><strong>{m.user}</strong> <span>{m.text}</span></p>
+          ))}
+        </div>
+        <form className="chat-form" onSubmit={(e) => { e.preventDefault(); if (!chatText.trim()) return; pushChat(props.sellerName, chatText.trim()); setChatText(''); }}>
+          <input value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="Message your viewers…" aria-label="Rehearsal seller message" />
+          <button className="btn primary" type="submit">Send</button>
+        </form>
+      </section>
+    </main>
+  );
+}
+
+/* ------------------------------ Show Summary ------------------------------ */
+
+export interface ShowSummaryData {
+  showId: string;
+  streamId?: number;
+  title: string;
+  durationMins: number;
+  peakViewers: number;
+  itemsSold: number;
+  grossSales: number;
+  tips: number;
+  ordersCount: number;
+  giveawaysWon: number;
+  topItemTitle: string;
+  unsoldTitles: string[];
+}
+
+export function ShowSummaryPage(props: {
+  summary: ShowSummaryData;
+  onOrders: () => void;
+  onInventory: () => void;
+  onScheduleAnother: () => void;
+  onHub: () => void;
+}) {
+  const s = props.summary;
+  const stat = (icon: string, label: string, value: string) => (
+    <div className="summary-stat"><span aria-hidden>{icon}</span><strong>{value}</strong><small>{label}</small></div>
+  );
+  return (
+    <main className="hub-page">
+      <div className="activity-empty" style={{ paddingTop: 28 }}>
+        <div className="success-icon" aria-hidden>✓</div>
+        <p className="activity-empty-title">Show ended</p>
+        <p className="activity-empty-sub">{s.title}</p>
+      </div>
+      <div className="summary-grid">
+        {stat('⏱️', 'Duration', `${Math.floor(s.durationMins / 60)}h ${Math.round(s.durationMins % 60)}m`)}
+        {stat('👁️', 'Peak viewers', String(s.peakViewers))}
+        {stat('🏆', 'Items sold', String(s.itemsSold))}
+        {stat('💰', 'Gross sales', fmt(s.grossSales))}
+        {stat('💛', 'Tips', fmt(s.tips))}
+        {stat('🧾', 'Orders', String(s.ordersCount))}
+        {stat('🎁', 'Giveaways won', String(s.giveawaysWon))}
+        {stat('⭐', 'Top item', s.topItemTitle || '—')}
+      </div>
+      {s.unsoldTitles.length > 0 && (
+        <section className="form-card">
+          <h3>Unsold items (still in your Inventory)</h3>
+          <ul className="specs">
+            {s.unsoldTitles.map((t) => <li key={t}><span>•</span><strong>{t}</strong></li>)}
+          </ul>
+        </section>
+      )}
+      <div className="success-actions">
+        <button className="btn primary big full" onClick={props.onOrders}>View Orders</button>
+        <button className="btn yellow big full" onClick={props.onInventory}>View Inventory</button>
+        <button className="btn ghost big full" onClick={props.onScheduleAnother}>Schedule Another Show</button>
+        <button className="btn ghost big full" onClick={props.onHub}>Back to Seller Hub</button>
+      </div>
     </main>
   );
 }
