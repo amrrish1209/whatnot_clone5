@@ -27,6 +27,7 @@ import {
   ProfileShopPage,
   ScheduleShowPage,
   SellerHubPage,
+  ShowDetailPage,
 } from './seller-pages';
 
 type User = { id?: number; name: string; email: string; country: string; role?: string };
@@ -40,7 +41,7 @@ type Order = {
   sellerId?: number;
   status: 'Awaiting payment' | 'Paid' | 'Shipped' | 'Delivered' | 'Cancelled' | 'Refunded';
 };
-type View = 'home' | 'categories' | 'seller' | 'orders' | 'dashboard' | 'settings' | 'createlisting' | 'inventory' | 'scheduleshow' | 'profileshop';
+type View = 'home' | 'categories' | 'seller' | 'orders' | 'dashboard' | 'settings' | 'createlisting' | 'inventory' | 'scheduleshow' | 'profileshop' | 'showdetail';
 type WsEventMsg = {
   type?: string; product_id?: number; amount?: string; current_price?: string;
   remaining_seconds?: number; username?: string; user_id?: number; text?: string; status?: string; detail?: string;
@@ -448,7 +449,8 @@ export default function App() {
   useEffect(() => { saveSellerStore(sellerStore); }, [sellerStore]);
   const [sellMenuOpen, setSellMenuOpen] = useState(false);
   const [listingIntent, setListingIntent] = useState<{ id?: string; returnShowId?: string; nonce: number } | null>(null);
-  const [schedulePreset, setSchedulePreset] = useState<{ showId?: string; listingId?: string } | null>(null);
+  const [schedulePreset, setSchedulePreset] = useState<{ showId?: string; listingId?: string; step?: number } | null>(null);
+  const [detailShowId, setDetailShowId] = useState<string | null>(null);
   const [shopSeller, setShopSeller] = useState<{ id: string | number; name: string } | null>(null);
   const openCreateListing = (opts?: { id?: string; returnShowId?: string }) => {
     setListingIntent({ id: opts?.id, returnShowId: opts?.returnShowId, nonce: Date.now() });
@@ -1095,19 +1097,67 @@ export default function App() {
         />
       ) : view === 'scheduleshow' ? (
         <ScheduleShowPage
-          key={schedulePreset?.showId || schedulePreset?.listingId || 'shows'}
+          key={`${schedulePreset?.showId || schedulePreset?.listingId || 'shows'}-${schedulePreset?.step ?? 1}`}
           store={sellerStore}
           onChange={setSellerStore}
           sellerId={user?.id ?? 'seed'}
+          sellerName={user?.name ?? 'Seller'}
           initialShowId={schedulePreset?.showId}
           presetListingId={schedulePreset?.listingId}
+          initialStep={schedulePreset?.step}
           liveStreamIds={rooms.map((r) => r.backendId).filter((x): x is number => x !== undefined)}
           onCreateQuality={(showId) => openCreateListing({ returnShowId: showId })}
           onGoLive={goLiveShow}
-          onOpenRoom={(streamId) => setOpenRoomId(`be-stream-${streamId}`)}
+          onViewShow={(showId) => { setDetailShowId(showId); setView('showdetail'); setOpenRoomId(null); window.scrollTo({ top: 0 }); }}
+          onDoneHub={() => go('dashboard')}
           notify={setToast}
         />
-      ) : view === 'profileshop' ? (
+      ) : view === 'showdetail' ? (() => {
+        const detailShow = sellerStore.shows.find((s) => s.id === detailShowId);
+        if (!detailShow) {
+          return (
+            <main className="hub-page">
+              <button className="linkbtn back" onClick={() => setView('home')}>← Back</button>
+              <div className="activity-empty">
+                <div className="activity-empty-icon" aria-hidden><span>w</span></div>
+                <p className="activity-empty-title">Show not found</p>
+                <p className="activity-empty-sub">It may have been cancelled.</p>
+              </div>
+            </main>
+          );
+        }
+        const detailIsOwner = !!user && user.role === 'seller' && (String(detailShow.sellerId) === String(user.id) || detailShow.sellerId === 'seed');
+        const detailSellerName = detailIsOwner ? (user?.name ?? 'Seller') : (rooms.find((r) => r.backendId === detailShow.streamId)?.seller || 'Seller');
+        return (
+          <ShowDetailPage
+            show={detailShow}
+            store={sellerStore}
+            sellerName={detailSellerName}
+            isOwner={detailIsOwner}
+            bookmarked={sellerStore.bookmarks.includes(detailShow.id)}
+            onToggleBookmark={() => {
+              const has = sellerStore.bookmarks.includes(detailShow.id);
+              setSellerStore((prev) => ({ ...prev, bookmarks: has ? prev.bookmarks.filter((x) => x !== detailShow.id) : [...prev.bookmarks, detailShow.id] }));
+              setToast(has ? 'Removed from your bookmarks.' : '🔖 Bookmarked — we will remind you before it starts!');
+            }}
+            onEdit={(step) => { setSchedulePreset({ showId: detailShow.id, step }); go('scheduleshow'); }}
+            onCancel={() => {
+              setSellerStore((prev) => ({
+                ...prev,
+                shows: prev.shows.filter((s) => s.id !== detailShow.id),
+                listings: prev.listings.map((l) => ({ ...l, showIds: l.showIds.filter((x) => x !== detailShow.id) })),
+              }));
+              setToast('Show cancelled — products stay in your Inventory.');
+              go('scheduleshow');
+            }}
+            onGoLive={goLiveShow}
+            onBuyListing={buyListingLocal}
+            onBack={() => setView('home')}
+            notify={setToast}
+          />
+        );
+      })()
+      : view === 'profileshop' ? (
         <ProfileShopPage
           sellerId={shopSeller?.id ?? ''}
           sellerName={shopSeller?.name ?? 'Seller'}
@@ -1116,6 +1166,8 @@ export default function App() {
           onBack={() => setView('home')}
           onOpenRoom={(id) => setOpenRoomId(id)}
           onBuyListing={buyListingLocal}
+          onViewShow={(showId) => { setDetailShowId(showId); setView('showdetail'); window.scrollTo({ top: 0 }); }}
+          liveStreamIds={rooms.map((r) => r.backendId).filter((x): x is number => x !== undefined)}
           notify={setToast}
         />
       ) : view === 'dashboard' ? (
