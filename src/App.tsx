@@ -744,7 +744,7 @@ export default function App() {
   ).length;
 
   return (
-    <div className={'app' + (view === 'categories' && !openRoom ? ' cat-dark' : '')}>
+    <div className={'app' + (view === 'categories' && !openRoom ? ' cat-dark' : '') + (openRoom ? ' room-full' : '')}>
       <header className="topbar">
         <div className="searchbox" role="search">
           <span aria-hidden>🔎</span>
@@ -1485,11 +1485,27 @@ function LiveRoom(props: {
 
       <div className="room-grid">
         <section className="stage" style={{ background: `linear-gradient(160deg, hsl(${room.hue} 75% 32%), hsl(${(room.hue + 70) % 360} 80% 14%))` }}>
-          <div className="stage-top">
-            <span className="live-pill">{showEnded ? 'SHOW ENDED' : '● LIVE'}</span>
-            <span className="viewers">👁 {room.viewers.toLocaleString()} watching</span>
+          <div className="stage-bg" aria-hidden>
+            <LotMedia lot={lot} variant="stage" />
           </div>
-          <Suspense fallback={<LotMedia lot={lot} variant="stage" />}>
+          <div className="stage-head">
+            <div className="stage-head-left">
+              <span className="avatar" aria-hidden>{room.seller.slice(0, 1)}</span>
+              <span className="stage-head-meta">
+                <strong>{room.seller}</strong>
+                <span>★ {room.rating.toFixed(1)} · 🚚 {'<1d'}</span>
+              </span>
+              <button className={'btn small' + (props.following ? ' ghost' : ' primary')} onClick={props.onFollow}>
+                {props.following ? 'Following' : 'Follow'}
+              </button>
+            </div>
+            <div className="stage-head-right">
+              <button className="head-pill-btn" aria-label="Top supporters" onClick={() => props.notify('👑 Top supporters get a shout-out in chat!')}>👑</button>
+              <span className="viewers-pill"><span className="viewers-dot" />{room.viewers >= 1000 ? `${(room.viewers / 1000).toFixed(1).replace(/\.0$/, '')}K` : room.viewers.toLocaleString()}</span>
+              <button className="head-pill-btn" aria-label="Back to all shows" onClick={props.onBack}>⌄</button>
+            </div>
+          </div>
+          <Suspense fallback={null}>
             <LiveKitStage
               streamId={room.backendId}
               authToken={props.token}
@@ -1498,11 +1514,114 @@ function LiveRoom(props: {
               enabled={!showEnded && (!isOwner || stageMode === 'camera')}
               apiUrl={API_URL}
               title={lot.title}
-              fallback={<LotMedia lot={lot} variant="stage" />}
+              fallback={null}
             />
           </Suspense>
+          {lot.backendStatus === 'live' && !lot.sold && (
+            <>
+              <div className="watch-earn" aria-hidden>
+                <span className="earn-icon">💛</span>
+                <span className="earn-text">
+                  <strong>Watch to earn</strong>
+                  <small>{remainingSec !== null ? fmtTime(Math.ceil(remainingSec)) : '00:50'}</small>
+                </span>
+                <span className="earn-bar"><span style={{ width: `${Math.min(100, ((remainingSec ?? 30) / 30) * 100)}%` }} /></span>
+              </div>
+              <button className="giveaway-card" onClick={() => props.notify('🎁 Giveaway entries open during the auction — every bid is an entry!')}>
+                <strong>🎁 Giveaway</strong>
+                <small>{room.lots.reduce((n, l) => n + l.bids.length, 0)} Entries</small>
+              </button>
+            </>
+          )}
           <strong className="stage-lot">{lot.title}</strong>
           <span className="stage-detail">{lot.detail}</span>
+        <section className="chat-panel">
+          <h3>Chat</h3>
+          <div className="chat" ref={chatRef} aria-live="polite">
+            {room.chat.map((m, i) => (
+              <div key={i} className={'chat-msg' + (m.user === 'System' ? ' sys' : '') + (m.user === 'Product Assistant' ? ' assistant' : '')}>
+                <span
+                  className="chat-avatar"
+                  style={{ background: `hsl(${hueForString(m.user)} 70% 45%)` }}
+                  aria-hidden
+                >
+                  {m.user.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="chat-body">
+                  <strong style={{ color: `hsl(${hueForString(m.user)} 90% 65%)` }}>{m.user}</strong>{' '}
+                  <span>{m.text}</span>
+                  {m.at && (
+                    <span className="chat-time">
+                      {new Date(m.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="chat-reactions">
+            {['🔥', '👏', '❤️', '😂', '👍'].map((e) => (
+              <button key={e} type="button" onClick={() => handleChat(e)} aria-label={`Send ${e}`}>
+                {e}
+              </button>
+            ))}
+          </div>
+          <form
+            className="chat-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!chatText.trim()) return;
+              handleChat(chatText.trim());
+              setChatText('');
+            }}
+          >
+            <input
+              value={chatText}
+              onChange={(e) => setChatText(e.target.value)}
+              placeholder={props.user ? 'Say something nice…' : 'Log in to chat'}
+              aria-label="Chat message"
+            />
+            <button className="btn primary" type="submit">Send</button>
+          </form>
+        </section>
+          <div className="right-rail">
+            <button type="button" className="rail-btn" onClick={() => props.notify('More actions are coming soon to this demo room.')} aria-label="More">
+              <span className="rail-icon" aria-hidden>•••</span><span>More</span>
+            </button>
+            <button type="button" className="rail-btn" onClick={() => props.notify('🎬 Clips are not available in this demo yet.')} aria-label="Clip">
+              <span className="rail-icon" aria-hidden>🎬</span><span>Clip</span>
+            </button>
+            <button type="button" className="rail-btn" onClick={() => props.notify('🚀 Boost is not available in this demo yet.')} aria-label="Boost">
+              <span className="rail-icon" aria-hidden>🚀</span><span>Boost</span>
+            </button>
+            <button
+              type="button"
+              className="rail-btn"
+              onClick={() => {
+                try { void navigator.clipboard?.writeText(window.location.href); } catch { /* ignore */ }
+                props.notify('🔗 Show link copied — share it with friends!');
+              }}
+              aria-label="Share"
+            >
+              <span className="rail-icon" aria-hidden>↗</span>
+              <span className="rail-badge">{room.viewers >= 1000 ? `${(room.viewers / 1000).toFixed(1).replace(/\.0$/, '')}K` : room.viewers}</span>
+              <span>Share</span>
+            </button>
+            <button type="button" className="rail-btn" onClick={() => props.notify('🗒️ Notes are not available in this demo yet.')} aria-label="Notes">
+              <span className="rail-icon" aria-hidden>🗒️</span><span>Notes</span>
+            </button>
+            <button type="button" className="rail-btn" onClick={() => props.notify('👛 Wallet: winnings are charged to your saved card in Activity → Purchases.')} aria-label="Wallet">
+              <span className="rail-icon" aria-hidden>👛</span><span>Wallet</span>
+            </button>
+            <button type="button" className="rail-btn" onClick={() => setStoreOpen(true)} aria-label="Shop">
+              <span className="rail-thumb" aria-hidden><LotMedia lot={lot} variant="cover" /></span>
+              <span className="rail-badge">{room.lots.length}</span>
+              <span>Shop</span>
+            </button>
+            <button type="button" className="rail-btn rail-heart" onClick={() => handleChat('❤️')} aria-label="Send heart">
+              <span className="rail-icon" aria-hidden>❤️</span>
+            </button>
+          </div>
           <div className="stage-upnext">
             {room.lots.map((l, i) => (
               <span key={l.id} className={'mini-lot' + (i === room.lotIndex ? ' current' : '') + (l.sold ? ' sold' : '')}>
@@ -1527,6 +1646,7 @@ function LiveRoom(props: {
 
           <div className="bid-box">
             <div className="bid-head">
+              <span className="bid-thumb" aria-hidden><LotMedia lot={lot} variant="cover" /></span>
               <div>
                 <span className="muted small">{lot.listingType === 'buy_now' ? 'Buy It Now price' : lot.backendStatus === 'pinned' ? 'Starting price' : 'Current bid'}</span>
                 <strong className="bid-amount">{fmt(lot.listingType === 'buy_now' ? (lot.buyNow ?? lot.currentBid) : lot.currentBid)}</strong>
@@ -1712,55 +1832,7 @@ function LiveRoom(props: {
           )}
         </aside>
 
-        <section className="chat-panel">
-          <h3>Chat</h3>
-          <div className="chat" ref={chatRef} aria-live="polite">
-            {room.chat.map((m, i) => (
-              <div key={i} className={'chat-msg' + (m.user === 'System' ? ' sys' : '') + (m.user === 'Product Assistant' ? ' assistant' : '')}>
-                <span
-                  className="chat-avatar"
-                  style={{ background: `hsl(${hueForString(m.user)} 70% 45%)` }}
-                  aria-hidden
-                >
-                  {m.user.slice(0, 1).toUpperCase()}
-                </span>
-                <span className="chat-body">
-                  <strong style={{ color: `hsl(${hueForString(m.user)} 90% 65%)` }}>{m.user}</strong>{' '}
-                  <span>{m.text}</span>
-                  {m.at && (
-                    <span className="chat-time">
-                      {new Date(m.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
-                    </span>
-                  )}
-                </span>
-              </div>
-            ))}
-          </div>
-          <div className="chat-reactions">
-            {['🔥', '👏', '❤️', '😂', '👍'].map((e) => (
-              <button key={e} type="button" onClick={() => handleChat(e)} aria-label={`Send ${e}`}>
-                {e}
-              </button>
-            ))}
-          </div>
-          <form
-            className="chat-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!chatText.trim()) return;
-              handleChat(chatText.trim());
-              setChatText('');
-            }}
-          >
-            <input
-              value={chatText}
-              onChange={(e) => setChatText(e.target.value)}
-              placeholder={props.user ? 'Say something nice…' : 'Log in to chat'}
-              aria-label="Chat message"
-            />
-            <button className="btn primary" type="submit">Send</button>
-          </form>
-        </section>
+
       </div>
 
       {storeOpen && (
