@@ -375,7 +375,13 @@ export default function App() {
     if (choice?.outcome === 'accepted') setInstallPrompt(null);
   };
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const showInstallBanner = !isStandalone && !installDismissed && (!!installPrompt || isIOS);
+  const isMobileBrowser =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(max-width: 640px)').matches || 'ontouchstart' in window);
+  // Show on every mobile browser open (not just when Chrome fires its
+  // prompt): a browser tab always looks like a website — installing is
+  // what makes it open full-screen like the real app.
+  const showInstallBanner = !isStandalone && !installDismissed && (!!installPrompt || isIOS || isMobileBrowser);
   const openRoomIdRef = useRef<string | null>(null);
   openRoomIdRef.current = openRoomId;
 
@@ -791,7 +797,9 @@ export default function App() {
             <span>
               {installPrompt
                 ? 'Full-screen phone app — no browser bars.'
-                : 'Tap Share, then “Add to Home Screen”.'}
+                : isIOS
+                  ? 'Tap Share, then “Add to Home Screen”.'
+                  : 'Tap ⋮ menu → “Add to Home screen” to install the app.'}
             </span>
           </div>
           {installPrompt && (
