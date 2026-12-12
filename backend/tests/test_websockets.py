@@ -691,3 +691,24 @@ def test_buy_now_stock_decrements_and_sells_out(client, accounts):
     orders = client.get("/orders", headers=auth(buyer_tok)).json()
     mine = [o for o in orders if o["product_id"] == pid]
     assert len(mine) == 2 and all(float(o["amount"]) == 80 for o in mine)
+
+
+def test_stage_mode_broadcast_and_connected_resync(client, accounts):
+    stream, product = _make_product(client, accounts, stream_title='StageMode Room')
+    seller_tok, _ = accounts['seller']
+    b1_tok, _ = accounts['buyer1']
+    with ws(client, stream['id'], seller_tok) as sconn, ws(client, stream['id'], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        sconn.send_json({'type': 'stage_mode', 'mode': 'camera'})
+        m = recv(c1)
+        assert m['type'] == 'stage:mode' and m['mode'] == 'camera'
+        recv(sconn)
+        sconn.send_json({'type': 'stage_mode', 'mode': 'image'})
+        m2 = recv(c1)
+        assert m2['type'] == 'stage:mode' and m2['mode'] == 'image'
+        recv(sconn)
+    # Late joiner learns the current stage mode from the connected payload.
+    with ws(client, stream['id'], b1_tok) as late:
+        first = recv(late)
+        assert first['type'] == 'connected' and first.get('stage_mode') == 'image'
+
