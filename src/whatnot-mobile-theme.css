@@ -762,3 +762,36 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .app.room-full .bid-head { align-items: center; gap: 12px; }
 .app.room-full .room-side { background: #ffffff; }
 .app.room-full .stage-video-wrap { margin: 0; }
+
+/* Phase 3 live room */
+.live-stats{display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 12px;background:#111;color:#fff;border-radius:10px;font-size:.8rem;margin:8px 0}
+.live-stats span{white-space:nowrap}
+.btn.danger{border-color:#c0392b;color:#c0392b}
+.flash-controls,.offer-controls{border:1px dashed #bbb;border-radius:10px;padding:8px;margin:8px 0;display:grid;gap:6px}
+.giveaway-live{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.chat-mod-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 0}
+.chat-msg.selected{background:rgba(255,228,20,.35);border-radius:8px}
+.live-now-strip{margin:10px 14px}
+.live-now-strip h3{margin:4px 0 8px;font-size:1rem}
+.live-now-row{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px}
+.live-now-chip{min-width:180px;max-width:220px;text-align:left;border:1px solid #ddd;border-radius:12px;padding:10px;background:#fff;display:grid;gap:4px;cursor:pointer}
+.live-now-chip strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.live-now-chip small{color:#666}
+.live-pill.upcoming{background:#111;color:#ffe414}
+.checkout-sheet{display:grid;gap:10px}
+.checkout-sheet .field{display:grid;gap:4px;font-size:.85rem}
+.summary-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
+.summary-stat{background:#f6f6f6;border-radius:12px;padding:14px;display:grid;gap:2px;text-align:center}
+.summary-stat strong{font-size:1.15rem;word-break:break-word}
+.summary-stat small{color:#777}
+.prelive-video{position:relative;border-radius:12px;overflow:hidden;background:#111;aspect-ratio:16/9;margin-bottom:10px}
+.prelive-video video{width:100%;height:100%;object-fit:cover}
+.prelive-video-off{opacity:0}
+.prelive-placeholder{position:absolute;inset:0;display:grid;place-items:center;color:#fff;font-size:2.5rem}
+.prelive-placeholder img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.prelive-live-badge{position:absolute;top:10px;left:10px}
+.checklist{list-style:none;padding:0;margin:8px 0;display:grid;gap:4px}
+.checklist li.done{color:#1a7f37;font-weight:600}
+.lineup-row{align-items:center}
+.rehearsal-bidbox{margin-top:10px}
+

@@ -126,6 +126,35 @@ export function deviceTimeZone(): string {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'; } catch { return 'Local'; }
 }
 
+export interface LiveSession {
+  id: string;
+  showId?: string;
+  streamId?: number;
+  title: string;
+  startedAt: string;
+  endedAt?: string;
+  peakViewers: number;
+  salesTotal: number;
+  ordersCount: number;
+  tipsTotal: number;
+  itemsSold: number;
+  giveawaysWon: number;
+  topItemTitle: string;
+  chat: { user: string; text: string; at?: string }[];
+}
+
+export interface MockOrder {
+  id: string;
+  listingId: string;
+  title: string;
+  amount: number;
+  buyerName: string;
+  sellerName: string;
+  kind: 'buy_now' | 'giveaway' | 'offer';
+  status: string;
+  createdAt: string;
+}
+
 export interface SellerStore {
   listings: Listing[];
   shippingProfiles: ShippingProfile[];
@@ -133,6 +162,8 @@ export interface SellerStore {
   recentCategories: string[];
   /** Show ids the device user bookmarked / set Remind Me on (buyer side). */
   bookmarks: string[];
+  sessions: LiveSession[];
+  mockOrders: MockOrder[];
 }
 
 const KEY = 'bidlive-seller-store-v1';
@@ -324,6 +355,8 @@ export function seedStore(sellerId: string | number): SellerStore {
     ],
     recentCategories: [],
     bookmarks: [],
+    sessions: [],
+    mockOrders: [],
   };
 }
 
@@ -333,7 +366,7 @@ export function loadSellerStore(sellerId: string | number): SellerStore {
     if (raw) {
       const parsed = JSON.parse(raw) as SellerStore;
       if (parsed && Array.isArray(parsed.listings)) {
-        const merged: SellerStore = { ...seedStore(sellerId), ...parsed, bookmarks: parsed.bookmarks || [] };
+        const merged: SellerStore = { ...seedStore(sellerId), ...parsed, bookmarks: parsed.bookmarks || [], sessions: parsed.sessions || [], mockOrders: parsed.mockOrders || [] };
         // Backfill Phase-2 fields on shows saved by Phase 1.
         merged.shows = merged.shows.map((s) => ({
           ...s,

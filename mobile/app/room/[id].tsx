@@ -251,7 +251,10 @@ export default function RoomScreen() {
     }
   };
 
-  const minBid = lot ? Number(lot.current_price) + (Number(lot.current_price) < 100 ? 2 : 5) : 0;
+  const minBid = lot
+    ? Number(lot.current_price) +
+      (Number(lot.current_price) < 10 ? 1 : Number(lot.current_price) < 50 ? 2 : Number(lot.current_price) < 100 ? 5 : 10)
+    : 0;
 
   const handleBid = () => {
     if (!user) {
