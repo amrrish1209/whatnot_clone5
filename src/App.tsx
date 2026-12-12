@@ -58,8 +58,10 @@ type WsEventMsg = {
   stock_remaining?: number; price?: string; pinned_product_id?: number | null;
   auction?: { product_id?: number; ends_at?: string; remaining_seconds?: number; server_time?: number; sudden_death?: boolean } | null;
   viewer_count?: number; chat_enabled?: boolean; slow_mode?: boolean;
+  stage_mode?: string | null;
   entrants_count?: number;
   giveaway?: { product_id?: number; ends_at?: string; entrants_count?: number } | null;
+  products?: ApiProduct[];
   offer?: ApiOffer;
   product?: {
     id?: number; status?: string; current_price?: string; stock?: number;
@@ -720,7 +722,44 @@ export default function App() {
       }));
       return;
     }
+    if (msg.type === 'stage:mode' && (msg.mode === 'camera' || msg.mode === 'image')) {
+      // Seller switched between fullscreen camera and product+face
+      // window — every viewer in the room follows.
+      window.dispatchEvent(new CustomEvent('bidlive-stage-mode', { detail: { mode: msg.mode, roomId } }));
+      return;
+    }
     const ev = msg.type ?? '';
+    if (ev === 'room:resync' && Array.isArray(msg.products)) {
+      // In-room REST resync (poll/visibility): merge fresh product states
+      // and jump the stage to the live/pinned lot. Self-heals any missed
+      // WS event without needing a page reload.
+      const byId = new Map(msg.products.map((p) => [p.id, p]));
+      setRooms((prev) => prev.map((r) => {
+        if (r.id !== roomId) return r;
+        const lots = r.lots.map((l) => {
+          const p = l.backendId !== undefined ? byId.get(l.backendId) : undefined;
+          if (!p) return l;
+          return {
+            ...l,
+            backendStatus: p.status,
+            currentBid: Number(p.current_price),
+            stock: p.stock ?? l.stock,
+            listingType: lotTypeFromApi(p.listing_type),
+            suddenDeath: !!p.sudden_death,
+            allowPreBids: !!p.allow_pre_bids,
+            acceptOffers: !!p.accept_offers,
+            flashSale: !!p.flash_sale,
+            flashPrice: p.flash_price ? Number(p.flash_price) : l.flashPrice,
+            flashEndsAt: p.flash_ends_at || l.flashEndsAt,
+            sold: p.status === 'sold' ? true : l.sold,
+          };
+        });
+        const liveIdx = lots.findIndex((l) => l.backendStatus === 'live');
+        const pinnedIdx = lots.findIndex((l) => l.backendStatus === 'pinned');
+        return { ...r, lots, lotIndex: liveIdx >= 0 ? liveIdx : pinnedIdx >= 0 ? pinnedIdx : r.lotIndex };
+      }));
+      return;
+    }
     if (ev === 'auction:cancelled' || ev === 'auction_cancelled') {
       setRooms((prev) => prev.map((r) => {
         if (r.id !== roomId) return r;
@@ -791,6 +830,9 @@ export default function App() {
           chat: [...r.chat.slice(-99), { user: 'System', text: msg.status === 'sold' ? `Sold to @${winnerText} for ${fmt(Number(msg.amount ?? 0))}!` : 'Auction ended — no winning bid.' }],
         };
       }
+      // Started: jump straight to the started lot (buyers may have been
+      // viewing a different queued lot than the seller started).
+      if (isStarted) return { ...r, lots, lotIndex: idx };
       return { ...r, lots };
     }));
     if (isEnded) refreshBackendOrders();
@@ -1925,6 +1967,24 @@ function LiveRoom(props: {
       sessionStorage.setItem(`stage-mode-${room.backendId}`, stageMode);
     } catch { /* ignore */ }
   }, [stageMode, room.backendId]);
+  // Camera publishing is separate from stage mode: in "product image"
+  // mode the seller's camera keeps publishing as a small face window
+  // over the product, so buyers always see the seller's face.
+  const [camPublish, setCamPublish] = useState<boolean>(() => {
+    try {
+      const k = sessionStorage.getItem(`cam-publish-${room.backendId}`);
+      if (k === 'on') return true;
+      if (k === 'off') return false;
+      return stageMode === 'camera';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(`cam-publish-${room.backendId}`, camPublish ? 'on' : 'off');
+    } catch { /* ignore */ }
+  }, [camPublish, room.backendId]);
   // Sequential auction controls + store drawer.
   const [durationSel, setDurationSel] = useState(30);
   const [suddenSel, setSuddenSel] = useState(false);
@@ -2023,6 +2083,9 @@ function LiveRoom(props: {
             setChatEnabled(msg.chat_enabled !== false);
             setSlowMode(!!msg.slow_mode);
           }
+          if (msg.type === 'connected' && (msg.stage_mode === 'camera' || msg.stage_mode === 'image')) {
+            setStageMode(msg.stage_mode);
+          }
           if (msg.type === 'offer:created' && msg.offer) {
             const o = msg.offer;
             setOffers((prev) => [o, ...prev.filter((x) => x.id !== o.id)]);
@@ -2061,6 +2124,34 @@ function LiveRoom(props: {
     return () => { cancelled = true; if (retry) clearTimeout(retry); ws?.close(); };
   }, [room.backendId, props.token]);
 
+  // In-room resync: poll product states every 5s (and on tab-visible) so a
+  // missed WS event (socket hiccup, backgrounded tab) self-heals within
+  // seconds instead of waiting for a manual reload.
+  useEffect(() => {
+    if (room.backendId === undefined || !props.token) return;
+    let cancelled = false;
+    const poll = () => {
+      apiJson<ApiProduct[]>(`/streams/${room.backendId}/products`, { token: props.token })
+        .then((ps) => {
+          if (cancelled || !ps?.length) return;
+          onWsEventRef.current({ type: 'room:resync', products: ps });
+          const live = ps.find((p) => p.status === 'live' && p.auction_ends_at);
+          if (live?.auction_ends_at) setEndsAtMs(Date.parse(live.auction_ends_at));
+        })
+        .catch(() => { /* next poll retries */ });
+    };
+    poll();
+    const iv = setInterval(poll, 5000);
+    const onVis = () => { if (document.visibilityState === 'visible') poll(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      cancelled = true;
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.backendId, props.token]);
+
   useEffect(() => {
     if (endsAtMs === null) return;
     const tick = () => setRemainingSec(Math.max(0, (endsAtMs - (Date.now() + serverOffsetRef.current)) / 1000));
@@ -2076,6 +2167,21 @@ function LiveRoom(props: {
     }
     return false;
   };
+  // Seller broadcasts stage mode so buyers' layout follows (fullscreen
+  // camera vs product + face window).
+  useEffect(() => {
+    if (isOwner && wsOpen) sendWs({ type: 'stage_mode', mode: stageMode });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOwner, wsOpen, stageMode]);
+  // Apply seller stage-mode broadcasts as a viewer.
+  useEffect(() => {
+    const h = (e: Event) => {
+      const d = (e as CustomEvent<{ mode?: string; roomId?: string }>).detail;
+      if (d?.mode === 'camera' || d?.mode === 'image') setStageMode(d.mode);
+    };
+    window.addEventListener('bidlive-stage-mode', h);
+    return () => window.removeEventListener('bidlive-stage-mode', h);
+  }, []);
   // Mock checkout-readiness sheet gate (real payments are a later phase).
   const checkoutSeen = () => { try { return sessionStorage.getItem('bidlive-checkout-seen') === '1'; } catch { return true; } };
   const requireCheckout = (action: () => void) => {
@@ -2373,7 +2479,7 @@ function LiveRoom(props: {
       <button className="linkbtn back" onClick={props.onBack}>← All shows</button>
 
       <div className="room-grid">
-        <section className="stage" style={{ background: `linear-gradient(160deg, hsl(${room.hue} 75% 32%), hsl(${(room.hue + 70) % 360} 80% 14%))` }}>
+        <section className={'stage stage-mode-' + stageMode} style={{ background: `linear-gradient(160deg, hsl(${room.hue} 75% 32%), hsl(${(room.hue + 70) % 360} 80% 14%))` }}>
           <div className="stage-bg" aria-hidden>
             <LotMedia lot={lot} variant="stage" />
           </div>
@@ -2399,17 +2505,23 @@ function LiveRoom(props: {
               streamId={room.backendId}
               authToken={props.token}
               isPublisher={isOwner}
-              cameraFirst={stageMode === 'camera'}
-              enabled={!showEnded && (!isOwner || stageMode === 'camera')}
+              cameraFirst={camPublish}
+              enabled={!showEnded && (!isOwner || camPublish)}
               apiUrl={API_URL}
               title={lot.title}
               fallback={null}
             />
           </Suspense>
           {isOwner && stageMode === 'image' && !showEnded && (
-            <button type="button" className="btn yellow camera-on-cta" onClick={() => setStageMode('camera')}>
-              🎥 Turn camera ON
-            </button>
+            camPublish ? (
+              <button type="button" className="btn ghost camera-on-cta" onClick={() => setStageMode('camera')}>
+                ⛶ Camera fullscreen
+              </button>
+            ) : (
+              <button type="button" className="btn yellow camera-on-cta" onClick={() => setCamPublish(true)}>
+                🎥 Turn camera ON
+              </button>
+            )
           )}
           {lot.backendStatus === 'live' && !lot.sold && (
             <>
@@ -2604,7 +2716,7 @@ function LiveRoom(props: {
                       type="button"
                       className={'btn small' + (stageMode === 'camera' ? ' primary' : ' ghost')}
                       disabled={remainingSec !== null && remainingSec > 0}
-                      onClick={() => setStageMode('camera')}
+                      onClick={() => { setStageMode('camera'); setCamPublish(true); }}
                     >
                       🎥 My camera — preview first
                     </button>
@@ -2612,6 +2724,11 @@ function LiveRoom(props: {
                   {stageMode === 'camera' && (
                     <span className="muted small block">
                       Check yourself in the camera preview above, then start the auction below.
+                    </span>
+                  )}
+                  {stageMode === 'image' && camPublish && (
+                    <span className="muted small block">
+                      Your face stays in a small window over the product — buyers see both.
                     </span>
                   )}
                 </div>
