@@ -57,6 +57,8 @@ export interface Listing {
   shippingProfileId: string;
   hazmat: string;
   entrants?: string[];
+  /** Quick-created from inside a show (Phase 2 temporary listing). */
+  isTemporary?: boolean;
   productId?: number; // backend product id once published into a live show
   streamId?: number;
   createdAt: string;
@@ -80,15 +82,48 @@ export interface ScheduledShow {
   description: string;
   category: string;
   dateTime: string; // datetime-local value (local time, no tz suffix)
+  timezone: string; // IANA tz name captured at creation (e.g. Asia/Calcutta)
   thumbnailUrl: string;
+  tags: string[];
   repeat: 'none' | 'daily' | 'weekly';
+  durationMins: string; // estimated duration label, e.g. "1h"
   shippingProfileId: string;
   shippingNote: string;
-  listingIds: string[];
+  combinedShipping: boolean;
+  sellerNotes: string;
+  visibility: 'public' | 'followers';
+  listingIds: string[]; // selling order == array order
   status: 'draft' | 'scheduled' | 'live' | 'past';
+  seriesId?: string; // shared by repeat occurrences (each occurrence editable alone)
   streamId?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Display bucket for a show in Shows lists (computed, never stored). */
+export function showBucket(s: ScheduledShow, liveStreamIds: number[] = []): 'upcoming' | 'live' | 'past' {
+  if (s.status === 'live' || (s.streamId !== undefined && liveStreamIds.includes(s.streamId))) return 'live';
+  if (s.status === 'past') return 'past';
+  const t = new Date(s.dateTime).getTime();
+  if (!s.dateTime || Number.isNaN(t) || t < Date.now() - 3600_000) return s.status === 'draft' ? 'upcoming' : 'past';
+  return 'upcoming';
+}
+
+export function formatShowDateTime(dateTime: string, timezone?: string): string {
+  const d = new Date(dateTime);
+  if (Number.isNaN(d.getTime())) return 'No date set';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+      hour: 'numeric', minute: '2-digit', timeZone: timezone || undefined, timeZoneName: 'short',
+    }).format(d);
+  } catch {
+    return d.toLocaleString();
+  }
+}
+
+export function deviceTimeZone(): string {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'; } catch { return 'Local'; }
 }
 
 export interface SellerStore {
@@ -96,6 +131,8 @@ export interface SellerStore {
   shippingProfiles: ShippingProfile[];
   shows: ScheduledShow[];
   recentCategories: string[];
+  /** Show ids the device user bookmarked / set Remind Me on (buyer side). */
+  bookmarks: string[];
 }
 
 const KEY = 'bidlive-seller-store-v1';
@@ -247,10 +284,16 @@ export function seedStore(sellerId: string | number): SellerStore {
         description: 'Sneaker grails and a few watches. Auctions every few minutes.',
         category: 'Sneakers & Shoes',
         dateTime: local(tomorrow),
+        timezone: deviceTimeZone(),
         thumbnailUrl: '',
+        tags: ['grails', 'jordan', 'weekend'],
         repeat: 'weekly',
+        durationMins: '2h',
         shippingProfileId: 'ship-standard',
         shippingNote: 'Ships next business day.',
+        combinedShipping: true,
+        sellerNotes: '',
+        visibility: 'public',
         listingIds: ['seed-listing-sneaker'],
         status: 'scheduled',
         createdAt: nowIso(),
@@ -263,10 +306,16 @@ export function seedStore(sellerId: string | number): SellerStore {
         description: 'Warm-up show.',
         category: 'Collectibles',
         dateTime: local(yesterday),
+        timezone: deviceTimeZone(),
         thumbnailUrl: '',
+        tags: [],
         repeat: 'none',
+        durationMins: '1h',
         shippingProfileId: 'ship-polymailer',
         shippingNote: '',
+        combinedShipping: false,
+        sellerNotes: '',
+        visibility: 'public',
         listingIds: [],
         status: 'past',
         createdAt: nowIso(),
@@ -274,6 +323,7 @@ export function seedStore(sellerId: string | number): SellerStore {
       },
     ],
     recentCategories: [],
+    bookmarks: [],
   };
 }
 
@@ -282,7 +332,20 @@ export function loadSellerStore(sellerId: string | number): SellerStore {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as SellerStore;
-      if (parsed && Array.isArray(parsed.listings)) return { ...seedStore(sellerId), ...parsed };
+      if (parsed && Array.isArray(parsed.listings)) {
+        const merged: SellerStore = { ...seedStore(sellerId), ...parsed, bookmarks: parsed.bookmarks || [] };
+        // Backfill Phase-2 fields on shows saved by Phase 1.
+        merged.shows = merged.shows.map((s) => ({
+          ...s,
+          tags: s.tags || [],
+          timezone: s.timezone || deviceTimeZone(),
+          durationMins: s.durationMins || '1h',
+          combinedShipping: s.combinedShipping ?? false,
+          sellerNotes: s.sellerNotes || '',
+          visibility: s.visibility || 'public',
+        }));
+        return merged;
+      }
     }
   } catch { /* fall through to seed */ }
   return seedStore(sellerId);
