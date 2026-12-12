@@ -367,6 +367,7 @@ export default function App() {
   const [token, setToken] = useState<string | null>(() => loadSession<string | null>('bidlive-session-token', null));
   const [backendOrders, setBackendOrders] = useState<Order[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
+  const [roomsLoaded, setRoomsLoaded] = useState(false);
   const [following, setFollowing] = useState<string[]>(() => load('bidlive-following', []));
   const [view, setView] = useState<View>('home');
   const [openRoomId, setOpenRoomId] = useState<string | null>(null);
@@ -461,7 +462,8 @@ export default function App() {
       .then((backendRooms) => {
         if (backendRooms.length) setRooms(backendRooms);
       })
-      .catch(() => { /* backend offline — empty feed until the API is up */ });
+      .catch(() => { /* backend offline — empty feed until the API is up */ })
+      .finally(() => setRoomsLoaded(true));
   }, []);
 
   const refreshBackendOrders = () => {
@@ -606,7 +608,9 @@ export default function App() {
     if (roomsRefreshing.current || openRoomIdRef.current !== null) return;
     roomsRefreshing.current = true;
     fetchBackendRooms()
-      .then((fresh) => { if (openRoomIdRef.current === null) setRooms(fresh); })
+      // Never blank the feed on a transient empty response (cold
+      // backend, momentarily no streams): keep the last good rooms.
+      .then((fresh) => { if (openRoomIdRef.current === null && fresh.length > 0) setRooms(fresh); })
       .catch(() => {})
       .finally(() => { roomsRefreshing.current = false; });
   };
@@ -1443,6 +1447,7 @@ export default function App() {
         <Home
           rooms={filteredRooms}
           totalRooms={rooms.length}
+          loading={!roomsLoaded}
           category={category}
           setCategory={(c) => {
             setCategory(c);
@@ -1579,6 +1584,7 @@ function Home(props: {
   onJoin: () => void;
   bookmarkedShows?: { id: string; title: string; whenLabel: string; category: string }[];
   onOpenShow?: (id: string) => void;
+  loading?: boolean;
 }) {
   const { rooms, category, setCategory, following } = props;
   const liveNowRooms = rooms.filter((r) => r.streamStatus === 'live' || r.lots.some((l) => l.backendStatus === 'live' || l.backendStatus === 'pinned'));
@@ -1631,7 +1637,7 @@ function Home(props: {
         )}
 
         {rooms.length === 0 ? (
-          <p className="empty">{props.totalRooms === 0 ? 'No live shows right now. Sellers can go live from My Studio — buyers save a card in Activity before bidding.' : 'No live shows match your search. Try another category or clear the search.'}</p>
+          <p className="empty" aria-live="polite">{props.loading ? 'Loading live shows…' : props.totalRooms === 0 ? 'No live shows right now. Sellers can go live from My Studio — buyers save a card in Activity before bidding.' : 'No live shows match your search. Try another category or clear the search.'}</p>
         ) : (
           <div className="grid">
             {rooms.map((room) => {
