@@ -881,6 +881,27 @@ export default function App() {
       (o.sellerId === user?.id && o.status === 'Paid'),
   ).length;
 
+  // Seller-only areas (hub, listing flow, inventory, schedule): the backend
+  // already rejects buyer calls with 403 — this gate makes the UI match.
+  const sellerOnly = user?.role === 'seller';
+  const sellerGate = (
+    <main className="hub-page">
+      <div className="activity-empty">
+        <div className="activity-empty-icon" aria-hidden><span>w</span></div>
+        <p className="activity-empty-title">Seller accounts only</p>
+        <p className="activity-empty-sub">Only a seller account can create listings, schedule shows, and open the Seller Hub. Your buyer account can still bid and buy.</p>
+      </div>
+      <div className="success-actions">
+        {user ? (
+          <button className="btn primary big full" onClick={() => { logoutAccount(); setAuthOpen('signup'); }}>Log out &amp; sign up as a seller</button>
+        ) : (
+          <button className="btn primary big full" onClick={() => setAuthOpen('signup')}>Sign up as a seller</button>
+        )}
+        <button className="btn ghost big full" onClick={() => go('home')}>Browse live shows</button>
+      </div>
+    </main>
+  );
+
   return (
     <div className={'app' + (view === 'categories' && !openRoom ? ' cat-dark' : '') + (openRoom ? ' room-full' : '')}>
       <header className="topbar">
@@ -1001,7 +1022,7 @@ export default function App() {
         />
       ) : view === 'seller' ? (
         <SellerPage
-          onStart={() => (user ? go('dashboard') : setAuthOpen('signup'))}
+          onStart={() => (user?.role === 'seller' ? go('dashboard') : user ? setToast('You are signed in as a buyer — log out and sign up as a seller to start selling.') : setAuthOpen('signup'))}
           onBrowse={() => go('home')}
         />
       ) : view === 'orders' ? (
@@ -1031,7 +1052,9 @@ export default function App() {
           onLogout={() => { logoutAccount(); go('home'); }}
           go={go}
         />
-            ) : view === 'createlisting' ? (
+            ) : !sellerOnly && (view === 'createlisting' || view === 'inventory' || view === 'scheduleshow' || view === 'dashboard') ? (
+        sellerGate
+      ) : view === 'createlisting' ? (
         <CreateListingPage
           key={listingIntent?.nonce ?? 'new-listing'}
           store={sellerStore}
@@ -1146,7 +1169,7 @@ export default function App() {
         <button className={view === 'categories' ? 'active' : ''} onClick={() => go('categories')}>
           <span className="mobile-nav-icon" aria-hidden>🔍</span>Browse
         </button>
-        <button className={view === 'seller' || view === 'dashboard' || view === 'createlisting' || view === 'inventory' || view === 'scheduleshow' ? 'active' : ''} onClick={() => (user ? setSellMenuOpen(true) : setAuthOpen('signup'))}>
+        <button className={view === 'seller' || view === 'dashboard' || view === 'createlisting' || view === 'inventory' || view === 'scheduleshow' ? 'active' : ''} onClick={() => (user ? (user.role === 'seller' ? setSellMenuOpen(true) : setToast('Only seller accounts can create listings — log out and sign up as a seller to sell.')) : setAuthOpen('signup'))}>
           <span className="mobile-nav-icon nav-sell" aria-hidden>+</span>Sell
         </button>
         <button className={view === 'orders' ? 'active' : ''} onClick={() => (user ? go('orders') : setAuthOpen('login'))}>
