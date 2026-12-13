@@ -58,6 +58,7 @@ type WsEventMsg = {
   ends_at?: string; server_time?: number; sudden_death?: boolean; is_sudden_death?: boolean;
   mode?: string; bid_count?: number; winner_username?: string | null; winner_id?: number | null;
   stock_remaining?: number; price?: string; pinned_product_id?: number | null;
+  buyer_id?: number | null;
   auction?: { product_id?: number; ends_at?: string; remaining_seconds?: number; server_time?: number; sudden_death?: boolean } | null;
   viewer_count?: number; chat_enabled?: boolean; slow_mode?: boolean;
   stage_mode?: string | null;
@@ -2092,6 +2093,14 @@ function LiveRoom(props: {
   const [chatEnabled, setChatEnabled] = useState(true);
   const [slowMode, setSlowMode] = useState(false);
   const [simOn, setSimOn] = useState(false);
+  // Center-screen winner announcement shown to the whole room on a sale:
+  // the winner sees "You won!", everyone else sees "@username won!".
+  const [winnerBanner, setWinnerBanner] = useState<{ user: string; amount: number; title: string; isMe: boolean; key: number } | null>(null);
+  useEffect(() => {
+    if (!winnerBanner) return;
+    const t = window.setTimeout(() => setWinnerBanner(null), 12000);
+    return () => window.clearTimeout(t);
+  }, [winnerBanner]);
   const [cancelConfirm, setCancelConfirm] = useState(false);
   const [endConfirm, setEndConfirm] = useState(false);
   const [hiddenMsgs, setHiddenMsgs] = useState<string[]>([]);
@@ -2162,10 +2171,25 @@ function LiveRoom(props: {
           } else if (typeof rem === 'number' && (msg.type?.includes('auction') || msg.type?.includes('bid'))) {
             setEndsAtMs(Date.now() + serverOffsetRef.current + rem * 1000);
           }
+          // NOTE: don't clear the winner banner on pin — the seller's
+          // auto-advance pins the next lot ~1.5s after a sale, and the
+          // whole room still needs to see who won. It clears on the next
+          // auction start or after its 8s display window.
           if (msg.type === 'item:pinned') { setEndsAtMs(null); setRemainingSec(null); }
+          if (msg.type === 'auction:started' || msg.type === 'auction_started') setWinnerBanner(null);
           if (msg.type === 'auction:ended' || msg.type === 'auction_ended') {
             setEndsAtMs(null); setRemainingSec(0);
-            if (msg.status === 'sold') { bumpSale(Number(msg.amount || 0)); bumpOrder(); }
+            if (msg.status === 'sold') {
+              bumpSale(Number(msg.amount || 0)); bumpOrder();
+              const winTitle = roomRef.current.lots.find((l) => l.backendId === msg.product_id)?.title || 'Item';
+              setWinnerBanner({
+                user: msg.winner_username || msg.username || 'the winner',
+                amount: Number(msg.amount || 0),
+                title: winTitle,
+                isMe: msg.winner_id !== undefined && msg.winner_id !== null && props.user?.id === msg.winner_id,
+                key: Date.now(),
+              });
+            }
             // Auto-advance (seller, stays on camera): pin the next lot
             // ~1.5s after the winner banner so #2 is loaded in the sticky
             // bar, ready for a one-tap Start with the same settings.
@@ -2221,7 +2245,17 @@ function LiveRoom(props: {
             props.notify(`🎉 @${msg.winner_username || 'winner'} won the giveaway!`);
           }
           if (msg.type === 'giveaway:ended' || msg.type === 'giveaway:cancelled') setGiveawayState(null);
-          if (msg.type === 'buy_now:claimed') { bumpSale(Number(msg.price || 0)); bumpOrder(); }
+          if (msg.type === 'buy_now:claimed') {
+            bumpSale(Number(msg.price || 0)); bumpOrder();
+            const claimTitle = roomRef.current.lots.find((l) => l.backendId === msg.product_id)?.title || 'Item';
+            setWinnerBanner({
+              user: msg.username || 'a buyer',
+              amount: Number(msg.price || 0),
+              title: claimTitle,
+              isMe: msg.buyer_id !== undefined && msg.buyer_id !== null && props.user?.id === msg.buyer_id,
+              key: Date.now(),
+            });
+          }
           if (msg.type === 'auction:cancelled') { setEndsAtMs(null); setRemainingSec(null); setCancelConfirm(false); }
           if (msg.type === 'show:ended') handleShowEndedLocal();
           onWsEventRef.current(msg);
@@ -2839,6 +2873,16 @@ function LiveRoom(props: {
               ) : (
                 <p className="dock-waiting">Waiting for host to start…</p>
               )}
+            </div>
+          )}
+          {winnerBanner && (
+            <div className="winner-center" key={winnerBanner.key} role="status" aria-live="assertive">
+              <span className="winner-trophy" aria-hidden>🏆</span>
+              <strong>{winnerBanner.isMe ? '🎉 You won!' : `@${winnerBanner.user} won!`}</strong>
+              <small>{winnerBanner.title} · {fmt(winnerBanner.amount)}</small>
+              {winnerBanner.isMe
+                ? <small className="winner-you">Congratulations — this is yours! Check Activity → Purchases.</small>
+                : <small>Winning bid by @{winnerBanner.user}</small>}
             </div>
           )}
           <div className="right-rail">
