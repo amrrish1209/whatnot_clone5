@@ -63,11 +63,26 @@ def update_me(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Update the signed-in user's profile (name / country)."""
+    """Update the signed-in user's profile (name / country / email)."""
     if payload.full_name is not None:
         current_user.full_name = payload.full_name
     if payload.country is not None:
         current_user.country = payload.country
+    if payload.email is not None and payload.email != current_user.email:
+        if not payload.current_password or not verify_password(
+            payload.current_password, current_user.hashed_password
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Current password is incorrect",
+            )
+        taken = db.scalar(select(User).where(User.email == payload.email))
+        if taken is not None and taken.id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with that email already exists",
+            )
+        current_user.email = payload.email
     db.commit()
     db.refresh(current_user)
     return current_user
