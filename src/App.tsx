@@ -1616,7 +1616,7 @@ export default function App() {
           <span className="mobile-nav-icon" aria-hidden>🏠</span>Home
         </button>
         <button className={view === 'categories' ? 'active' : ''} onClick={() => go('categories')}>
-          <span className="mobile-nav-icon" aria-hidden>🔍</span>Browse
+          <span className="mobile-nav-icon" aria-hidden>🔍</span>Categories
         </button>
         <button className={view === 'seller' || view === 'dashboard' || view === 'createlisting' || view === 'inventory' || view === 'scheduleshow' ? 'active' : ''} onClick={() => (user ? (user.role === 'seller' ? setSellMenuOpen(true) : setToast('Only seller accounts can create listings — log out and sign up as a seller to sell.')) : setAuthOpen('signup'))}>
           <span className="mobile-nav-icon nav-sell" aria-hidden>+</span>Sell
