@@ -340,8 +340,8 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .trend-row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 16px; scrollbar-width: none; }
 .trend-row::-webkit-scrollbar { display: none; }
 .trend-card {
-  flex: 0 0 178px; background: #f4f2ec; border: 0; border-radius: 14px;
-  padding: 12px; display: flex; align-items: center; gap: 10px; text-align: left;
+  flex: 0 0 calc(50% - 5px); background: #f4f2ec; border: 0; border-radius: 14px;
+  padding: 12px; display: flex; align-items: center; gap: 10px; text-align: left; min-width: 0;
 }
 .trend-img { position: relative; width: 46px; height: 46px; flex: none; display: grid; place-items: center; }
 .trend-img img { position: absolute; inset: 0; width: 46px; height: 46px; object-fit: cover; border-radius: 10px; background: #e8e8e8; }
@@ -783,8 +783,9 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .chat-msg.selected{background:rgba(255,228,20,.35);border-radius:8px}
 .live-now-strip{margin:10px 14px}
 .live-now-strip h3{margin:4px 0 8px;font-size:1rem}
-.live-now-row{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px}
-.live-now-chip{min-width:180px;max-width:220px;text-align:left;border:1px solid #ddd;border-radius:12px;padding:10px;background:#fff;display:grid;gap:4px;cursor:pointer}
+.live-now-row{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}
+.live-now-row::-webkit-scrollbar{display:none}
+.live-now-chip{flex:0 0 calc(50% - 5px);min-width:0;text-align:left;border:1px solid #ddd;border-radius:12px;padding:10px;background:#fff;display:grid;gap:4px;cursor:pointer}
 .live-now-chip strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .live-now-chip small{color:#666}
 .live-pill.upcoming{background:#111;color:#ffe414}
