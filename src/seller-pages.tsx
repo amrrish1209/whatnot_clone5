@@ -13,6 +13,8 @@ import {
   blankListing,
   deviceTimeZone,
   effectiveQty,
+  expandSlots,
+  isSequentialListing,
   fieldsForCategory,
   formatShowDateTime,
   listingPrice,
@@ -229,7 +231,7 @@ export function InventoryPage(props: {
   const update = (id: string, patch: Partial<Listing>) =>
     props.onChange({ ...store, listings: store.listings.map((l) => (l.id === id ? { ...l, ...patch, updatedAt: new Date().toISOString() } : l)) });
   const duplicate = (l: Listing) => {
-    const copy: Listing = { ...l, id: uid('listing'), title: `${l.title} (copy)`, status: 'draft', productId: undefined, streamId: undefined, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    const copy: Listing = { ...l, id: uid('listing'), title: `${l.title} (copy)`, status: 'draft', productId: undefined, productIds: undefined, streamId: undefined, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     props.onChange({ ...store, listings: [copy, ...store.listings] });
     props.notify('Duplicated as a draft — edit it to publish.');
   };
@@ -640,6 +642,7 @@ export function CreateListingPage(props: {
               <label className="check"><input type="checkbox" checked={form.suddenDeath} onChange={(e) => set({ suddenDeath: e.target.checked })} /> ⚡ Sudden Death — auction ends at zero, late bids do NOT extend the timer</label>
               <label className="check"><input type="checkbox" checked={form.reserveForLive} disabled onChange={() => {}} /> Reserve for Live <span className="muted small">(always ON for auctions — item appears in your live show)</span></label>
               <label className="check"><input type="checkbox" checked={form.allowPreBids} onChange={(e) => set({ allowPreBids: e.target.checked })} /> Allow Pre-Bids (bids before the show starts)</label>
+              <label className="check"><input type="checkbox" checked={form.sequentialLots !== false} onChange={(e) => set({ sequentialLots: e.target.checked })} /> Run as Sequential Numbered Lots (#1, #2, …) — one timed auction per unit {effectiveQty(form) > 1 ? <span className="lot-badge">{effectiveQty(form)} lots</span> : <span className="muted small">(applies when quantity &gt; 1)</span>}</label>
             </>
           )}
           {form.format === 'buy_now' && (
@@ -850,7 +853,7 @@ export function ScheduleShowPage(props: {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState('');
   const [importQuery, setImportQuery] = useState('');
-  const [temp, setTemp] = useState({ title: '', category: 'Collectibles', format: 'auction' as Listing['format'], price: '10', qty: '1', shippingProfileId: props.store.shippingProfiles[0]?.id || '', photo: null as MediaItem | null });
+  const [temp, setTemp] = useState({ title: '', category: 'Collectibles', format: 'auction' as Listing['format'], price: '10', qty: '1', sequential: true, shippingProfileId: props.store.shippingProfiles[0]?.id || '', photo: null as MediaItem | null });
   const set = (patch: Partial<ScheduledShow>) => setForm((f) => ({ ...f, ...patch, updatedAt: new Date().toISOString() }));
 
   // Keep Product.showIds and Show.listingIds in sync both ways.
@@ -905,7 +908,7 @@ export function ScheduleShowPage(props: {
   const allErrors = () => [1, 2].flatMap((s) => stepErrors(s, true).map((msg) => ({ step: s, msg })));
   const lineup = form.listingIds.map((id) => props.store.listings.find((l) => l.id === id)).filter((l): l is Listing => !!l);
   const counts = {
-    total: lineup.length,
+    total: expandSlots(lineup).length,
     auction: lineup.filter((l) => l.format === 'auction').length,
     buy_now: lineup.filter((l) => l.format === 'buy_now').length,
     giveaway: lineup.filter((l) => l.format === 'giveaway').length,
@@ -927,7 +930,8 @@ export function ScheduleShowPage(props: {
       format: temp.format,
       startingBid: temp.format === 'auction' ? temp.price : '',
       fixedPrice: temp.format === 'buy_now' ? temp.price : '',
-      quantity: Math.max(1, Number(temp.qty) || 1),
+      quantity: Math.min(100, Math.max(1, Number(temp.qty) || 1)),
+      sequentialLots: temp.format === 'auction' && temp.sequential,
       shippingProfileId: temp.shippingProfileId || form.shippingProfileId,
       showIds: [showDraft.id],
       isTemporary: true,
@@ -941,7 +945,7 @@ export function ScheduleShowPage(props: {
     props.onChange({ ...props.store, shows, listings: [listing, ...syncListings(props.store.listings, nextShow)] });
     setForm(nextShow);
     setTemp({ ...temp, title: '', photo: null });
-    props.notify(`“${listing.title}” (Temporary) added to the lineup.`);
+    props.notify(isSequentialListing(listing) ? `“${listing.title}” added as ${effectiveQty(listing)} numbered lots (#1–#${effectiveQty(listing)}).` : `“${listing.title}” (Temporary) added to the lineup.`);
   };
   const scheduleNow = () => {
     const errs = allErrors();
@@ -1084,20 +1088,22 @@ export function ScheduleShowPage(props: {
         <section className="form-card">
           <h3>Add Products</h3>
           <p className="muted small">Lineup: <strong>{counts.total} total</strong> · 🔨 {counts.auction} auction · 🛍️ {counts.buy_now} Buy It Now · 🎁 {counts.giveaway} giveaway</p>
-          {lineup.length === 0 ? <div className="empty-box"><p>No products yet — import below, create a full listing, or add a temporary one. You can save a draft show with zero products.</p></div> : lineup.map((l, i) => (
-            <div key={l.id} className="inv-card lineup-row">
+          {lineup.length === 0 ? <div className="empty-box"><p>No products yet — import below, create a full listing, or add a temporary one. You can save a draft show with zero products.</p></div> : expandSlots(lineup).map((slot) => { const l = slot.listing; const i = slot.listingIndex; return (
+            <div key={`${l.id}#${slot.n}`} className="inv-card lineup-row">
               <span className="inv-thumb"><MediaView item={l.media[0]} emoji={emojiFor(l.category)} /></span>
               <div className="inv-meta">
-                <strong className="inv-title">#{i + 1} {l.title}</strong>
-                <span className="inv-badges"><span className={'format-badge fmt-' + l.format}>{FORMAT_LABEL[l.format]}</span><span className="inv-price">{l.format === 'giveaway' ? 'FREE' : fmt(listingPrice(l))}</span><span className="muted small">Qty {effectiveQty(l)}</span></span>
+                <strong className="inv-title">{slot.n === 1 ? `#${i + 1} ` : ''}{slot.label}</strong>
+                <span className="inv-badges"><span className={'format-badge fmt-' + l.format}>{FORMAT_LABEL[l.format]}</span><span className="inv-price">{l.format === 'giveaway' ? 'FREE' : fmt(listingPrice(l))}</span>{slot.total > 1 && <span className="lot-badge">Lot #{slot.n} of {slot.total}</span>}{slot.n === 1 && <span className="muted small">Qty {effectiveQty(l)}</span>}</span>
               </div>
-              <span className="lineup-actions">
-                <button type="button" className="iconbtn" onClick={() => moveLineup(i, -1)} disabled={i === 0} aria-label="Move up">↑</button>
-                <button type="button" className="iconbtn" onClick={() => moveLineup(i, 1)} disabled={i === lineup.length - 1} aria-label="Move down">↓</button>
-                <button type="button" className="iconbtn" onClick={() => set({ listingIds: form.listingIds.filter((x) => x !== l.id) })} aria-label="Remove from show">✕</button>
-              </span>
+              {slot.n === 1 && (
+                <span className="lineup-actions">
+                  <button type="button" className="iconbtn" onClick={() => moveLineup(i, -1)} disabled={i === 0} aria-label="Move up">↑</button>
+                  <button type="button" className="iconbtn" onClick={() => moveLineup(i, 1)} disabled={i === lineup.length - 1} aria-label="Move down">↓</button>
+                  <button type="button" className="iconbtn" onClick={() => set({ listingIds: form.listingIds.filter((x) => x !== l.id) })} aria-label="Remove from show">✕</button>
+                </span>
+              )}
             </div>
-          ))}
+          ); })}
           <h4>Import from Inventory</h4>
           <div className="searchbox inv-search" role="search">
             <span aria-hidden>🔎</span>
@@ -1144,6 +1150,12 @@ export function ScheduleShowPage(props: {
               </select>
               <button type="button" className="btn primary small" onClick={addTempListing}>Add Temporary</button>
             </div>
+            {temp.format === 'auction' && (
+              <label className="check dock-check">
+                <input type="checkbox" checked={temp.sequential} onChange={(e) => setTemp({ ...temp, sequential: e.target.checked })} />
+                Run as Sequential Numbered Lots (#1, #2, …)
+              </label>
+            )}
           </div>
         </section>
       )}
@@ -1308,21 +1320,21 @@ export function ShowDetailPage(props: {
           <button className="btn ghost big full danger" onClick={() => { if (confirmCancel) props.onCancel(); else { setConfirmCancel(true); props.notify('Tap Cancel again to confirm — products stay in Inventory.'); } }}>{confirmCancel ? 'Confirm Cancel Show?' : 'Cancel Show'}</button>
         </div>
       )}
-      <h2 className="hub-section-title">Lineup ({lineup.length})</h2>
+      <h2 className="hub-section-title">Lineup ({expandSlots(lineup).length})</h2>
       {lineup.length === 0 ? (
         <div className="activity-empty"><div className="activity-empty-icon" aria-hidden><span>w</span></div><p className="activity-empty-title">No products yet</p><p className="activity-empty-sub">Products added to this show will appear here.</p></div>
       ) : (
         <div className="inv-list">
-          {lineup.map((l, i) => (
-            <div key={l.id} className="inv-card">
+          {expandSlots(lineup).map((slot) => { const l = slot.listing; const i = slot.listingIndex; return (
+            <div key={`${l.id}#${slot.n}`} className="inv-card">
               <button className="inv-thumb" onClick={() => setPreview(l)} aria-label={`Preview ${l.title}`}><MediaView item={l.media[0]} emoji={emojiFor(l.category)} /></button>
               <div className="inv-meta">
-                <strong className="inv-title">#{i + 1} {l.title}</strong>
-                <span className="inv-badges"><span className={'format-badge fmt-' + l.format}>{FORMAT_LABEL[l.format]}</span><span className="inv-price">{l.format === 'giveaway' ? 'FREE' : fmt(listingPrice(l))}</span><span className="muted small">Qty {effectiveQty(l)}</span></span>
+                <strong className="inv-title">{slot.n === 1 ? `#${i + 1} ` : ''}{slot.label}</strong>
+                <span className="inv-badges"><span className={'format-badge fmt-' + l.format}>{FORMAT_LABEL[l.format]}</span><span className="inv-price">{l.format === 'giveaway' ? 'FREE' : fmt(listingPrice(l))}</span>{slot.total > 1 && <span className="lot-badge">Lot #{slot.n} of {slot.total}</span>}{slot.n === 1 && <span className="muted small">Qty {effectiveQty(l)}</span>}</span>
                 <span className="inv-actions"><button className="btn ghost small" onClick={() => setPreview(l)}>View</button></span>
               </div>
             </div>
-          ))}
+          ); })}
         </div>
       )}
       {preview && <ListingPreviewModal listing={preview} sellerName={props.sellerName} onClose={() => setPreview(null)} onBuy={(l) => props.onBuyListing(l)} />}
@@ -1511,7 +1523,7 @@ export function PreLivePage(props: {
 
 type SimBid = { user: string; amount: number };
 const MOCK_VIEWERS = ['collector_k', 'maya.j', 'retro_fan88', 'grail_hunter', 'sneaker_mia', 'watchguy_uk'];
-const incr = (price: number) => (price < 20 ? 1 : price < 100 ? 2 : price < 300 ? 5 : 10);
+const incr = (price: number) => (price < 10 ? 1 : price < 50 ? 2 : price < 100 ? 5 : 10);
 
 export function RehearsalPage(props: {
   show: ScheduledShow;
@@ -1525,7 +1537,7 @@ export function RehearsalPage(props: {
   const [camChecked, setCamChecked] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
   const [phase, setPhase] = useState<'idle' | 'pinned' | 'live' | 'ended'>('idle');
   const [durationSel, setDurationSel] = useState(30);
   const [customDur, setCustomDur] = useState('45');
@@ -1542,13 +1554,31 @@ export function RehearsalPage(props: {
   ]);
   const [chatText, setChatText] = useState('');
   const [checklist, setChecklist] = useState({ camera: false, pinned: false, started: false, sawBid: false, ended: false });
-  const pinned = props.listings.find((l) => l.id === pinnedId) || null;
+  const slots = expandSlots(props.listings);
+  const pinnedSlot = pinnedIdx !== null ? slots[pinnedIdx] ?? null : null;
+  const pinned = pinnedSlot?.listing ?? null;
   const endsRef = useRef<number | null>(null);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const suddenRef = useRef(sudden);
   suddenRef.current = sudden;
   const pushChat = (user: string, text: string, sys = false) => setChat((prev) => [...prev.slice(-60), { user, text, sys }]);
+  const pinnedIdxRef = useRef<number | null>(null);
+  pinnedIdxRef.current = pinnedIdx;
+  const pinSlot = (idx: number) => {
+    const slot = slots[idx];
+    if (!slot) return;
+    setPinnedIdx(idx);
+    setPhase('pinned');
+    setEndsAtMs(null);
+    setRemaining(null);
+    setCurrentBid(listingPrice(slot.listing));
+    setHighBidder(null);
+    setBidCount(0);
+    setBids([]);
+    setChecklist((c) => ({ ...c, pinned: true }));
+    pushChat('System', `Pinned for showcase: ${slot.label}${slot.total > 1 ? ` (Lot #${slot.n} of ${slot.total})` : ''}`, true);
+  };
 
   const checkCamera = async () => {
     try {
@@ -1571,7 +1601,13 @@ export function RehearsalPage(props: {
       if (left <= 0 && phaseRef.current === 'live') {
         setPhase('ended');
         setChecklist((c) => ({ ...c, ended: true }));
-        pushChat('System', currentBid > 0 ? `Practice auction ended — simulated winner @${highBidder} at £${currentBid}. No real order was created.` : 'Practice auction ended with no bids — item passed. No real order was created.', true);
+        const label = pinnedSlot?.label || 'Item';
+        pushChat('System', currentBid > 0 ? `Practice auction ended — simulated winner @${highBidder} at £${currentBid} for ${label}. No real order was created.` : `Practice auction ended with no bids — ${label} passed. No real order was created.`, true);
+        // Auto-advance to the next slot (#2, #3, …) like the live room.
+        const cur = pinnedIdxRef.current;
+        if (cur !== null && cur + 1 < slots.length) {
+          window.setTimeout(() => { if (phaseRef.current === 'ended') pinSlot(cur + 1); }, 1500);
+        }
       }
     };
     tick();
@@ -1622,18 +1658,6 @@ export function RehearsalPage(props: {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [phase]);
 
-  const pin = (l: Listing) => {
-    setPinnedId(l.id);
-    setPhase('pinned');
-    setEndsAtMs(null);
-    setRemaining(null);
-    setCurrentBid(listingPrice(l));
-    setHighBidder(null);
-    setBidCount(0);
-    setBids([]);
-    setChecklist((c) => ({ ...c, pinned: true }));
-    pushChat('System', `Pinned for showcase: ${l.title}`, true);
-  };
   const startPractice = () => {
     if (!pinned) return;
     const dur = durationSel;
@@ -1643,10 +1667,9 @@ export function RehearsalPage(props: {
     pushChat('System', `Practice auction started (${dur}s${sudden ? ', Sudden Death' : ''}) — simulated bids only.`, true);
   };
   const nextPractice = () => {
-    const idx = props.listings.findIndex((l) => l.id === pinnedId);
-    const next = props.listings[idx + 1];
-    if (!next) { props.notify('End of the lineup — practice again from the top!'); return; }
-    pin(next);
+    const idx = pinnedIdxRef.current ?? -1;
+    if (idx + 1 >= slots.length) { props.notify('End of the lineup — practice again from the top!'); return; }
+    pinSlot(idx + 1);
   };
 
   return (
@@ -1686,18 +1709,18 @@ export function RehearsalPage(props: {
 
       <section className="form-card">
         <h3>Practice lineup</h3>
-        {props.listings.length === 0 ? <p className="muted small">No products in this show yet — add some from Schedule Show first.</p> : props.listings.map((l) => (
-          <div key={l.id} className="inv-card lineup-row">
+        {props.listings.length === 0 ? <p className="muted small">No products in this show yet — add some from Schedule Show first.</p> : slots.map((slot, idx) => { const l = slot.listing; return (
+          <div key={`${l.id}#${slot.n}`} className="inv-card lineup-row">
             <span className="inv-thumb"><MediaView item={l.media[0]} emoji={emojiFor(l.category)} /></span>
             <div className="inv-meta">
-              <strong className="inv-title">{l.title}</strong>
+              <strong className="inv-title">{slot.label} {slot.total > 1 && <span className="lot-badge">Lot #{slot.n} of {slot.total}</span>}</strong>
               <span className="muted small">{FORMAT_LABEL[l.format]} · {fmt(listingPrice(l))}</span>
             </div>
-            {pinnedId === l.id ? <span className="paid">📌 {phase === 'live' ? 'LIVE' : phase === 'ended' ? 'Ended' : 'Pinned'}</span> : (
-              <button type="button" className="btn ghost small" disabled={phase === 'live'} onClick={() => pin(l)}>📌 Pin</button>
+            {pinnedIdx === idx ? <span className="paid">📌 {phase === 'live' ? 'LIVE' : phase === 'ended' ? 'Ended' : 'Pinned'}</span> : (
+              <button type="button" className="btn ghost small" disabled={phase === 'live'} onClick={() => pinSlot(idx)}>📌 Pin</button>
             )}
           </div>
-        ))}
+        ); })}
         {pinned && (
           <div className="bid-box rehearsal-bidbox">
             <div className="bid-head">
@@ -1705,6 +1728,7 @@ export function RehearsalPage(props: {
                 <span className="muted small">{phase === 'live' ? 'Current bid (simulated)' : 'Starting price'}</span>
                 <strong className="bid-amount">{fmt(currentBid)}</strong>
                 <span className="muted small block">{highBidder ? `by ${highBidder} · ${bidCount} bid(s)` : 'No bids yet'}</span>
+                {pinnedSlot && pinnedSlot.total > 1 && <span className="lot-badge block">Lot #{pinnedSlot.n} of {pinnedSlot.total}</span>}
               </div>
               <div className={'countdown' + (phase === 'live' && remaining !== null && remaining <= 5 ? ' urgent' : '')}>
                 {phase === 'live' && remaining !== null ? `${Math.ceil(remaining)}s` : phase === 'ended' ? 'ENDED' : '—'}

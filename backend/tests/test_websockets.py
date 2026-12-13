@@ -712,3 +712,30 @@ def test_stage_mode_broadcast_and_connected_resync(client, accounts):
         first = recv(late)
         assert first['type'] == 'connected' and first.get('stage_mode') == 'image'
 
+
+def test_batch_lot_number_fields_roundtrip(client, accounts):
+    seller_tok, _ = accounts['seller']
+    b1_tok, _ = accounts['buyer1']
+    s = client.post('/streams', json={'title': 'Batch Room', 'category': 'Collectibles'}, headers=auth(seller_tok))
+    assert s.status_code == 201, s.text
+    stream = s.json()
+    created = []
+    for i in (1, 2, 3):
+        p = client.post(f"/streams/{stream['id']}/products", json={
+            'title': f'Batch Card #{i}', 'description': 'batch', 'category': 'Collectibles',
+            'condition': 'New', 'starting_price': '10',
+            'lot_number': i, 'lot_total': 3,
+        }, headers=auth(seller_tok))
+        assert p.status_code == 201, p.text
+        created.append(p.json())
+    assert [c['lot_number'] for c in created] == [1, 2, 3]
+    assert all(c['lot_total'] == 3 and c['stock'] == 1 for c in created)
+    # Pinned payload (and therefore the buyer badge) carries the numbers.
+    with ws(client, stream['id'], seller_tok) as sconn, ws(client, stream['id'], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        sconn.send_json({'type': 'pin_item', 'product_id': created[1]['id']})
+        pinned = recv(c1)
+        assert pinned['type'] == 'item:pinned'
+        assert pinned['product']['lot_number'] == 2 and pinned['product']['lot_total'] == 3
+        recv(sconn)
+

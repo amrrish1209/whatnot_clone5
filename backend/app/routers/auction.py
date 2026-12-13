@@ -277,6 +277,8 @@ def create_product(
         queue_position=position,
         listing_type=listing_type,
         stock=payload.stock if listing_type in ("buy_now", "giveaway") else 1,
+        lot_number=payload.lot_number,
+        lot_total=payload.lot_total,
         min_increment=payload.min_increment,
         allow_pre_bids=payload.allow_pre_bids,
         accept_offers=payload.accept_offers,

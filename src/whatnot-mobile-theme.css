@@ -819,3 +819,12 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .app.room-full .stage-mode-image .lk-stage-wrap .lk-controls{left:auto;right:6px;transform:none;bottom:6px}
 .app.room-full .stage-mode-image .lk-stage-wrap .lk-controls button{font-size:.62rem;padding:5px 8px}
 
+
+/* Sticky Up Next bar + batch lot badges */
+.sticky-lot-bar{position:absolute;left:12px;right:84px;bottom:calc(148px + env(safe-area-inset-bottom, 0px));z-index:6;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:rgba(10,10,10,.82);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:14px;padding:8px 10px;backdrop-filter:blur(4px)}
+.sticky-lot-label{font-weight:800;display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sticky-lot-meta{color:#ddd;font-size:.78rem}
+.sticky-gear{background:rgba(255,255,255,.14);color:#fff}
+.lot-badge{display:inline-block;background:#ffe414;color:#111;border-radius:999px;font-size:.68rem;font-weight:800;padding:2px 8px}
+.lot-badge.block{margin-top:2px}
+

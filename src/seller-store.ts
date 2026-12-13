@@ -59,7 +59,14 @@ export interface Listing {
   entrants?: string[];
   /** Quick-created from inside a show (Phase 2 temporary listing). */
   isTemporary?: boolean;
+  /**
+   * Run a multi-quantity auction as sequential numbered lots
+   * (#1, #2, ... #N), one backend Product per unit, so each unit sells
+   * as its own timed auction and its order carries the exact lot label.
+   */
+  sequentialLots?: boolean;
   productId?: number; // backend product id once published into a live show
+  productIds?: number[]; // per-unit backend ids for sequential batches
   streamId?: number;
   createdAt: string;
   updatedAt: string;
@@ -147,6 +154,8 @@ export interface MockOrder {
   id: string;
   listingId: string;
   title: string;
+  /** Exact batch slot label (e.g. "Card #2") so lot -> buyer mapping survives restarts. */
+  lotLabel?: string;
   amount: number;
   buyerName: string;
   sellerName: string;
@@ -208,6 +217,7 @@ export function blankListing(sellerId: string | number): Listing {
     flashSale: false,
     followersOnly: false,
     buyerAppreciation: false,
+    sequentialLots: true,
     showIds: [],
     shippingProfileId: '',
     hazmat: HAZMAT_OPTIONS[0],
@@ -220,6 +230,38 @@ export function blankListing(sellerId: string | number): Listing {
 export function effectiveQty(l: Listing): number {
   if (l.variantsEnabled) return l.variants.reduce((s, v) => s + Math.max(0, Number(v.qty) || 0), 0);
   return Math.max(0, Number(l.quantity) || 0);
+}
+
+/** True when this listing runs as numbered per-unit auction lots. */
+export function isSequentialListing(l: Listing): boolean {
+  return l.format === 'auction' && l.sequentialLots !== false && effectiveQty(l) > 1;
+}
+
+/** Exact slot label, e.g. "Charizard #2" (plain title for single lots). */
+export function slotLabel(l: Listing, n: number): string {
+  return isSequentialListing(l) ? `${l.title || 'Untitled'} #${n}` : (l.title || 'Untitled');
+}
+
+export interface LineupSlot {
+  listing: Listing;
+  listingIndex: number;
+  n: number; // 1-based unit number (1 for non-sequential listings)
+  total: number;
+  label: string;
+}
+
+/** Expand listings into display slots: sequential batches become #1..#N rows. */
+export function expandSlots(listings: Listing[]): LineupSlot[] {
+  const out: LineupSlot[] = [];
+  listings.forEach((listing, listingIndex) => {
+    if (isSequentialListing(listing)) {
+      const total = effectiveQty(listing);
+      for (let n = 1; n <= total; n++) out.push({ listing, listingIndex, n, total, label: slotLabel(listing, n) });
+    } else {
+      out.push({ listing, listingIndex, n: 1, total: 1, label: listing.title || 'Untitled' });
+    }
+  });
+  return out;
 }
 
 export function listingPrice(l: Listing): number {

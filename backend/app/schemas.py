@@ -105,6 +105,8 @@ class ProductCreate(BaseModel):
     # instantly at buy_now_price against `stock` while the stream is live.
     listing_type: str = Field(default="auction", max_length=20)
     stock: int = Field(default=1, ge=0)
+    lot_number: int | None = Field(default=None, ge=1)
+    lot_total: int | None = Field(default=None, ge=1)
     min_increment: Decimal | None = Field(default=None, gt=0)
     allow_pre_bids: bool = False
     accept_offers: bool = False
@@ -141,6 +143,8 @@ class ProductOut(BaseModel):
     queue_position: int
     listing_type: str = "auction"
     stock: int = 1
+    lot_number: int | None = None
+    lot_total: int | None = None
     min_increment: Decimal | None = None
     auction_ends_at: datetime | None = None
     sudden_death: bool = False
