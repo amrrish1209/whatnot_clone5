@@ -82,6 +82,7 @@ export const CATEGORIES = [
  * and its products, and the Categories page filters by these names.
  */
 export const ALL_CATEGORY_NAMES = [
+  'Pokemon Cards',
   'Watches',
   'Sneakers & Shoes',
   'Trading Card Games',

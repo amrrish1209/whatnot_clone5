@@ -639,7 +639,12 @@ export function CreateListingPage(props: {
           {form.format === 'auction' && (
             <>
               <label>Starting Bid (£) *<input type="number" min="1" step="0.01" value={form.startingBid} onChange={(e) => set({ startingBid: e.target.value })} placeholder="e.g. 10" /></label>
-              <label className="check"><input type="checkbox" checked={form.suddenDeath} onChange={(e) => set({ suddenDeath: e.target.checked })} /> ⚡ Sudden Death — auction ends at zero, late bids do NOT extend the timer</label>
+              <label>Time Limit
+                <select value={form.auctionDuration || 30} onChange={(e) => set({ auctionDuration: Number(e.target.value) })} aria-label="Auction time limit">
+                  {[10, 15, 30, 60].map((d) => <option key={d} value={d}>{d}s</option>)}
+                </select>
+              </label>
+              <label className="check"><input type="checkbox" checked={form.suddenDeath} onChange={(e) => set({ suddenDeath: e.target.checked })} /> ⚡ Sudden Death — auction ends at zero, late bids do NOT extend the timer. This means when you're down to 00:01, the last person to bid wins!</label>
               <label className="check"><input type="checkbox" checked={form.reserveForLive} disabled onChange={() => {}} /> Reserve for Live <span className="muted small">(always ON for auctions — item appears in your live show)</span></label>
               <label className="check"><input type="checkbox" checked={form.allowPreBids} onChange={(e) => set({ allowPreBids: e.target.checked })} /> Allow Pre-Bids (bids before the show starts)</label>
               <label className="check"><input type="checkbox" checked={form.sequentialLots !== false} onChange={(e) => set({ sequentialLots: e.target.checked })} /> Run as Sequential Numbered Lots (#1, #2, …) — one timed auction per unit {effectiveQty(form) > 1 ? <span className="lot-badge">{effectiveQty(form)} lots</span> : <span className="muted small">(applies when quantity &gt; 1)</span>}</label>
@@ -836,7 +841,7 @@ export function ScheduleShowPage(props: {
   const blankShow = (): ScheduledShow => ({
     id: uid('show'), sellerId: props.sellerId, title: '', description: '', category: '',
     dateTime: localInputValue(new Date(Date.now() + 24 * 3600_000)),
-    timezone: deviceTimeZone(), thumbnailUrl: '', tags: [], repeat: 'none', durationMins: '1h',
+    timezone: deviceTimeZone(), thumbnailUrl: '', tags: [], primaryFormat: 'singles', moderators: [], repeat: 'none', durationMins: '1h',
     shippingProfileId: props.store.shippingProfiles[0]?.id || '', shippingNote: '',
     combinedShipping: false, sellerNotes: '', visibility: 'public',
     listingIds: props.presetListingId ? [props.presetListingId] : [], status: 'scheduled',
@@ -852,8 +857,9 @@ export function ScheduleShowPage(props: {
   const [doneShow, setDoneShow] = useState<ScheduledShow | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState('');
+  const [modInput, setModInput] = useState('');
   const [importQuery, setImportQuery] = useState('');
-  const [temp, setTemp] = useState({ title: '', category: 'Collectibles', format: 'auction' as Listing['format'], price: '10', qty: '1', sequential: true, shippingProfileId: props.store.shippingProfiles[0]?.id || '', photo: null as MediaItem | null });
+  const [temp, setTemp] = useState({ title: '', category: 'Pokemon Cards', format: 'auction' as Listing['format'], price: '1', qty: '1', sequential: true, duration: '30', suddenDeath: true, shippingProfileId: props.store.shippingProfiles[0]?.id || '', photo: null as MediaItem | null });
   const set = (patch: Partial<ScheduledShow>) => setForm((f) => ({ ...f, ...patch, updatedAt: new Date().toISOString() }));
 
   // Keep Product.showIds and Show.listingIds in sync both ways.
@@ -932,6 +938,8 @@ export function ScheduleShowPage(props: {
       fixedPrice: temp.format === 'buy_now' ? temp.price : '',
       quantity: Math.min(100, Math.max(1, Number(temp.qty) || 1)),
       sequentialLots: temp.format === 'auction' && temp.sequential,
+      suddenDeath: temp.format === 'auction' ? temp.suddenDeath : false,
+      auctionDuration: temp.format === 'auction' ? Number(temp.duration) || 30 : undefined,
       shippingProfileId: temp.shippingProfileId || form.shippingProfileId,
       showIds: [showDraft.id],
       isTemporary: true,
@@ -1053,6 +1061,32 @@ export function ScheduleShowPage(props: {
               <span key={t} className="tag-chip">{t} <button type="button" aria-label={`Remove tag ${t}`} onClick={() => set({ tags: form.tags.filter((x) => x !== t) })}>✕</button></span>
             ))}
           </div>
+          <label className="muted small">Suggested tags (tap to add, up to 3)</label>
+          <div className="dock-row">
+            {['Vintage', 'Graded Cards', 'Sudden Death', 'Near Mint', 'Raw', 'Holo', 'Alt Art'].map((t) => {
+              const active = form.tags.includes(t.toLowerCase());
+              return <button key={t} type="button" className={'duration-chip' + (active ? ' active' : '')} onClick={() => set({ tags: active ? form.tags.filter((x) => x !== t.toLowerCase()) : [...new Set([...form.tags, t.toLowerCase()])].slice(0, 3) })}>{t}</button>;
+            })}
+          </div>
+          <label>Primary Selling Format *</label>
+          <div className="primary-format-list">
+            {([['singles', 'Singles', 'Cards sold individually'], ['breaks', 'Breaks', 'Packs or boxes opened live — spots sold to buyers'], ['surprise', 'Surprise Sets', 'Bundles of products sold without the buyer knowing the contents']] as const).map(([key, label, desc]) => (
+              <label key={key} className="check primary-format-row">
+                <input type="radio" name="primaryFormat" checked={(form.primaryFormat || 'singles') === key} onChange={() => set({ primaryFormat: key })} />
+                <span><strong>{label}</strong> <span className="muted small block">{desc}</span></span>
+              </label>
+            ))}
+          </div>
+          <label>Add Moderators</label>
+          <div className="dock-row">
+            <input value={modInput} onChange={(e) => setModInput(e.target.value)} placeholder="@username" aria-label="Moderator username" style={{ flex: 1, minWidth: 120 }} onKeyDown={(e) => { if (e.key === 'Enter' && modInput.trim()) { e.preventDefault(); set({ moderators: [...new Set([...(form.moderators || []), modInput.trim().replace(/^@/, '')])] }); setModInput(''); } }} />
+            <button type="button" className="btn ghost small" onClick={() => { if (modInput.trim()) { set({ moderators: [...new Set([...(form.moderators || []), modInput.trim().replace(/^@/, '')])] }); setModInput(''); } }}>Add moderator</button>
+          </div>
+          <div className="dock-row">
+            {(form.moderators || []).map((m) => (
+              <span key={m} className="tag-chip">@{m} <button type="button" aria-label={`Remove moderator ${m}`} onClick={() => set({ moderators: (form.moderators || []).filter((x) => x !== m) })}>✕</button></span>
+            ))}
+          </div>
           {stepErrors(1).map((e) => <p key={e} className="error" role="alert">{e}</p>)}
         </section>
       )}
@@ -1130,32 +1164,51 @@ export function ScheduleShowPage(props: {
           </div>
           <div className="temp-listing-form">
             <strong className="small">Create Temporary Listing (quick)</strong>
-            <label className="btn ghost small media-btn">⬆ Photo<input type="file" accept="image/*,video/*" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; const m = await fileToMedia(f); if (m) setTemp({ ...temp, photo: m }); }} /></label>
-            {temp.photo && <span className="muted small">Photo ready: {temp.photo.name}</span>}
-            <input value={temp.title} onChange={(e) => setTemp({ ...temp, title: e.target.value })} placeholder="Title" aria-label="Temporary listing title" />
-            <input value={temp.photo?.kind === 'photo' ? '' : ''} readOnly hidden />
+            <label className="btn ghost small media-btn">📷 Take / upload photo<input type="file" accept="image/*" capture="environment" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; const m = await fileToMedia(f); if (m) setTemp({ ...temp, photo: m }); }} /></label>
+            <p className="muted small">Your product cover image should fit within the frame for best results.</p>
+            {temp.photo && (
+              <span className="inv-thumb temp-photo-preview"><MediaView item={temp.photo} emoji={emojiFor(temp.category)} /></span>
+            )}
+            <input value={temp.title} onChange={(e) => setTemp({ ...temp, title: e.target.value })} placeholder="Title (e.g. SINGLE POKEMON CARD)" aria-label="Temporary listing title" />
+            <div className="store-tabs" role="tablist" aria-label="Temporary listing format">
+              {([['buy_now', '🛍️ Buy It Now'], ['auction', '🔨 Auction'], ['giveaway', '🎁 Giveaway']] as const).map(([key, label]) => (
+                <button key={key} type="button" role="tab" aria-selected={temp.format === key} className={'store-tab' + (temp.format === key ? ' active' : '')} onClick={() => setTemp({ ...temp, format: key })}>{label}</button>
+              ))}
+            </div>
             <div className="dock-row">
-              <select value={temp.category} onChange={(e) => setTemp({ ...temp, category: e.target.value })} aria-label="Temporary listing category">
-                {ALL_CATEGORY_NAMES.map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-              <select value={temp.format} onChange={(e) => setTemp({ ...temp, format: e.target.value as Listing['format'] })} aria-label="Temporary listing format">
-                <option value="auction">🔨 Auction</option>
-                <option value="buy_now">🛍️ Buy It Now</option>
-                <option value="giveaway">🎁 Giveaway</option>
-              </select>
-              <input type="number" min="1" value={temp.price} onChange={(e) => setTemp({ ...temp, price: e.target.value })} placeholder="£" aria-label="Temporary listing price" style={{ width: 72 }} />
-              <input type="number" min="0" value={temp.qty} onChange={(e) => setTemp({ ...temp, qty: e.target.value })} placeholder="Qty" aria-label="Temporary listing quantity" style={{ width: 64 }} />
+              <label className="muted small">{temp.format === 'buy_now' ? 'Fixed Price (£)' : 'Starting Bid (£)'}<input type="number" min="1" value={temp.price} onChange={(e) => setTemp({ ...temp, price: e.target.value })} placeholder="£" aria-label="Temporary listing price" style={{ width: 80 }} /></label>
+              {temp.format === 'auction' && (
+                <label className="muted small">Time Limit
+                  <select value={temp.duration} onChange={(e) => setTemp({ ...temp, duration: e.target.value })} aria-label="Auction time limit">
+                    {[10, 15, 30, 60].map((d) => <option key={d} value={d}>{d}s</option>)}
+                  </select>
+                </label>
+              )}
+              <label className="muted small">Quantity<input type="number" min="1" max="100" value={temp.qty} onChange={(e) => setTemp({ ...temp, qty: e.target.value })} placeholder="Qty" aria-label="Temporary listing quantity" style={{ width: 64 }} /></label>
+            </div>
+            <select value={temp.category} onChange={(e) => setTemp({ ...temp, category: e.target.value })} aria-label="Temporary listing category">
+              {ALL_CATEGORY_NAMES.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+            <label>Shipping Profile
               <select value={temp.shippingProfileId} onChange={(e) => setTemp({ ...temp, shippingProfileId: e.target.value })} aria-label="Temporary listing shipping">
                 {props.store.shippingProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              <button type="button" className="btn primary small" onClick={addTempListing}>Add Temporary</button>
-            </div>
+            </label>
+            <p className="muted small">Sellers cover any shipping adjustments.</p>
             {temp.format === 'auction' && (
-              <label className="check dock-check">
-                <input type="checkbox" checked={temp.sequential} onChange={(e) => setTemp({ ...temp, sequential: e.target.checked })} />
-                Run as Sequential Numbered Lots (#1, #2, …)
-              </label>
+              <>
+                <label className="check dock-check">
+                  <input type="checkbox" checked={temp.suddenDeath} onChange={(e) => setTemp({ ...temp, suddenDeath: e.target.checked })} />
+                  ⚡ Sudden Death <span className="muted small block">This means when you're down to 00:01, the last person to bid wins!</span>
+                </label>
+                <label className="check dock-check">
+                  <input type="checkbox" checked={temp.sequential} onChange={(e) => setTemp({ ...temp, sequential: e.target.checked })} />
+                  Run as Sequential Numbered Lots (#1, #2, …)
+                </label>
+              </>
             )}
+            <button type="button" className="btn yellow big full" onClick={addTempListing}>Add Listing</button>
+            <button type="button" className="btn ghost small" onClick={() => setTemp({ ...temp, title: '', photo: null })}>Cancel</button>
           </div>
         </section>
       )}
@@ -1170,7 +1223,7 @@ export function ScheduleShowPage(props: {
             </select>
           </label>
           <label className="check"><input type="checkbox" checked={form.combinedShipping} onChange={(e) => set({ combinedShipping: e.target.checked })} /> Combined shipping — buyers who win multiple items pay one combined shipping</label>
-          <label>Seller notes for buyers<textarea value={form.sellerNotes} onChange={(e) => set({ sellerNotes: e.target.value })} rows={3} placeholder="e.g. All items ship together next day…" /></label>
+          <label>Show Notes<textarea value={form.sellerNotes} onChange={(e) => set({ sellerNotes: e.target.value })} rows={3} placeholder="Copy-paste notes buyers see on your show page — e.g. $1 starts, giveaways every 10 lots, combined shipping…" /></label>
           <label>Visibility
             <select value={form.visibility} onChange={(e) => set({ visibility: e.target.value as ScheduledShow['visibility'] })}>
               <option value="public">Public — anyone can find and bookmark</option>
@@ -1296,6 +1349,15 @@ export function ShowDetailPage(props: {
   const [preview, setPreview] = useState<Listing | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const lineup = show.listingIds.map((id) => props.store.listings.find((l) => l.id === id)).filter((l): l is Listing => !!l);
+  const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => {
+    const iv = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(iv);
+  }, []);
+  const startsInMs = new Date(show.dateTime).getTime() - nowTick;
+  const countdownLabel = startsInMs > 0
+    ? (() => { const s = Math.floor(startsInMs / 1000); const d = Math.floor(s / 86400); const h = Math.floor((s % 86400) / 3600); const m = Math.floor((s % 3600) / 60); const sec = s % 60; return d > 0 ? `${d}d ${h}h ${m}m` : h > 0 ? `${h}h ${m}m ${sec}s` : `${m}m ${sec}s`; })()
+    : null;
   return (
     <main className="hub-page">
       <button className="linkbtn back" onClick={props.onBack}>← Back</button>
@@ -1303,7 +1365,14 @@ export function ShowDetailPage(props: {
         {show.thumbnailUrl ? <img src={show.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <span className="media-fallback" aria-hidden>{emojiFor(show.category)}</span>}
       </div>
       <h1 className="hub-title">{show.title}</h1>
-      <p className="muted small">{show.category} · {formatShowDateTime(show.dateTime, show.timezone)} · {show.visibility === 'public' ? 'Public' : 'Followers Only'}</p>
+      <p className="muted small">{show.category} · {formatShowDateTime(show.dateTime, show.timezone)} · {show.visibility === 'public' ? 'Public' : 'Followers Only'}{show.primaryFormat ? ` · ${show.primaryFormat === 'singles' ? 'Singles' : show.primaryFormat === 'breaks' ? 'Breaks' : 'Surprise Sets'}` : ''}</p>
+      {countdownLabel && show.status === 'scheduled' && (
+        <p className="winning show-countdown" role="status">⏳ Show starts in <strong>{countdownLabel}</strong></p>
+      )}
+      {(show.moderators?.length || 0) > 0 && <p className="muted small">🛡️ Moderators: {(show.moderators || []).map((m) => `@${m}`).join(' · ')}</p>}
+      <div className="dock-row">
+        <button type="button" className="btn ghost small" onClick={() => { try { void navigator.clipboard?.writeText(window.location.href); } catch { /* ignore */ } props.notify('🔗 Show link copied — share it with friends!'); }}>↗ Share Show</button>
+      </div>
       <p className="muted small">by {props.sellerName}{show.tags.length ? ` · ${show.tags.map((t) => '#' + t).join(' ')}` : ''}</p>
       {show.description && <p>{show.description}</p>}
       {!props.isOwner && (
@@ -1573,6 +1642,7 @@ export function RehearsalPage(props: {
     setEndsAtMs(null);
     setRemaining(null);
     setCurrentBid(listingPrice(slot.listing));
+    if (slot.listing.auctionDuration) setDurationSel(slot.listing.auctionDuration);
     setHighBidder(null);
     setBidCount(0);
     setBids([]);
