@@ -2696,6 +2696,7 @@ function LiveRoom(props: {
               authToken={props.token}
               isPublisher={isOwner}
               cameraFirst={camPublish}
+              facingMode={(() => { try { return sessionStorage.getItem('bidlive-camera-facing') === 'environment' ? 'environment' : 'user'; } catch { return 'user'; } })()}
               enabled={!showEnded && (!isOwner || camPublish)}
               apiUrl={API_URL}
               title={lot.title}

@@ -1509,6 +1509,9 @@ export function PreLivePage(props: {
     try { return sessionStorage.getItem('bidlive-stage-mode-pref') !== 'image'; } catch { return true; }
   });
   const [micOn, setMicOn] = useState(true);
+  const [facing, setFacing] = useState<'user' | 'environment'>(() => {
+    try { return sessionStorage.getItem('bidlive-camera-facing') === 'environment' ? 'environment' : 'user'; } catch { return 'user'; }
+  });
   const [camReady, setCamReady] = useState(false);
   // Hand the pre-live camera choice to the live room: "Camera ON" here
   // must mean the camera actually publishes once the show starts.
@@ -1521,9 +1524,10 @@ export function PreLivePage(props: {
     buy_now: props.listings.filter((l) => l.format === 'buy_now').length,
     giveaway: props.listings.filter((l) => l.format === 'giveaway').length,
   };
-  const checkCamera = async () => {
+  const checkCamera = async (facingOverride?: 'user' | 'environment') => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facingOverride || facing }, audio: true });
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -1534,6 +1538,13 @@ export function PreLivePage(props: {
       setCamReady(false);
       props.notify('Camera/mic unavailable on this device — you can still go live with the placeholder stage.');
     }
+  };
+  const flipCamera = () => {
+    const next = facing === 'user' ? 'environment' : 'user';
+    setFacing(next);
+    try { sessionStorage.setItem('bidlive-camera-facing', next); } catch { /* ignore */ }
+    if (camReady || streamRef.current) void checkCamera(next);
+    props.notify(next === 'environment' ? '📱 Back camera selected — buyers will see through the back camera.' : '🤳 Front camera selected.');
   };
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1560,7 +1571,9 @@ export function PreLivePage(props: {
           <button type="button" className="btn ghost small" onClick={() => void checkCamera()}>📷 Check camera/mic</button>
           <button type="button" className={'btn small' + (camOn ? ' primary' : ' ghost')} onClick={() => { const v = !camOn; setCamOn(v); toggleTrack('video', v); }}>{camOn ? '🎥 Camera ON' : '🎥 Camera OFF'}</button>
           <button type="button" className={'btn small' + (micOn ? ' primary' : ' ghost')} onClick={() => { const v = !micOn; setMicOn(v); toggleTrack('audio', v); }}>{micOn ? '🎤 Mic ON' : '🎤 Mic OFF'}</button>
+          <button type="button" className="btn ghost small" onClick={flipCamera}>{facing === 'user' ? '🔄 Use back camera' : '🔄 Use front camera'}</button>
         </div>
+        <p className="muted small">Camera in use: {facing === 'environment' ? '📱 Back camera (best for showing products)' : '🤳 Front camera (best for showing your face)'}</p>
       </section>
       <section className="form-card">
         <div className="review-preview" style={{ cursor: 'default' }}>
@@ -1574,7 +1587,7 @@ export function PreLivePage(props: {
         <ul className="specs">
           <li><span>Products</span><strong>{props.listings.length} (🔨 {counts.auction} · 🛍️ {counts.buy_now} · 🎁 {counts.giveaway})</strong></li>
           <li><span>Shipping</span><strong>{show.shippingProfileId ? 'Profile selected' : 'Default profile'}</strong></li>
-          <li><span>Camera</span><strong>{camReady ? (camOn ? 'Ready' : 'Off') : 'Not checked / unavailable'}</strong></li>
+          <li><span>Camera</span><strong>{camReady ? (camOn ? `Ready · ${facing === 'environment' ? 'Back' : 'Front'}` : 'Off') : 'Not checked / unavailable'}</strong></li>
         </ul>
         {props.listings.length === 0 && <p className="warning-box" role="alert">⚠️ This show has no products yet — you can go live and add lots from the queue.</p>}
       </section>
@@ -1652,14 +1665,24 @@ export function RehearsalPage(props: {
     pushChat('System', `Pinned for showcase: ${slot.label}${slot.total > 1 ? ` (Lot #${slot.n} of ${slot.total})` : ''}`, true);
   };
 
-  const checkCamera = async () => {
+  const [facing, setFacing] = useState<'user' | 'environment'>(() => {
+    try { return sessionStorage.getItem('bidlive-camera-facing') === 'environment' ? 'environment' : 'user'; } catch { return 'user'; }
+  });
+  const checkCamera = async (facingOverride?: 'user' | 'environment') => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facingOverride || facing }, audio: true });
       streamRef.current = stream;
       if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => {}); }
     } catch { /* mock preview below */ }
     setChecklist((c) => ({ ...c, camera: true }));
     props.notify('Camera/mic check done (mock if no device camera).');
+  };
+  const flipRehearsalCamera = () => {
+    const next = facing === 'user' ? 'environment' : 'user';
+    setFacing(next);
+    try { sessionStorage.setItem('bidlive-camera-facing', next); } catch { /* ignore */ }
+    void checkCamera(next);
   };
   useEffect(() => () => { streamRef.current?.getTracks().forEach((t) => t.stop()); }, []);
 
@@ -1775,6 +1798,7 @@ export function RehearsalPage(props: {
         <div className="dock-row">
           <button type="button" className="btn ghost small" onClick={() => void checkCamera()}>📷 Check camera/mic</button>
           <button type="button" className={'btn small' + (camOn ? ' primary' : ' ghost')} onClick={() => { const v = !camOn; setCamOn(v); streamRef.current?.getVideoTracks().forEach((t) => { t.enabled = v; }); }}>{camOn ? '🎥 Camera ON' : '🎥 Camera OFF'}</button>
+          <button type="button" className="btn ghost small" onClick={flipRehearsalCamera}>{facing === 'user' ? '🔄 Use back camera' : '🔄 Use front camera'}</button>
           <button type="button" className={'btn small' + (micOn ? ' primary' : ' ghost')} onClick={() => { const v = !micOn; setMicOn(v); streamRef.current?.getAudioTracks().forEach((t) => { t.enabled = v; }); }}>{micOn ? '🎤 Mic ON' : '🎤 Mic OFF'}</button>
         </div>
       </section>
