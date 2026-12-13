@@ -15,9 +15,11 @@ import {
 import {
   effectiveQty,
   formatShowDateTime,
+  isSequentialListing,
   listingPrice,
   loadSellerStore,
   saveSellerStore,
+  slotLabel,
   type Listing,
   type ScheduledShow,
   type SellerStore,
@@ -69,6 +71,7 @@ type WsEventMsg = {
     title?: string; category?: string;
     allow_pre_bids?: boolean; accept_offers?: boolean; flash_sale?: boolean;
     flash_price?: string | null; flash_ends_at?: string | null;
+    lot_number?: number | null; lot_total?: number | null;
   };
 };
 
@@ -258,6 +261,7 @@ type ApiProduct = {
   auction_ends_at?: string | null; sudden_death?: boolean;
   allow_pre_bids?: boolean; accept_offers?: boolean; flash_sale?: boolean;
   flash_price?: string | null; flash_ends_at?: string | null;
+  lot_number?: number | null; lot_total?: number | null;
 };
 type ApiOffer = {
   id: number; product_id: number; stream_id: number; buyer_id: number; seller_id: number;
@@ -292,6 +296,8 @@ async function fetchBackendRooms(): Promise<Room[]> {
       flashSale: !!p.flash_sale,
       flashPrice: p.flash_price ? Number(p.flash_price) : undefined,
       flashEndsAt: p.flash_ends_at || undefined,
+      lotNumber: p.lot_number ?? undefined,
+      lotTotal: p.lot_total ?? undefined,
       videoUrl: p.video_url || undefined,
       imageUrl: p.image_url || undefined,
       hue: hueForString(p.title),
@@ -490,7 +496,11 @@ export default function App() {
     setOpenRoomId(null);
     window.scrollTo({ top: 0 });
   };
-  const createBackendProduct = async (listing: Listing, streamId: number): Promise<ApiProduct | null> => {
+  const createBackendProduct = async (
+    listing: Listing,
+    streamId: number,
+    lot?: { n: number; total: number },
+  ): Promise<ApiProduct | null> => {
     if (!token) return null;
     const firstMedia = listing.media[0]?.url || '';
     const imageUrl = /^https?:\/\//i.test(firstMedia) || firstMedia.startsWith('/media/') ? firstMedia : '';
@@ -499,7 +509,7 @@ export default function App() {
         method: 'POST',
         token,
         body: {
-          title: listing.title || 'Untitled',
+          title: lot ? `${listing.title || 'Untitled'} #${lot.n}` : (listing.title || 'Untitled'),
           description: listing.description || 'Listed from Seller Hub.',
           category: listing.category || 'Collectibles',
           condition: listing.condition || 'As described',
@@ -508,7 +518,9 @@ export default function App() {
           starting_price: listing.format === 'giveaway' ? '1' : String(Math.max(1, listingPrice(listing) || 1)),
           buy_now_price: listing.format === 'buy_now' ? String(Math.max(1, listingPrice(listing) || 1)) : null,
           listing_type: listing.format,
-          stock: Math.max(1, effectiveQty(listing) || 1),
+          stock: lot ? 1 : Math.max(1, effectiveQty(listing) || 1),
+          lot_number: lot?.n ?? null,
+          lot_total: lot?.total ?? null,
           min_increment: null,
           allow_pre_bids: !!listing.allowPreBids,
           accept_offers: !!listing.acceptOffers,
@@ -518,14 +530,30 @@ export default function App() {
       return null;
     }
   };
+  // Sequential batches become one backend Product per unit ("#1".." #N"),
+  // each its own timed auction with its own order; everything else stays
+  // a single product exactly as before.
+  const createBackendProductUnits = async (listing: Listing, streamId: number): Promise<ApiProduct[]> => {
+    if (!isSequentialListing(listing)) {
+      const p = await createBackendProduct(listing, streamId);
+      return p ? [p] : [];
+    }
+    const total = Math.min(100, effectiveQty(listing));
+    const out: ApiProduct[] = [];
+    for (let n = 1; n <= total; n++) {
+      const p = await createBackendProduct(listing, streamId, { n, total });
+      if (p) out.push(p);
+    }
+    return out;
+  };
   const publishListingToBackend = async (listing: Listing) => {
     if (!token) return;
     let updated = listing;
     for (const showId of listing.showIds) {
       const show = sellerStore.shows.find((s) => s.id === showId);
       if (!show?.streamId || updated.productId) continue;
-      const p = await createBackendProduct(updated, show.streamId);
-      if (p) updated = { ...updated, productId: p.id, streamId: show.streamId };
+      const units = await createBackendProductUnits(updated, show.streamId);
+      if (units.length) updated = { ...updated, productId: units[0].id, productIds: units.map((u) => u.id), streamId: show.streamId };
     }
     if (updated !== listing) {
       setSellerStore((prev) => ({ ...prev, listings: prev.listings.map((l) => (l.id === updated.id ? updated : l)) }));
@@ -542,17 +570,17 @@ export default function App() {
         const pref = sessionStorage.getItem('bidlive-stage-mode-pref');
         if (pref === 'camera' || pref === 'image') sessionStorage.setItem(`stage-mode-${stream.id}`, pref);
       } catch { /* ignore */ }
-      const created: Record<string, number> = {};
+      const created: Record<string, { first: number; ids: number[] }> = {};
       for (const lid of show.listingIds) {
         const listing = sellerStore.listings.find((l) => l.id === lid);
         if (!listing || listing.productId) continue;
-        const p = await createBackendProduct(listing, stream.id);
-        if (p) created[listing.id] = p.id;
+        const units = await createBackendProductUnits(listing, stream.id);
+        if (units.length) created[listing.id] = { first: units[0].id, ids: units.map((u) => u.id) };
       }
       setSellerStore((prev) => ({
         ...prev,
         shows: prev.shows.map((s) => (s.id === show.id ? { ...s, streamId: stream.id, status: 'live' } : s)),
-        listings: prev.listings.map((l) => (created[l.id] ? { ...l, productId: created[l.id], streamId: stream.id } : l)),
+        listings: prev.listings.map((l) => (created[l.id] ? { ...l, productId: created[l.id].first, productIds: created[l.id].ids, streamId: stream.id } : l)),
         sessions: [...prev.sessions, {
           id: 'session-' + Date.now(), showId: show.id, streamId: stream.id, title: show.title,
           startedAt: new Date().toISOString(), peakViewers: 0, salesTotal: 0, ordersCount: 0,
@@ -604,6 +632,7 @@ export default function App() {
       }),
       mockOrders: [...prev.mockOrders, {
         id: 'mock-' + Date.now(), listingId: listing.id, title: listing.title,
+        lotLabel: isSequentialListing(listing) ? slotLabel(listing, Math.max(1, effectiveQty(listing))) : undefined,
         amount: listingPrice(listing), buyerName: user.name, sellerName: user.name,
         kind: 'buy_now', status: 'pending_payment', createdAt: new Date().toISOString(),
       }],
@@ -751,6 +780,8 @@ export default function App() {
             flashSale: !!p.flash_sale,
             flashPrice: p.flash_price ? Number(p.flash_price) : l.flashPrice,
             flashEndsAt: p.flash_ends_at || l.flashEndsAt,
+            lotNumber: p.lot_number ?? l.lotNumber,
+            lotTotal: p.lot_total ?? l.lotTotal,
             sold: p.status === 'sold' ? true : l.sold,
           };
         });
@@ -792,6 +823,8 @@ export default function App() {
             flashSale: p?.flash_sale ?? l.flashSale,
             flashPrice: p?.flash_price ? Number(p.flash_price) : l.flashPrice,
             flashEndsAt: p?.flash_ends_at ?? l.flashEndsAt,
+            lotNumber: p?.lot_number ?? l.lotNumber,
+            lotTotal: p?.lot_total ?? l.lotTotal,
             sold: p?.status === 'sold' ? true : l.sold,
           };
         });
@@ -1137,7 +1170,7 @@ export default function App() {
         .filter((m) => m.buyerName === user.name || m.sellerName === user.name)
         .map((m) => ({
           id: `mock-${m.id}`,
-          title: m.title,
+          title: m.lotLabel || m.title,
           seller: m.sellerName || 'Seller',
           emoji: '🎁',
           amount: m.amount,
@@ -1992,6 +2025,9 @@ function LiveRoom(props: {
   const [storeOpen, setStoreOpen] = useState(false);
   const [storeTab, setStoreTab] = useState<'queue' | 'buy' | 'sold' | 'giveaway' | 'offers' | 'tips'>('queue');
   const [newProto, setNewProto] = useState(false);
+  const newProtoRef = useRef(false);
+  const pendingStartRef = useRef<number | null>(null);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
   const serverOffsetRef = useRef(0);
   // Phase 3 live stats + controls (all local mirrors of server state).
   const [viewerCount, setViewerCount] = useState(room.viewers || 128);
@@ -2035,6 +2071,7 @@ function LiveRoom(props: {
   const [newLotPrice, setNewLotPrice] = useState('10');
   const [newLotType, setNewLotType] = useState<'auction' | 'buy_now'>('auction');
   const [newLotStock, setNewLotStock] = useState('1');
+  const [newLotSequential, setNewLotSequential] = useState(true);
   // NOTE: no per-lot stageMode reset — the seller's camera stays live
   // across Pin / Start / Next Item switches for the whole show.
   const onWsEventRef = useRef(props.onWsEvent);
@@ -2062,6 +2099,7 @@ function LiveRoom(props: {
           if (typeof msg.server_time === 'number') {
             serverOffsetRef.current = msg.server_time - Date.now();
             setNewProto(true);
+            newProtoRef.current = true;
           }
           const endsAt = msg.ends_at ?? (msg.type === 'connected' ? msg.auction?.ends_at : undefined);
           const rem = typeof msg.remaining_seconds === 'number' ? msg.remaining_seconds : (msg.type === 'connected' ? msg.auction?.remaining_seconds : undefined);
@@ -2074,6 +2112,22 @@ function LiveRoom(props: {
           if (msg.type === 'auction:ended' || msg.type === 'auction_ended') {
             setEndsAtMs(null); setRemainingSec(0);
             if (msg.status === 'sold') { bumpSale(Number(msg.amount || 0)); bumpOrder(); }
+            // Auto-advance (seller, stays on camera): pin the next lot
+            // ~1.5s after the winner banner so #2 is loaded in the sticky
+            // bar, ready for a one-tap Start with the same settings.
+            if (isOwner) {
+              window.setTimeout(() => {
+                const r = roomRef.current;
+                const isNext = (l: Lot, i: number) => l.backendId !== undefined && l.listingType === 'auction' && !l.sold && l.backendStatus !== 'sold' && l.backendStatus !== 'unsold' && l.backendStatus !== 'cancelled' && l.backendStatus !== 'live';
+                const next = r.lots.find((l, i) => i > r.lotIndex && isNext(l, i)) || r.lots.find((l, i) => isNext(l, i));
+                if (!next?.backendId) return;
+                if (newProtoRef.current) {
+                  try { wsRef.current?.send(JSON.stringify({ type: 'pin_item', product_id: next.backendId })); } catch { /* ignore */ }
+                } else {
+                  props.notify(`⏭ Up next: ${next.title} — tap Start Auction when ready.`);
+                }
+              }, 1500);
+            }
           }
           if (typeof msg.viewer_count === 'number') {
             setViewerCount(msg.viewer_count);
@@ -2340,51 +2394,90 @@ function LiveRoom(props: {
     }
     props.notify('Log in to buy.');
   };
+  const lotFromApi = (p: ApiProduct): Lot => ({
+    id: `be-product-${p.id}`,
+    backendId: p.id,
+    backendStatus: p.status,
+    title: p.title,
+    detail: p.description || 'Listed from your studio.',
+    condition: p.condition || 'As described',
+    emoji: emojiForCategory(p.category),
+    category: p.category,
+    listingType: lotTypeFromApi(p.listing_type),
+    stock: p.stock ?? 1,
+    suddenDeath: !!p.sudden_death,
+    lotNumber: p.lot_number ?? undefined,
+    lotTotal: p.lot_total ?? undefined,
+    videoUrl: p.video_url || undefined,
+    imageUrl: p.image_url || undefined,
+    hue: hueForString(p.title),
+    startPrice: Number(p.starting_price),
+    currentBid: Number(p.current_price),
+    buyNow: p.buy_now_price ? Number(p.buy_now_price) : undefined,
+    endsInSec: 0,
+    bids: [],
+  });
   const handleAddLot = (e: React.FormEvent) => {
     e.preventDefault();
     if (room.backendId === undefined || !props.token || !newLotTitle.trim()) return;
     const price = Math.max(1, Number(newLotPrice) || 1);
-    apiJson<ApiProduct>(`/streams/${room.backendId}/products`, {
-      method: 'POST',
-      token: props.token,
-      body: {
-        title: newLotTitle.trim(),
-        description: 'Added live from the show queue.',
-        category: room.category,
-        condition: 'As described',
-        starting_price: String(price),
-        buy_now_price: newLotType === 'buy_now' ? String(price) : null,
-        listing_type: newLotType,
-        stock: Math.max(0, Number(newLotStock) || 1),
-        min_increment: null,
-      },
-    })
-      .then((p) => {
-        props.onLotAdded?.({
-          id: `be-product-${p.id}`,
-          backendId: p.id,
-          backendStatus: p.status,
-          title: p.title,
-          detail: p.description || 'Listed from your studio.',
-          condition: p.condition || 'As described',
-          emoji: emojiForCategory(p.category),
-          category: p.category,
-          listingType: lotTypeFromApi(p.listing_type),
-          stock: p.stock ?? 1,
-          suddenDeath: !!p.sudden_death,
-          videoUrl: p.video_url || undefined,
-          imageUrl: p.image_url || undefined,
-          hue: hueForString(p.title),
-          startPrice: Number(p.starting_price),
-          currentBid: Number(p.current_price),
-          buyNow: p.buy_now_price ? Number(p.buy_now_price) : undefined,
-          endsInSec: 0,
-          bids: [],
-        });
+    const qty = Math.min(100, Math.max(1, Number(newLotStock) || 1));
+    const sequential = newLotSequential && newLotType === 'auction' && qty > 1;
+    const total = sequential ? qty : 1;
+    const baseTitle = newLotTitle.trim();
+    const streamId = room.backendId;
+    const token = props.token;
+    void (async () => {
+      try {
+        for (let n = 1; n <= total; n++) {
+          const p = await apiJson<ApiProduct>(`/streams/${streamId}/products`, {
+            method: 'POST',
+            token,
+            body: {
+              title: sequential ? `${baseTitle} #${n}` : baseTitle,
+              description: 'Added live from the show queue.',
+              category: room.category,
+              condition: 'As described',
+              starting_price: String(price),
+              buy_now_price: newLotType === 'buy_now' ? String(price) : null,
+              listing_type: newLotType,
+              stock: sequential ? 1 : qty,
+              lot_number: sequential ? n : null,
+              lot_total: sequential ? total : null,
+              min_increment: null,
+            },
+          });
+          props.onLotAdded?.(lotFromApi(p));
+        }
         setNewLotTitle('');
-        props.notify(`“${p.title}” added to the queue.`);
-      })
-      .catch((err) => props.notify(err instanceof ApiError ? err.message : 'Could not add lot — try again.'));
+        setQuickAddOpen(false);
+        props.notify(sequential ? `Added ${total} numbered lots (${baseTitle} #1–#${total}).` : `“${baseTitle}” added to the queue.`);
+      } catch (err) {
+        props.notify(err instanceof ApiError ? err.message : 'Could not add lot — try again.');
+      }
+    })();
+  };
+  // Sticky bar "Start Auction" for a lot that isn't on stage yet: pin it
+  // first, then start as soon as the pin lands (same settings, one tap).
+  useEffect(() => {
+    if (!pendingStartRef.current) return;
+    const t = room.lots.find((l) => l.backendId === pendingStartRef.current);
+    if (t?.backendStatus === 'pinned') {
+      pendingStartRef.current = null;
+      sendWs({ type: 'start_auction', product_id: t.backendId, duration_seconds: durationSel, sudden_death: suddenSel, extension_seconds: extSel, window_seconds: 10 });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.lots]);
+  const barLot: Lot | null = (() => {
+    const cur = room.lots[room.lotIndex];
+    if (cur && !cur.sold && cur.backendStatus !== 'sold' && cur.backendStatus !== 'unsold' && cur.backendStatus !== 'cancelled') return cur;
+    return room.lots.find((l) => l.listingType === 'auction' && !l.sold && l.backendStatus !== 'sold' && l.backendStatus !== 'unsold' && l.backendStatus !== 'cancelled') || null;
+  })();
+  const handleBarStart = () => {
+    if (!barLot?.backendId) return;
+    if (barLot.backendId === lot.backendId) { handleStartAuction(); return; }
+    pendingStartRef.current = barLot.backendId;
+    handlePinItem(barLot.backendId);
   };
   const handleChat = (text: string) => {
     if (sendWs({ type: 'chat', text })) return;
@@ -2454,7 +2547,10 @@ function LiveRoom(props: {
   // app-level handler leave the live room.
   useEffect(() => {
     const onSwipeBack = (e: Event) => {
-      if (checkoutOpen) {
+      if (quickAddOpen) {
+        setQuickAddOpen(false);
+        e.preventDefault();
+      } else if (checkoutOpen) {
         setCheckoutOpen(false);
         pendingActionRef.current = null;
         e.preventDefault();
@@ -2472,7 +2568,7 @@ function LiveRoom(props: {
     };
     window.addEventListener('bidlive-swipe-back', onSwipeBack);
     return () => window.removeEventListener('bidlive-swipe-back', onSwipeBack);
-  }, [checkoutOpen, storeOpen, endConfirm, cancelConfirm, selectedMsg]);
+  }, [quickAddOpen, checkoutOpen, storeOpen, endConfirm, cancelConfirm, selectedMsg]);
 
   return (
     <main className="room">
@@ -2644,6 +2740,22 @@ function LiveRoom(props: {
               </span>
             ))}
           </div>
+          {isOwner && room.backendId !== undefined && (
+            <div className="sticky-lot-bar" aria-label="Up next lot controls">
+              <span className="sticky-lot-label">
+                {barLot ? barLot.title : 'No lots queued'}
+                {barLot?.lotNumber ? <span className="lot-badge">Lot #{barLot.lotNumber} of {barLot.lotTotal}</span> : null}
+              </span>
+              {barLot && <span className="sticky-lot-meta">{fmt(barLot.currentBid)} · {durationSel}s{suddenSel ? ' · ⚡ Sudden Death' : ` · +${extSel}s ext`}</span>}
+              {barLot && barLot.backendStatus === 'live' && !barLot.sold ? (
+                <span className="live-pill">● LIVE {remainingSec !== null ? fmtTime(Math.ceil(remainingSec)) : ''}</span>
+              ) : barLot && barLot.listingType === 'auction' && !barLot.sold ? (
+                <button type="button" className="btn yellow small" onClick={handleBarStart}>▶ Start Auction</button>
+              ) : null}
+              <button type="button" className="iconbtn sticky-gear" aria-label="Auction settings" onClick={() => document.querySelector('.seller-dock')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>⚙️</button>
+              <button type="button" className="btn ghost small" onClick={() => setQuickAddOpen(true)}>＋ Quick Add</button>
+            </div>
+          )}
         </section>
 
         <aside className="room-side">
@@ -2688,6 +2800,7 @@ function LiveRoom(props: {
               <div>
                 <span className="muted small">{lot.listingType === 'buy_now' ? 'Buy It Now price' : lot.backendStatus === 'pinned' ? 'Starting price' : 'Current bid'}</span>
                 <strong className="bid-amount">{fmt(lot.listingType === 'buy_now' ? buyPriceFor(lot) : lot.currentBid)}</strong>
+                {lot.lotNumber ? <span className="lot-badge block">Lot #{lot.lotNumber} of {lot.lotTotal}</span> : null}
                 <span className="muted small block">{lot.bids[0] ? `by ${lot.bids[0].user}` : 'No bids yet'}</span>
               </div>
               <div className={'countdown' + (!lot.sold && remainingSec !== null && remainingSec <= 5 ? ' urgent' : '')}>
@@ -2972,18 +3085,22 @@ function LiveRoom(props: {
                     <option value="auction">🔨 Auction</option>
                     <option value="buy_now">🛍️ Buy It Now</option>
                   </select>
-                  {newLotType === 'buy_now' && (
-                    <input type="number" min="0" value={newLotStock} onChange={(e) => setNewLotStock(e.target.value)} placeholder="Stock" aria-label="Stock" style={{ width: 64 }} />
-                  )}
+                  <input type="number" min="1" max="100" value={newLotStock} onChange={(e) => setNewLotStock(e.target.value)} placeholder={newLotType === 'buy_now' ? 'Stock' : 'Qty'} aria-label="Quantity" style={{ width: 64 }} />
                   <button className="btn primary small" type="submit">Add</button>
                 </div>
+                {newLotType === 'auction' && (
+                  <label className="check dock-check">
+                    <input type="checkbox" checked={newLotSequential} onChange={(e) => setNewLotSequential(e.target.checked)} />
+                    Run as Sequential Numbered Lots (#1, #2, …)
+                  </label>
+                )}
               </form>
             )}
             <ul className="bid-list">
               {room.lots.map((l, i) => (
                 <li key={l.id} className="queue-row">
                   <button className="lot-link" onClick={() => props.onProduct(l)}>
-                    {l.emoji} {l.title} — {l.listingType === 'giveaway' ? '🎁 FREE giveaway' : l.listingType === 'buy_now' ? `${fmt(buyPriceFor(l))} · Buy It Now · ${l.stock ?? 0} left` : l.sold ? `sold ${fmt(l.currentBid)}` : fmt(l.currentBid)}
+                    {l.emoji} {l.title}{l.lotNumber ? ` · Lot #${l.lotNumber} of ${l.lotTotal}` : ''} — {l.listingType === 'giveaway' ? '🎁 FREE giveaway' : l.listingType === 'buy_now' ? `${fmt(buyPriceFor(l))} · Buy It Now · ${l.stock ?? 0} left` : l.sold ? `sold ${fmt(l.currentBid)}` : fmt(l.currentBid)}
                   </button>
                   {i === room.lotIndex && l.backendStatus === 'live' && <span className="live-dot"> live</span>}
                   {i === room.lotIndex && l.backendStatus === 'pinned' && <span className="live-dot"> 📌 pinned</span>}
@@ -3135,6 +3252,36 @@ function LiveRoom(props: {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {quickAddOpen && (
+        <div className="overlay sheet-overlay" role="dialog" aria-modal="true" aria-label="Quick Add lot" onClick={() => setQuickAddOpen(false)}>
+          <div className="store-sheet checkout-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="store-head">
+              <strong>＋ Quick Add — mid-stream batch</strong>
+              <button className="iconbtn" onClick={() => setQuickAddOpen(false)} aria-label="Close quick add">✕</button>
+            </div>
+            <form className="add-lot-form" onSubmit={handleAddLot}>
+              <input value={newLotTitle} onChange={(e) => setNewLotTitle(e.target.value)} placeholder="Lot title" aria-label="New lot title" required />
+              <div className="dock-row">
+                <input type="number" min="1" value={newLotPrice} onChange={(e) => setNewLotPrice(e.target.value)} placeholder="£" aria-label="New lot price" style={{ width: 72 }} />
+                <select value={newLotType} onChange={(e) => setNewLotType(e.target.value as 'auction' | 'buy_now')} aria-label="Listing type">
+                  <option value="auction">🔨 Auction</option>
+                  <option value="buy_now">🛍️ Buy It Now</option>
+                </select>
+                <input type="number" min="1" max="100" value={newLotStock} onChange={(e) => setNewLotStock(e.target.value)} placeholder={newLotType === 'buy_now' ? 'Stock' : 'Qty'} aria-label="Quantity" style={{ width: 64 }} />
+              </div>
+              {newLotType === 'auction' && (
+                <label className="check dock-check">
+                  <input type="checkbox" checked={newLotSequential} onChange={(e) => setNewLotSequential(e.target.checked)} />
+                  Run as Sequential Numbered Lots (#1, #2, … up to #100)
+                </label>
+              )}
+              <button className="btn yellow big full" type="submit">Add to queue</button>
+              <button type="button" className="btn ghost full" onClick={() => setQuickAddOpen(false)}>Cancel</button>
+            </form>
           </div>
         </div>
       )}

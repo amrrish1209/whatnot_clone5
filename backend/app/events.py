@@ -43,6 +43,8 @@ def product_payload(product) -> dict:
         "queue_position": product.queue_position,
         "listing_type": getattr(product, "listing_type", "auction") or "auction",
         "stock": getattr(product, "stock", 1),
+        "lot_number": getattr(product, "lot_number", None),
+        "lot_total": getattr(product, "lot_total", None),
         "min_increment": str(product.min_increment) if getattr(product, "min_increment", None) is not None else None,
         "auction_ends_at": product.auction_ends_at.isoformat() if getattr(product, "auction_ends_at", None) else None,
         "sudden_death": bool(getattr(product, "sudden_death", False)),

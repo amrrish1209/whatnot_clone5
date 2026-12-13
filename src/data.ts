@@ -36,6 +36,9 @@ export type Lot = {
   flashSale?: boolean;
   flashPrice?: number;
   flashEndsAt?: string;
+  /** Batch position ("Lot #2 of 10") for sequential numbered lots. */
+  lotNumber?: number;
+  lotTotal?: number;
 };
 export type Room = {
   id: string;
