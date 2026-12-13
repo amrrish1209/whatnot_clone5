@@ -737,6 +737,36 @@ export default function App() {
 
   // Real-time events from the backend WebSocket (chat, bids, countdown
   // start/extension, auction end) — all from real accounts.
+  const lotFromPayload = (p: ApiProduct): Lot => ({
+    id: `be-product-${p.id}`,
+    backendId: p.id,
+    backendStatus: p.status,
+    title: p.title,
+    detail: p.description || 'Listed via the backend API.',
+    condition: p.condition || 'See seller',
+    emoji: emojiForCategory(p.category),
+    category: p.category,
+    listingType: lotTypeFromApi(p.listing_type),
+    stock: p.stock ?? 1,
+    minIncrement: p.min_increment ? Number(p.min_increment) : undefined,
+    suddenDeath: !!p.sudden_death,
+    allowPreBids: !!p.allow_pre_bids,
+    acceptOffers: !!p.accept_offers,
+    flashSale: !!p.flash_sale,
+    flashPrice: p.flash_price ? Number(p.flash_price) : undefined,
+    flashEndsAt: p.flash_ends_at || undefined,
+    lotNumber: p.lot_number ?? undefined,
+    lotTotal: p.lot_total ?? undefined,
+    videoUrl: p.video_url || undefined,
+    imageUrl: p.image_url || undefined,
+    hue: hueForString(p.title),
+    startPrice: Number(p.starting_price),
+    currentBid: Number(p.current_price),
+    buyNow: p.buy_now_price ? Number(p.buy_now_price) : undefined,
+    endsInSec: p.status === 'live' ? AUCTION_SECONDS : 0,
+    bids: [],
+    sold: p.status === 'sold',
+  });
   const handleWsEvent = (roomId: string, msg: WsEventMsg) => {
     if (msg.type === 'error') {
       setToast(msg.detail || 'Something went wrong');
@@ -771,7 +801,8 @@ export default function App() {
       // In-room REST resync (poll/visibility): merge fresh product states
       // and jump the stage to the live/pinned lot. Self-heals any missed
       // WS event without needing a page reload.
-      const byId = new Map(msg.products.map((p) => [p.id, p]));
+      const products = msg.products;
+      const byId = new Map(products.map((p) => [p.id, p]));
       setRooms((prev) => prev.map((r) => {
         if (r.id !== roomId) return r;
         const lots = r.lots.map((l) => {
@@ -794,6 +825,12 @@ export default function App() {
             sold: p.status === 'sold' ? true : l.sold,
           };
         });
+        // Append lots added mid-stream (Quick Add) that this client has
+        // not seen yet, so pin/start for them works without a reload.
+        const known = new Set(lots.map((l) => l.backendId));
+        for (const p of products) {
+          if (!known.has(p.id)) lots.push(lotFromPayload(p));
+        }
         const liveIdx = lots.findIndex((l) => l.backendStatus === 'live');
         const pinnedIdx = lots.findIndex((l) => l.backendStatus === 'pinned');
         return { ...r, lots, lotIndex: liveIdx >= 0 ? liveIdx : pinnedIdx >= 0 ? pinnedIdx : r.lotIndex };
@@ -816,7 +853,14 @@ export default function App() {
       setRooms((prev) => prev.map((r) => {
         if (r.id !== roomId) return r;
         const idx = r.lots.findIndex((l) => l.backendId === pid);
-        if (idx < 0) return r;
+        if (idx < 0) {
+          // Lot added mid-stream (Quick Add) — append it, and jump to it
+          // when the seller pins it for showcase.
+          const p = msg.product;
+          if (!p?.id || ev === 'buy_now:claimed') return r;
+          const lots = [...r.lots, lotFromPayload(p as unknown as ApiProduct)];
+          return ev === 'item:pinned' ? { ...r, lots, lotIndex: lots.length - 1 } : { ...r, lots };
+        }
         const lots = r.lots.map((l, i) => {
           if (i !== idx) return l;
           const p = msg.product;
@@ -1190,7 +1234,7 @@ export default function App() {
     : [];
 
   return (
-    <div className={'app' + (view === 'categories' && !openRoom ? ' cat-dark' : '') + (openRoom ? ' room-full' : '')}>
+    <div className={'app' + (view === 'categories' && !openRoom ? ' cat-dark' : '') + (openRoom ? ' room-full' : '') + (openRoom && !(user?.id && openRoom.backendSellerId === user.id) ? ' buyer-locked' : '')}>
       <header className="topbar">
         <div className="searchbox" role="search">
           <span aria-hidden>🔎</span>
@@ -2606,6 +2650,12 @@ function LiveRoom(props: {
               <button className="head-pill-btn" aria-label="Back to all shows" onClick={props.onBack}>⌄</button>
             </div>
           </div>
+          {!isOwner && !lot.sold && lot.listingType === 'auction' && lot.backendStatus !== 'live' && (
+            <div className="waiting-host-banner" role="status">
+              <span>Waiting for Host…</span>
+              <button type="button" className="btn yellow full" onClick={() => { try { void navigator.clipboard?.writeText(window.location.href); } catch { /* ignore */ } props.notify('🔗 Show link copied — share it with friends!'); }}>↗ Share Show</button>
+            </div>
+          )}
           <Suspense fallback={null}>
             <LiveKitStage
               streamId={room.backendId}
@@ -2845,7 +2895,7 @@ function LiveRoom(props: {
           )}
         </section>
 
-        <aside className="room-side">
+        <aside className={'room-side' + (!isOwner ? ' buyer-hidden-side' : '')}>
           <div className="room-seller">
             <span className="avatar" aria-hidden>{room.seller.slice(0, 1)}</span>
             <div>
