@@ -1634,6 +1634,8 @@ export function RehearsalPage(props: {
   const pushChat = (user: string, text: string, sys = false) => setChat((prev) => [...prev.slice(-60), { user, text, sys }]);
   const pinnedIdxRef = useRef<number | null>(null);
   pinnedIdxRef.current = pinnedIdx;
+  const bidStateRef = useRef<{ amount: number; user: string | null }>({ amount: 0, user: null });
+  useEffect(() => { bidStateRef.current = { amount: currentBid, user: highBidder }; }, [currentBid, highBidder]);
   const pinSlot = (idx: number) => {
     const slot = slots[idx];
     if (!slot) return;
@@ -1672,7 +1674,7 @@ export function RehearsalPage(props: {
         setPhase('ended');
         setChecklist((c) => ({ ...c, ended: true }));
         const label = pinnedSlot?.label || 'Item';
-        pushChat('System', currentBid > 0 ? `Practice auction ended — simulated winner @${highBidder} at £${currentBid} for ${label}. No real order was created.` : `Practice auction ended with no bids — ${label} passed. No real order was created.`, true);
+        pushChat('System', bidStateRef.current.amount > 0 ? `Practice auction ended — simulated winner @${bidStateRef.current.user} at £${bidStateRef.current.amount} for ${label}. No real order was created.` : `Practice auction ended with no bids — ${label} passed. No real order was created.`, true);
         // Auto-advance to the next slot (#2, #3, …) like the live room.
         const cur = pinnedIdxRef.current;
         if (cur !== null && cur + 1 < slots.length) {
