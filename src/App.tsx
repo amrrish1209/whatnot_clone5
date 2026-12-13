@@ -1971,6 +1971,7 @@ function LiveRoom(props: {
   const { room } = props;
   const lot = room.lots[room.lotIndex];
   const [customBid, setCustomBid] = useState('');
+  const [customBidOpen, setCustomBidOpen] = useState(false);
   const [chatText, setChatText] = useState('');
   const [tab, setTab] = useState<'bids' | 'lots'>('bids');
   const chatRef = useRef<HTMLDivElement>(null);
@@ -2584,7 +2585,7 @@ function LiveRoom(props: {
       <button className="linkbtn back" onClick={props.onBack}>← All shows</button>
 
       <div className="room-grid">
-        <section className={'stage stage-mode-' + stageMode} style={{ background: `linear-gradient(160deg, hsl(${room.hue} 75% 32%), hsl(${(room.hue + 70) % 360} 80% 14%))` }}>
+        <section className={'stage stage-mode-' + stageMode + (!isOwner ? ' buyer-dock-mode' : '')} style={{ background: `linear-gradient(160deg, hsl(${room.hue} 75% 32%), hsl(${(room.hue + 70) % 360} 80% 14%))` }}>
           <div className="stage-bg" aria-hidden>
             <LotMedia lot={lot} variant="stage" />
           </div>
@@ -2713,6 +2714,83 @@ function LiveRoom(props: {
             <button className="btn primary" type="submit" disabled={!chatEnabled && !isOwner}>Send</button>
           </form>
         </section>
+          {!isOwner && (
+            <div className="buyer-bid-dock" aria-label="Bid controls">
+              <p className="dock-banner" role="status">
+                <span className="viewers-dot" aria-hidden />
+                {lot.sold
+                  ? `🎉 Sold to @${lot.bids[0]?.user ?? 'the winner'} for ${fmt(lot.currentBid)}`
+                  : lot.bids[0] && lot.backendStatus === 'live'
+                    ? `${lot.bids[0].user} is winning!`
+                    : lot.listingType === 'giveaway'
+                      ? '🎁 FREE Giveaway — winner pays £0'
+                      : lot.backendStatus === 'live' && lot.suddenDeath
+                        ? '⚡ Sudden Death — timer will not extend'
+                        : '🔴 Live auction'}
+              </p>
+              <div className="dock-product">
+                <span className="dock-thumb" aria-hidden><LotMedia lot={lot} variant="cover" /></span>
+                <span className="dock-meta">
+                  <strong className="dock-title">{lot.title}{lot.lotNumber ? <span className="lot-badge">Lot #{lot.lotNumber} of {lot.lotTotal}</span> : null}</strong>
+                  <small>{lot.condition || lot.category || ''}{lot.listingType === 'buy_now' ? ` · ${lot.stock ?? 0} left` : ''}</small>
+                </span>
+                <span className="dock-price">
+                  <strong>{fmt(lot.listingType === 'buy_now' ? buyPriceFor(lot) : lot.currentBid)}</strong>
+                  <small className={'dock-countdown' + (!lot.sold && remainingSec !== null && remainingSec <= 5 ? ' urgent' : '')}>
+                    {lot.sold ? 'Sold' : remainingSec !== null ? `🕐 ${fmtTime(Math.ceil(remainingSec))}` : lot.listingType === 'buy_now' ? 'Buy It Now' : (lot.backendStatus ?? '').toUpperCase()}
+                  </small>
+                </span>
+              </div>
+              {lot.sold ? (
+                <p className="dock-waiting">Awaiting Next Item</p>
+              ) : lot.listingType === 'giveaway' ? (
+                giveawayState?.productId === lot.backendId ? (
+                  <button type="button" className="btn yellow big full" disabled={enteredGiveaways.includes(String(lot.backendId))} onClick={() => lot.backendId !== undefined && handleGiveawayEnter(lot.backendId)}>
+                    {enteredGiveaways.includes(String(lot.backendId)) ? 'Entered ✓ — good luck!' : `🎁 Enter giveaway · ${giveawayState!.entrants} in`}
+                  </button>
+                ) : (
+                  <p className="dock-waiting">Giveaway opens soon…</p>
+                )
+              ) : lot.listingType === 'buy_now' ? (
+                <>
+                  {lot.acceptOffers && offerDraft?.productId === lot.backendId && (
+                    <div className="dock-custom-row">
+                      <input type="number" min="1" value={offerDraft!.amount} onChange={(e) => setOfferDraft({ productId: lot.backendId!, amount: e.target.value })} placeholder={`Offer under ${fmt(buyPriceFor(lot))}`} aria-label="Offer amount in pounds" />
+                      <button type="button" className="btn ghost" onClick={() => handleMakeOffer(lot)}>Send offer</button>
+                    </div>
+                  )}
+                  <div className="dock-actions">
+                    {lot.acceptOffers && (
+                      <button type="button" className="btn ghost dock-custom-btn" onClick={() => setOfferDraft(offerDraft?.productId === lot.backendId ? null : { productId: lot.backendId!, amount: '' })}>Make Offer</button>
+                    )}
+                    <button type="button" className="btn yellow big dock-bid-btn" disabled={(lot.stock ?? 0) <= 0} onClick={() => handleBuyNowItem(lot)}>
+                      {(lot.stock ?? 0) <= 0 ? 'Sold out' : `Buy Now · ${fmt(buyPriceFor(lot))}`}
+                    </button>
+                  </div>
+                </>
+              ) : lot.backendStatus === 'live' || lot.allowPreBids ? (
+                <>
+                  {customBidOpen && (
+                    <div className="dock-custom-row">
+                      <input type="number" min={minBid} value={customBid} onChange={(e) => setCustomBid(e.target.value)} placeholder={`£${minBid}+`} aria-label="Custom bid in pounds" />
+                      <button type="button" className="btn ghost" onClick={() => handleBid(customBid ? Number(customBid) : undefined)}>Place bid</button>
+                    </div>
+                  )}
+                  <div className="dock-actions">
+                    <button type="button" className="btn ghost dock-custom-btn" onClick={() => setCustomBidOpen((v) => !v)}>Custom</button>
+                    <button type="button" className="btn yellow big dock-bid-btn" disabled={iAmWinning} onClick={() => handleBid()}>
+                      {iAmWinning ? '🏆 Winning' : `Bid ${fmt(minBid)} >>`}
+                    </button>
+                  </div>
+                  {lot.buyNow && (
+                    <button type="button" className="btn ghost full dock-buynow" onClick={handleBuyNow}>Buy Now · {fmt(buyPriceFor(lot))}</button>
+                  )}
+                </>
+              ) : (
+                <p className="dock-waiting">Waiting for host to start…</p>
+              )}
+            </div>
+          )}
           <div className="right-rail">
             <button
               type="button"
