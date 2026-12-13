@@ -331,9 +331,16 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .app.cat-dark .mobile-nav-icon.nav-sell { border-color: #111111; color: #111111; }
 .categories-page {
   background: #ffffff; color: #111111;
-  margin: 0 -12px; padding: 6px 14px 34px;
+  margin: 0; padding: 6px 0 34px;
   overflow-x: clip;
 }
+/* Phones: main is left-aligned with all slack on the right, so span
+   the full app width and inset content 12px — symmetric with Home. */
+@media (max-width: 640px) {
+  .categories-page { width: 100%; margin: 0; padding-left: 12px; padding-right: 12px; }
+}
+.topbar .searchbox { min-width: 0; }
+.topbar .searchbox input { min-width: 0; }
 .cat-head-row { display: flex; align-items: center; justify-content: space-between; }
 .cat-head-row h2, .cat-page-title { color: #111111; font-size: 1.3rem; margin: 14px 0 12px; }
 .cat-showall { background: none; border: 0; color: #555555; font-weight: 600; font-size: 0.9rem; }
@@ -781,7 +788,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .giveaway-live{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .chat-mod-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 0}
 .chat-msg.selected{background:rgba(255,228,20,.35);border-radius:8px}
-.live-now-strip{margin:10px 14px}
+.live-now-strip{margin:10px 0}
 .live-now-strip h3{margin:4px 0 8px;font-size:1rem}
 .live-now-row{display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}
 .live-now-row::-webkit-scrollbar{display:none}
