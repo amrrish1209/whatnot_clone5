@@ -180,6 +180,10 @@ class Product(Base):
         String(20), nullable=False, default="auction", index=True
     )
     stock: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # Batch / multi-quantity sequential lots: position of this unit
+    # within its batch ("Lot #3 of 10"), null for ordinary single lots.
+    lot_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lot_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Optional seller-set minimum bid increment; null = derive from price.
     min_increment: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     # Server-authoritative countdown: when the running auction ends (UTC).
