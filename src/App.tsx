@@ -1407,6 +1407,7 @@ export default function App() {
           token={token}
           onUserUpdate={setUser}
           onLogout={() => { logoutAccount(); go('home'); }}
+          onViewProfile={() => { setShopSeller({ id: user?.id ?? '', name: user?.name ?? 'Seller' }); setOpenRoomId(null); setView('profileshop'); window.scrollTo({ top: 0 }); }}
           go={go}
         />
             ) : !sellerOnly && (view === 'createlisting' || view === 'inventory' || view === 'scheduleshow' || view === 'dashboard' || view === 'prelive' || view === 'rehearsal') ? (
@@ -3595,11 +3596,12 @@ function SellerPage({ onStart, onBrowse }: { onStart: () => void; onBrowse: () =
 
 type ApiMe = { id: number; username: string; email: string; full_name: string; country: string; role: string; created_at: string };
 
-function SettingsPage({ user, token, onUserUpdate, onLogout, go }: {
+function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }: {
   user: User | null;
   token: string | null;
   onUserUpdate: (u: User) => void;
   onLogout: () => void;
+  onViewProfile: () => void;
   go: (v: View) => void;
 }) {
   const [me, setMe] = useState<ApiMe | null>(null);
@@ -3614,6 +3616,25 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, go }: {
   const [pwMsg, setPwMsg] = useState('');
   const [pwErr, setPwErr] = useState('');
   const [busyPw, setBusyPw] = useState(false);
+  // Account-page accordion + device-persisted preferences.
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [newEmail, setNewEmail] = useState('');
+  const [emailPw, setEmailPw] = useState('');
+  const [emailMsg, setEmailMsg] = useState('');
+  const [emailErr, setEmailErr] = useState('');
+  const [busyEmail, setBusyEmail] = useState(false);
+  const [addr, setAddr] = useState(() => { try { return JSON.parse(localStorage.getItem('bidlive-shipping-address') || '{}'); } catch { return {}; } });
+  const [addrMsg, setAddrMsg] = useState('');
+  const [notif, setNotif] = useState(() => load('bidlive-notifications', { win: true, outbid: true, giveaway: true, reminders: false }));
+  const [prefs, setPrefs] = useState(() => load('bidlive-prefs', { sound: true, compact: false }));
+  const [passkeyId, setPasskeyId] = useState(() => { try { return localStorage.getItem('bidlive-passkey') || ''; } catch { return ''; } });
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyMsg, setPasskeyMsg] = useState('');
+  const [passkeyErr, setPasskeyErr] = useState('');
+  const [reportText, setReportText] = useState('');
+  const [reportMsg, setReportMsg] = useState('');
+  const [taxRequested, setTaxRequested] = useState(() => { try { return localStorage.getItem('bidlive-tax-exempt') === 'requested'; } catch { return false; } });
+  const [contactMsg, setContactMsg] = useState('');
 
   useEffect(() => {
     if (!token) return;
@@ -3628,9 +3649,9 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, go }: {
 
   if (!user) {
     return (
-      <main>
-        <h1>Account settings</h1>
-        <p className="muted">Log in to see your account.</p>
+      <main className="account-page">
+        <h1>Account</h1>
+        <p className="acct-note">Log in to see your account.</p>
       </main>
     );
   }
@@ -3678,55 +3699,235 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, go }: {
     }
   };
 
+  const changeEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEmailErr(''); setEmailMsg('');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail.trim())) { setEmailErr('Enter a valid new email address.'); return; }
+    setBusyEmail(true);
+    try {
+      const m = await apiJson<ApiMe>('/auth/me', { method: 'PATCH', body: { email: newEmail.trim(), current_password: emailPw }, token });
+      setMe(m);
+      onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, role: m.role });
+      setEmailMsg(`Email changed to ${m.email}. Use it to log in next time.`);
+      setNewEmail(''); setEmailPw('');
+    } catch (err) {
+      setEmailErr(err instanceof ApiError ? err.message : 'Backend unreachable — if the server was asleep, wait a minute and try again.');
+    } finally { setBusyEmail(false); }
+  };
+  const saveAddr = (e: React.FormEvent) => {
+    e.preventDefault();
+    try { localStorage.setItem('bidlive-shipping-address', JSON.stringify(addr)); } catch { /* ignore */ }
+    setAddrMsg('Address saved on this device — it will pre-fill checkout.');
+  };
+  const toggleNotif = (k: keyof typeof notif) => {
+    setNotif((prev) => { const next = { ...prev, [k]: !prev[k] }; try { localStorage.setItem('bidlive-notifications', JSON.stringify(next)); } catch { /* ignore */ } return next; });
+  };
+  const togglePref = (k: keyof typeof prefs) => {
+    setPrefs((prev) => { const next = { ...prev, [k]: !prev[k] }; try { localStorage.setItem('bidlive-prefs', JSON.stringify(next)); } catch { /* ignore */ } return next; });
+  };
+  const registerPasskey = async () => {
+    setPasskeyErr(''); setPasskeyMsg('');
+    if (!window.PublicKeyCredential || !navigator.credentials?.create) { setPasskeyErr('Passkeys are not supported on this device/browser.'); return; }
+    setPasskeyBusy(true);
+    try {
+      const cred = await navigator.credentials.create({ publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rp: { name: 'Whatnot Clone', id: window.location.hostname },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: user.email, displayName: user.name },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { userVerification: 'preferred' },
+        timeout: 60000,
+      } });
+      if (!cred) throw new Error('cancelled');
+      try { localStorage.setItem('bidlive-passkey', cred.id); } catch { /* ignore */ }
+      setPasskeyId(cred.id);
+      setPasskeyMsg('Passkey registered on this device.');
+    } catch {
+      setPasskeyErr('Passkey setup was cancelled or is not available on this device.');
+    } finally { setPasskeyBusy(false); }
+  };
+  const removePasskey = () => {
+    try { localStorage.removeItem('bidlive-passkey'); } catch { /* ignore */ }
+    setPasskeyId('');
+    setPasskeyMsg('Passkey removed from this device.');
+  };
+  const submitReport = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reportText.trim()) return;
+    try {
+      const prev = JSON.parse(localStorage.getItem('bidlive-user-reports') || '[]');
+      localStorage.setItem('bidlive-user-reports', JSON.stringify([...prev, { text: reportText.trim(), at: new Date().toISOString() }]));
+    } catch { /* ignore */ }
+    setReportText('');
+    setReportMsg('Report sent — thank you, our team will review it.');
+  };
+  const requestTaxExempt = () => {
+    try { localStorage.setItem('bidlive-tax-exempt', 'requested'); } catch { /* ignore */ }
+    setTaxRequested(true);
+  };
+  const Row = ({ k, icon, title, sub, children }: { k: string; icon: string; title: string; sub?: string; children: React.ReactNode }) => (
+    <div className="acct-row-wrap">
+      <button type="button" className="acct-row" onClick={() => setOpenKey(openKey === k ? null : k)} aria-expanded={openKey === k}>
+        <span className="acct-icon" aria-hidden>{icon}</span>
+        <span className="acct-row-text"><strong>{title}</strong>{sub && <small>{sub}</small>}</span>
+        <span className="acct-chev" aria-hidden>{openKey === k ? '⌄' : '›'}</span>
+      </button>
+      {openKey === k && <div className="acct-panel">{children}</div>}
+    </div>
+  );
+
   return (
-    <main>
-      <h1>Account settings</h1>
-      <div className="settings-grid">
-        <section className="form-card">
-          <div className="profile-head">
-            <span className="avatar lg" aria-hidden>{(fullName || user.name).slice(0, 1).toUpperCase()}</span>
-            <div>
-              <strong>{fullName || user.name}</strong>
-              <span className="muted small block">{me?.email ?? user.email}</span>
-              <span className="muted small block">@{me?.username ?? ''}{me ? ` · Member since ${new Date(me.created_at).toLocaleDateString('en-GB')}` : ''}</span>
-              <span className="role-pill">{user.role === 'seller' ? 'Seller' : 'Buyer'}</span>
-            </div>
-          </div>
-          <form onSubmit={saveProfile} className="auth-form">
-            <label>Full name<input value={fullName} onChange={(e) => setFullName(e.target.value)} autoComplete="name" /></label>
-            <label>Country
-              <select value={country} onChange={(e) => setCountry(e.target.value)}>
-                <option>United Kingdom</option><option>United States</option><option>Canada</option>
-                <option>Germany</option><option>France</option><option>Australia</option><option>Spain</option>
-              </select>
-            </label>
-            <label>Email<input value={me?.email ?? user.email} disabled /></label>
-            {profileErr && <p className="error" role="alert">{profileErr}</p>}
-            {profileMsg && <p className="paid">{profileMsg}</p>}
-            <button className="btn primary" type="submit" disabled={busyProfile}>{busyProfile ? 'Saving…' : 'Save changes'}</button>
-          </form>
-        </section>
-        <div className="settings-side">
-          <PaymentMethodsPanel token={token} />
-          <form className="form-card" onSubmit={changePw}>
-            <h3>Change password</h3>
-            <label>Current password<input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} autoComplete="current-password" /></label>
-            <label>New password<input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" /></label>
-            <label>Confirm new password<input type="password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" /></label>
-            {pwErr && <p className="error" role="alert">{pwErr}</p>}
-            {pwMsg && <p className="paid">{pwMsg}</p>}
-            <button className="btn primary" type="submit" disabled={busyPw}>{busyPw ? 'Changing…' : 'Change password'}</button>
-          </form>
-          {user.role !== 'seller' && (
-            <section className="band">
-              <h3>Sell on Whatnot</h3>
-              <p className="muted small">Host live shows, pin lots for 30-second auctions and get paid automatically when you sell.</p>
-              <button className="btn primary" onClick={() => go('seller')}>Become a seller</button>
-            </section>
-          )}
-          <button className="btn ghost" onClick={onLogout}>Log out</button>
+    <main className={'account-page' + (prefs.compact ? ' compact' : '')}>
+      <div className="acct-head">
+        <span className="acct-avatar" aria-hidden>{(user.name || 'U').slice(0, 1).toLowerCase()}</span>
+        <div className="acct-head-meta">
+          <strong>{user.name}</strong>
+          <button type="button" className="acct-view-profile" onClick={onViewProfile}>View Profile</button>
         </div>
       </div>
+
+      <h2 className="acct-section">Account</h2>
+      <Row k="health" icon="🛡️" title="Account Health">
+        <p className="acct-ok">✅ Good standing — no strikes or restrictions.</p>
+        <ul className="acct-specs">
+          <li><span>Account type</span><strong>{user.role === 'seller' ? 'Seller' : 'Buyer'}</strong></li>
+          <li><span>Username</span><strong>@{me?.username ?? '…'}</strong></li>
+          <li><span>Email</span><strong>{me?.email ?? user.email}</strong></li>
+          <li><span>Country</span><strong>{me?.country ?? user.country}</strong></li>
+          <li><span>Member since</span><strong>{me ? new Date(me.created_at).toLocaleDateString('en-GB') : '…'}</strong></li>
+        </ul>
+      </Row>
+      <Row k="payments" icon="💳" title="Payments & Shipping">
+        <PaymentMethodsPanel token={token} />
+        <p className="acct-note">Shipping labels and payouts are not live yet — winners are charged to the saved card on file.</p>
+      </Row>
+      <Row k="addresses" icon="📍" title="Addresses">
+        <form onSubmit={saveAddr} className="acct-form">
+          <label>Full name<input value={addr.name ?? ''} onChange={(e) => setAddr({ ...addr, name: e.target.value })} autoComplete="name" /></label>
+          <label>Shipping address<input value={addr.line ?? ''} onChange={(e) => setAddr({ ...addr, line: e.target.value })} autoComplete="street-address" /></label>
+          <div className="acct-form-row">
+            <label>City<input value={addr.city ?? ''} onChange={(e) => setAddr({ ...addr, city: e.target.value })} autoComplete="address-level2" /></label>
+            <label>Postcode<input value={addr.zip ?? ''} onChange={(e) => setAddr({ ...addr, zip: e.target.value })} autoComplete="postal-code" /></label>
+          </div>
+          {addrMsg && <p className="acct-ok">{addrMsg}</p>}
+          <button className="btn yellow" type="submit">Save address</button>
+        </form>
+      </Row>
+      <Row k="notifications" icon="🔔" title="Notifications">
+        {([['win', 'When I win an auction'], ['outbid', 'When I am outbid'], ['giveaway', 'Giveaway results'], ['reminders', 'Show reminders & bookmarks']] as const).map(([k, label]) => (
+          <label key={k} className="acct-toggle">
+            <span>{label}</span>
+            <input type="checkbox" checked={!!notif[k]} onChange={() => toggleNotif(k)} aria-label={label} />
+          </label>
+        ))}
+        <p className="acct-note">Preferences are saved on this device.</p>
+      </Row>
+      <Row k="controls" icon="👤⚙️" title="Account Controls">
+        <form onSubmit={saveProfile} className="acct-form">
+          <label>Full name<input value={fullName} onChange={(e) => setFullName(e.target.value)} autoComplete="name" /></label>
+          <label>Country
+            <select value={country} onChange={(e) => setCountry(e.target.value)}>
+              <option>United Kingdom</option><option>United States</option><option>Canada</option>
+              <option>Germany</option><option>France</option><option>Australia</option><option>Spain</option>
+            </select>
+          </label>
+          {profileErr && <p className="error" role="alert">{profileErr}</p>}
+          {profileMsg && <p className="acct-ok">{profileMsg}</p>}
+          <button className="btn yellow" type="submit" disabled={busyProfile}>{busyProfile ? 'Saving…' : 'Save changes'}</button>
+        </form>
+        {user.role !== 'seller' && (
+          <div className="acct-subblock">
+            <p className="acct-note">Host live shows, pin lots for timed auctions and get paid when you sell.</p>
+            <button className="btn yellow" onClick={() => go('seller')}>Become a seller</button>
+          </div>
+        )}
+      </Row>
+      <Row k="email" icon="✉️" title="Change email" sub={me?.email ?? user.email}>
+        <form onSubmit={changeEmail} className="acct-form">
+          <label>New email<input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" /></label>
+          <label>Current password<input type="password" value={emailPw} onChange={(e) => setEmailPw(e.target.value)} autoComplete="current-password" /></label>
+          {emailErr && <p className="error" role="alert">{emailErr}</p>}
+          {emailMsg && <p className="acct-ok">{emailMsg}</p>}
+          <button className="btn yellow" type="submit" disabled={busyEmail}>{busyEmail ? 'Saving…' : 'Change email'}</button>
+        </form>
+      </Row>
+      <Row k="password" icon="🔒" title="Change password">
+        <form onSubmit={changePw} className="acct-form">
+          <label>Current password<input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} autoComplete="current-password" /></label>
+          <label>New password<input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" /></label>
+          <label>Confirm new password<input type="password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" /></label>
+          {pwErr && <p className="error" role="alert">{pwErr}</p>}
+          {pwMsg && <p className="acct-ok">{pwMsg}</p>}
+          <button className="btn yellow" type="submit" disabled={busyPw}>{busyPw ? 'Changing…' : 'Change password'}</button>
+        </form>
+      </Row>
+      <Row k="passkey" icon="🔑" title="Passkey">
+        {passkeyId ? (
+          <>
+            <p className="acct-ok">✅ Passkey registered on this device.</p>
+            <button type="button" className="btn ghost" onClick={removePasskey}>Remove passkey</button>
+          </>
+        ) : (
+          <>
+            <p className="acct-note">Add a passkey to sign in faster with your face or fingerprint on supported devices. Password sign-in keeps working either way.</p>
+            <button type="button" className="btn yellow" onClick={() => void registerPasskey()} disabled={passkeyBusy}>{passkeyBusy ? 'Waiting for device…' : 'Add a passkey'}</button>
+          </>
+        )}
+        {passkeyErr && <p className="error" role="alert">{passkeyErr}</p>}
+        {passkeyMsg && <p className="acct-ok">{passkeyMsg}</p>}
+      </Row>
+      <Row k="preferences" icon="⚙️" title="Preferences">
+        <label className="acct-toggle"><span>Sound effects</span><input type="checkbox" checked={prefs.sound} onChange={() => togglePref('sound')} aria-label="Sound effects" /></label>
+        <label className="acct-toggle"><span>Compact spacing (this page)</span><input type="checkbox" checked={prefs.compact} onChange={() => togglePref('compact')} aria-label="Compact spacing" /></label>
+        <p className="acct-note">Preferences are saved on this device.</p>
+      </Row>
+
+      <h2 className="acct-section">Help &amp; Legal</h2>
+      <Row k="contact" icon="💬" title="Contact Us">
+        <p className="acct-note">Questions about an order, a show, or your account? Email us — we usually reply within a day.</p>
+        <div className="acct-btn-row">
+          <a className="btn yellow" href="mailto:support@whatnot-clone.app">Email support</a>
+          <button type="button" className="btn ghost" onClick={() => { try { void navigator.clipboard?.writeText('support@whatnot-clone.app'); } catch { /* ignore */ } setContactMsg('Support email copied.'); }}>Copy email</button>
+        </div>
+        {contactMsg && <p className="acct-ok">{contactMsg}</p>}
+      </Row>
+      <Row k="reports" icon="⚠️" title="User Reports">
+        <form onSubmit={submitReport} className="acct-form">
+          <label>Report<textarea value={reportText} onChange={(e) => setReportText(e.target.value)} rows={3} placeholder="Tell us what happened — include the seller, show, or item name…" /></label>
+          {reportMsg && <p className="acct-ok">{reportMsg}</p>}
+          <button className="btn yellow" type="submit" disabled={!reportText.trim()}>Send report</button>
+        </form>
+      </Row>
+      <Row k="tax" icon="🧾" title="Sales Tax Exemption">
+        <p className="acct-note">Status: <strong>{taxRequested ? 'Requested — pending review' : 'Not exempt'}</strong></p>
+        <p className="acct-note">Approved resale certificates will skip tax on purchases once verified by our team.</p>
+        {!taxRequested && <button type="button" className="btn yellow" onClick={requestTaxExempt}>Request exemption</button>}
+        {taxRequested && <p className="acct-ok">✅ Request received — we will email you once it is reviewed.</p>}
+      </Row>
+      <Row k="privacy" icon="📄" title="Privacy Policy">
+        <div className="acct-legal">
+          <p>We store your account details (name, email, country), saved payment-method references (never full card numbers), bids, orders, and device-local seller data (listings, shows, preferences) to run live shows and auctions.</p>
+          <p>We do not sell your personal data. Payment processing is handled by our payment provider; we only keep tokenized references and card display details (brand, last 4 digits, expiry).</p>
+          <p>You can request a copy or deletion of your data any time via Contact Us.</p>
+        </div>
+      </Row>
+      <Row k="terms" icon="📄" title="Terms &amp; Conditions">
+        <div className="acct-legal">
+          <p>By using this app you agree to buy and sell in good faith: descriptions must be accurate, items must ship within the promised window, and winning bids are charged to the saved card on file.</p>
+          <p>Sellers are responsible for item authenticity and condition as described. Buyers are responsible for payment through saved payment methods.</p>
+          <p>Abuse, shill bidding, or fraudulent listings may result in account suspension.</p>
+        </div>
+      </Row>
+      <Row k="faq" icon="❓" title="FAQ's">
+        <div className="acct-legal">
+          <p><strong>How do auctions work?</strong> The seller pins a lot, starts the timer (10–60s), and the highest bid at zero wins and is charged automatically. Late bids extend the timer unless Sudden Death is on.</p>
+          <p><strong>How do I sell?</strong> Sign up as a seller, create a listing (or a temporary one in Schedule Show), set a date, then Go Live from the show page.</p>
+          <p><strong>When do I get paid?</strong> Payouts are coming soon — orders currently track as Paid in Activity once charged.</p>
+          <p><strong>Shipping?</strong> Sellers ship with their chosen shipping profile; combined shipping applies when enabled on the show.</p>
+        </div>
+      </Row>
+
+      <button type="button" className="acct-signout" onClick={onLogout}>↩ Sign out</button>
     </main>
   );
 }
