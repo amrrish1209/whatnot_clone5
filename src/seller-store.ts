@@ -47,6 +47,8 @@ export interface Listing {
   startingBid: string;
   fixedPrice: string;
   suddenDeath: boolean;
+  /** Seller-set auction length for this listing (seconds); rehearsal/live default. */
+  auctionDuration?: number;
   reserveForLive: boolean;
   allowPreBids: boolean;
   acceptOffers: boolean;
@@ -92,6 +94,10 @@ export interface ScheduledShow {
   timezone: string; // IANA tz name captured at creation (e.g. Asia/Calcutta)
   thumbnailUrl: string;
   tags: string[];
+  /** Primary Selling Format chosen at scheduling (Singles/Breaks/Surprise Sets). */
+  primaryFormat?: 'singles' | 'breaks' | 'surprise';
+  /** Moderator usernames added at scheduling (shown on the show page). */
+  moderators?: string[];
   repeat: 'none' | 'daily' | 'weekly';
   durationMins: string; // estimated duration label, e.g. "1h"
   shippingProfileId: string;
@@ -211,6 +217,7 @@ export function blankListing(sellerId: string | number): Listing {
     startingBid: '',
     fixedPrice: '',
     suddenDeath: false,
+    auctionDuration: 30,
     reserveForLive: true,
     allowPreBids: false,
     acceptOffers: false,
