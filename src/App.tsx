@@ -123,6 +123,15 @@ try {
 } catch {
   /* ignore */
 }
+/** Parse a server ISO timestamp; naive values (no tz suffix, e.g. from
+ *  SQLite) are UTC, not local time — appending 'Z' keeps countdowns and
+ *  elapsed times correct regardless of backend storage. */
+const parseServerTime = (s?: string | null): number => {
+  if (!s) return NaN;
+  const t = s.trim();
+  if (!t.includes('T')) return Date.parse(t);
+  return /(Z|[+-]\d{2}:?\d{2})$/i.test(t) ? Date.parse(t) : Date.parse(t + 'Z');
+};
 const incrementFor = (amount: number) =>
   amount < 10 ? 1 : amount < 50 ? 2 : amount < 100 ? 5 : 10;
 const lotTypeFromApi = (t?: string): Lot['listingType'] => (t === 'buy_now' ? 'buy_now' : t === 'giveaway' ? 'giveaway' : 'auction');
@@ -321,7 +330,7 @@ async function fetchBackendRooms(): Promise<Room[]> {
       rating: 5,
       title: s.title,
       category: s.category || 'Collectibles',
-      viewers: s.viewer_count || 128,
+      viewers: s.viewer_count || 0,
       hue: hueForString(s.title),
       emoji: emojiForCategory(s.category),
       lots: lots.length ? lots : [{
@@ -2060,7 +2069,7 @@ function LiveRoom(props: {
   const ordersRef = useRef(room.lots.filter((l) => l.sold).length);
   const tipsRef = useRef(0);
   const giveawaysRef = useRef(0);
-  const peakRef = useRef(room.viewers || 128);
+  const peakRef = useRef(room.viewers || 0);
   const endedRef = useRef(false);
   const roomRef = useRef(room);
   roomRef.current = room;
@@ -2190,7 +2199,7 @@ function LiveRoom(props: {
           if (cancelled || !ps?.length) return;
           onWsEventRef.current({ type: 'room:resync', products: ps });
           const live = ps.find((p) => p.status === 'live' && p.auction_ends_at);
-          if (live?.auction_ends_at) setEndsAtMs(Date.parse(live.auction_ends_at));
+          if (live?.auction_ends_at) setEndsAtMs(parseServerTime(live.auction_ends_at));
         })
         .catch(() => { /* next poll retries */ });
     };
@@ -2278,7 +2287,7 @@ function LiveRoom(props: {
       showId: String(r.backendId ?? ''),
       streamId: r.backendId,
       title: r.title,
-      durationMins: r.startedAt ? Math.max(0, (Date.now() - Date.parse(r.startedAt)) / 60000) : 0,
+      durationMins: r.startedAt ? Math.max(0, (Date.now() - parseServerTime(r.startedAt)) / 60000) : 0,
       peakViewers: peakRef.current,
       itemsSold: soldLots.length,
       grossSales: salesRef.current,
@@ -2541,7 +2550,7 @@ function LiveRoom(props: {
     props.notify(`Thanks for the £${amt} tip! 💛`);
   };
   const msgKey = (m: { user: string; text: string; at?: string }) => `${m.user}|${m.text}|${m.at ?? ''}`;
-  const elapsedSec = room.startedAt ? Math.max(0, Math.floor((nowTick - Date.parse(room.startedAt)) / 1000)) : 0;
+  const elapsedSec = room.startedAt ? Math.max(0, Math.floor((nowTick - parseServerTime(room.startedAt)) / 1000)) : 0;
   const visibleChat = room.chat.filter((m) => !hiddenMsgs.includes(msgKey(m)) && !mutedUsers.includes(m.user));
   // Swipe/back closes an open sheet or confirm first; only then does the
   // app-level handler leave the live room.
