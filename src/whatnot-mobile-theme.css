@@ -918,3 +918,30 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .account-page .btn.yellow{background:#ffe414;border-color:#ffe414;color:#111}
 .account-page .btn.ghost{background:transparent;color:#fff;border-color:#555}
 
+
+/* Account page: light theme matching Home (overrides dark above) */
+.account-page{background:#ffffff;color:#111111}
+.account-page h1{color:#111111}
+.acct-view-profile{background:#111111;color:#ffffff}
+.acct-section{color:#111111}
+.acct-row-wrap{border-bottom-color:#e8e8e8}
+.acct-row{color:#111111}
+.acct-icon{background:#f1f1f1}
+.acct-row-text small{color:#757575}
+.acct-chev{color:#aaaaaa}
+.acct-panel .band{background:#f7f7f7;border-color:#e8e8e8;color:#222222}
+.acct-panel .band h3{color:#111111}
+.acct-panel .band .muted{color:#757575}
+.acct-note{color:#757575}
+.acct-ok{color:#137333}
+.acct-form label{color:#333333}
+.acct-form input,.acct-form select,.acct-form textarea{background:#ffffff;border-color:#dddddd;color:#111111}
+.acct-toggle{color:#222222}
+.acct-specs li{color:#757575}
+.acct-specs strong{color:#111111}
+.acct-legal{color:#444444}
+.acct-subblock{border-top-color:#e8e8e8}
+.acct-signout{background:#111111;color:#ffffff}
+.account-page .error{color:#d92d20}
+.account-page .btn.ghost{background:#fff;color:#111111;border-color:#cccccc}
+
