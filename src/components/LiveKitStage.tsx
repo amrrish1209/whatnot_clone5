@@ -33,6 +33,13 @@ export default function LiveKitStage(props: {
   authToken: string | null;
   /** True only for the seller who owns this room. */
   isPublisher: boolean;
+  /**
+   * Seller chose "camera" before going live: start publishing right away
+   * so they can preview/check their camera before starting the auction.
+   */
+  cameraFirst?: boolean;
+  /** Preferred camera lens: 'user' = front (selfie), 'environment' = back. */
+  facingMode?: 'user' | 'environment';
   enabled: boolean;
   apiUrl: string;
   title: string;
@@ -49,10 +56,15 @@ export default function LiveKitStage(props: {
   // Viewers connect on mount; publishers wait for the explicit click so
   // the browser's camera/mic prompt is tied to a user gesture.
   const [started, setStarted] = useState(!props.isPublisher);
+  const [facing, setFacing] = useState<'user' | 'environment'>(props.facingMode === 'environment' ? 'environment' : 'user');
+  const facingRef = useRef(facing);
+  facingRef.current = facing;
 
   useEffect(() => {
     if (!props.isPublisher) setStarted(true);
-  }, [props.isPublisher]);
+    // Pre-live camera choice: preview/publish before the auction starts.
+    if (props.isPublisher && props.cameraFirst) setStarted(true);
+  }, [props.isPublisher, props.cameraFirst]);
 
   useEffect(() => {
     if (!props.enabled || !props.streamId || !props.authToken || !started) {
@@ -128,7 +140,7 @@ export default function LiveKitStage(props: {
           return;
         }
         if (props.isPublisher) {
-          await room.localParticipant.setCameraEnabled(true);
+          await room.localParticipant.setCameraEnabled(true, { facingMode: facingRef.current } as never);
           await room.localParticipant.setMicrophoneEnabled(true);
           setCamOn(true);
           setMicOn(true);
@@ -158,6 +170,22 @@ export default function LiveKitStage(props: {
     await room.localParticipant.setCameraEnabled(next);
     setCamOn(next);
   };
+  // Switch front/back camera in place: stop the current video track and
+  // publish a new one from the other lens — no room reconnect.
+  const flipCamera = async () => {
+    const room = roomRef.current;
+    if (!room) return;
+    const next = facingRef.current === 'user' ? 'environment' : 'user';
+    facingRef.current = next;
+    setFacing(next);
+    try { sessionStorage.setItem('bidlive-camera-facing', next); } catch { /* ignore */ }
+    try {
+      await room.localParticipant.setCameraEnabled(false);
+      await room.localParticipant.setCameraEnabled(true, { facingMode: next } as never);
+      setCamOn(true);
+    } catch { /* flip failed (e.g. no back camera) — keep current track */ }
+  };
+
   const toggleMic = async () => {
     const room = roomRef.current;
     if (!room) return;
@@ -201,9 +229,16 @@ export default function LiveKitStage(props: {
 
   return (
     <div className="stage-video-wrap lk-stage-wrap">
+      {/* Until a camera track arrives, buyers/sellers keep seeing the
+          product stage (image/video) underneath the empty video element. */}
+      {!hasVideo && props.fallback}
       <video
         ref={videoRef}
-        className={'stage-video lk-video' + (props.isPublisher ? ' lk-local' : '')}
+        className={
+          'stage-video lk-video' +
+          (props.isPublisher ? ' lk-local' : '') +
+          (hasVideo ? '' : ' lk-video-empty')
+        }
         autoPlay
         playsInline
         muted={props.isPublisher}
@@ -211,12 +246,16 @@ export default function LiveKitStage(props: {
       />
       <audio ref={audioRef} className="lk-audio" autoPlay />
       <span className="live-video-badge">
-        {status === 'live' ? (props.isPublisher ? '● YOU ARE LIVE' : '● LIVE · WEBRTC') : 'Connecting…'}
+        {status === 'live'
+          ? props.isPublisher
+            ? '● YOU ARE LIVE'
+            : hasVideo
+              ? '● LIVE · WEBRTC'
+              : '● LIVE'
+          : 'Connecting…'}
       </span>
-      {status === 'live' && !hasVideo && (
-        <div className="lk-waiting">
-          {props.isPublisher ? 'Camera starting…' : 'Connected — waiting for the seller’s camera…'}
-        </div>
+      {status === 'live' && !hasVideo && props.isPublisher && (
+        <div className="lk-waiting">Camera starting…</div>
       )}
       {status !== 'live' && <div className="lk-waiting">Connecting live video…</div>}
       {props.isPublisher && status === 'live' && (
@@ -226,6 +265,9 @@ export default function LiveKitStage(props: {
           </button>
           <button type="button" onClick={() => void toggleCamera()}>
             🎥 Camera {camOn ? 'on' : 'off'}
+          </button>
+          <button type="button" onClick={() => void flipCamera()}>
+            🔄 {facing === 'user' ? 'Back camera' : 'Front camera'}
           </button>
         </div>
       )}
