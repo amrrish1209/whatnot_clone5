@@ -739,3 +739,20 @@ def test_batch_lot_number_fields_roundtrip(client, accounts):
         assert pinned['product']['lot_number'] == 2 and pinned['product']['lot_total'] == 3
         recv(sconn)
 
+
+def test_change_email_requires_password_and_uniqueness(client, accounts):
+    tok, user = register(client, "emailchange@example.com", "emailchanger", "buyer")
+    # Wrong password -> 401, email unchanged.
+    r = client.patch("/auth/me", json={"email": "newemail@example.com", "current_password": "wrong-password"}, headers=auth(tok))
+    assert r.status_code == 401, r.text
+    # Correct password -> email updated, login with new email works.
+    r = client.patch("/auth/me", json={"email": "newemail@example.com", "current_password": "password123"}, headers=auth(tok))
+    assert r.status_code == 200, r.text
+    assert r.json()["email"] == "newemail@example.com"
+    login = client.post("/auth/login", json={"email": "newemail@example.com", "password": "password123"})
+    assert login.status_code == 200, login.text
+    # Duplicate email -> 409.
+    tok2, _ = register(client, "emailother@example.com", "emailother", "buyer")
+    r = client.patch("/auth/me", json={"email": "newemail@example.com", "current_password": "password123"}, headers=auth(tok2))
+    assert r.status_code == 409, r.text
+
