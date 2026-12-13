@@ -842,7 +842,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .buyer-bid-dock .dock-banner{display:flex;align-items:center;gap:7px;margin:0;font-size:.82rem;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,.8)}
 .buyer-bid-dock .dock-banner .viewers-dot{flex:none}
 .buyer-bid-dock .dock-product{display:flex;align-items:center;gap:10px;min-width:0}
-.buyer-bid-dock .dock-thumb{width:52px;height:52px;flex:none;border-radius:10px;overflow:hidden;background:#222}
+.buyer-bid-dock .dock-thumb{position:relative;width:52px;height:52px;flex:none;border-radius:10px;overflow:hidden;background:#222}
 .buyer-bid-dock .dock-thumb img,.buyer-bid-dock .dock-thumb video{width:100%;height:100%;object-fit:cover;display:block}
 .buyer-bid-dock .dock-thumb .cover-emoji{width:100%;height:100%;display:grid;place-items:center;font-size:1.5rem}
 .buyer-bid-dock .dock-meta{flex:1;min-width:0;display:grid;gap:1px}
@@ -859,4 +859,11 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .buyer-bid-dock .dock-custom-row input{flex:1;min-width:0;background:rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.4);color:#fff;border-radius:999px;padding:9px 14px}
 .buyer-bid-dock .dock-waiting{margin:4px 0 2px;text-align:center;background:rgba(255,255,255,.16);border-radius:999px;padding:11px 12px;font-weight:700;color:#eee}
 .buyer-bid-dock .dock-buynow{color:#fff;border-color:rgba(255,255,255,.4)}
+
+
+/* Buyer locked to the live page: no scroll-down panel at all */
+.app.buyer-locked{height:100dvh;overflow:hidden}
+.app.buyer-locked .room-side{display:none !important}
+.waiting-host-banner{position:absolute;top:calc(64px + env(safe-area-inset-top, 0px));left:50%;transform:translateX(-50%);width:min(440px,88%);z-index:7;background:rgba(12,12,12,.88);border-radius:18px;padding:16px 18px;text-align:center;display:grid;gap:10px;color:#fff}
+.waiting-host-banner span{font-size:1.25rem;font-weight:800}
 
