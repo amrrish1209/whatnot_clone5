@@ -788,6 +788,11 @@ def test_admin_endpoints_require_admin_and_list_users(client, accounts):
     assert users.status_code == 200, users.text
     rows = users.json()
     assert len(rows) == 1 and rows[0]["username"] == "wsseller" and rows[0]["role"] == "seller"
+    # Admin accounts never appear in the buyer/seller lists.
+    sellers_list = client.get("/admin/users?role=seller", headers=auth(b1_tok)).json()
+    assert all(not u["is_admin"] for u in sellers_list)
+    buyers_today_stats = client.get("/admin/stats", headers=auth(b1_tok)).json()
+    assert buyers_today_stats["sellers"] == len(sellers_list)
     assert "products_count" in rows[0] and "total_earned" in rows[0]
     detail = client.get(f"/admin/users/{seller['id']}", headers=auth(b1_tok))
     assert detail.status_code == 200, detail.text
