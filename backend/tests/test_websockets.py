@@ -756,3 +756,15 @@ def test_change_email_requires_password_and_uniqueness(client, accounts):
     r = client.patch("/auth/me", json={"email": "newemail@example.com", "current_password": "password123"}, headers=auth(tok2))
     assert r.status_code == 409, r.text
 
+
+def test_stream_payload_includes_seller_identity(client, accounts):
+    seller_tok, seller = accounts["seller"]
+    s = client.post("/streams", json={"title": "Identity Room", "category": "Collectibles"}, headers=auth(seller_tok))
+    assert s.status_code == 201, s.text
+    stream = s.json()
+    assert stream["seller_username"] == "wsseller"
+    assert stream["seller_name"] == "wsseller"
+    listed = client.get("/streams").json()
+    mine = [x for x in listed if x["id"] == stream["id"]]
+    assert mine and mine[0]["seller_username"] == "wsseller"
+

@@ -18,6 +18,8 @@ def stream_payload(stream) -> dict:
     return {
         "id": stream.id,
         "seller_id": stream.seller_id,
+        "seller_username": getattr(stream, "seller_username", "") or "",
+        "seller_name": getattr(stream, "seller_name", "") or "",
         "title": stream.title,
         "category": stream.category,
         "status": stream.status.value if hasattr(stream.status, "value") else str(stream.status),
