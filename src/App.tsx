@@ -285,8 +285,9 @@ type ApiOrder = {
 
 async function fetchBackendRooms(): Promise<Room[]> {
   const streams = await apiJson<ApiStream[]>('/streams');
-  const rooms: Room[] = [];
-  for (const s of streams) {
+  // Fetch every stream's products in parallel (was sequential — each
+  // extra stream added a full round-trip to first paint).
+  const rooms: Room[] = await Promise.all(streams.map(async (s) => {
     const products = await apiJson<ApiProduct[]>(`/streams/${s.id}/products`).catch(() => [] as ApiProduct[]);
     const lots: Lot[] = products.map((p) => ({
       id: `be-product-${p.id}`,
@@ -319,7 +320,7 @@ async function fetchBackendRooms(): Promise<Room[]> {
       sold: p.status === 'sold',
     }));
     const firstLive = lots.findIndex((l) => l.backendStatus === 'live' || l.backendStatus === 'pinned');
-    rooms.push({
+    return {
       id: `be-stream-${s.id}`,
       backendId: s.id,
       backendSellerId: s.seller_id,
@@ -343,8 +344,8 @@ async function fetchBackendRooms(): Promise<Room[]> {
       lotIndex: firstLive >= 0 ? firstLive : 0,
       chat: [{ user: 'System', text: 'Connected to the backend — bids here are real API bids.' }],
       endedLots: [],
-    });
-  }
+    };
+  }));
   return rooms;
 }
 
@@ -482,6 +483,13 @@ export default function App() {
       })
       .catch(() => { /* backend offline — empty feed until the API is up */ })
       .finally(() => setRoomsLoaded(true));
+  }, []);
+
+  // Preload the LiveKit stage chunk in the background so tapping a live
+  // card opens the room instantly instead of downloading it on tap.
+  useEffect(() => {
+    const t = window.setTimeout(() => { void import('./components/LiveKitStage').catch(() => {}); }, 2500);
+    return () => window.clearTimeout(t);
   }, []);
 
   const refreshBackendOrders = () => {
