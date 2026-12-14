@@ -1335,6 +1335,9 @@ export function ShowDetailPage(props: {
     const iv = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(iv);
   }, []);
+  const [heroErr, setHeroErr] = useState(false);
+  useEffect(() => { setHeroErr(false); }, [show.thumbnailUrl]);
+  const heroIsVideo = /\.(mp4|webm|mov)(\?|#|$)/i.test(show.thumbnailUrl || '');
   const startsInMs = new Date(show.dateTime).getTime() - nowTick;
   const countdownLabel = startsInMs > 0
     ? (() => { const s = Math.floor(startsInMs / 1000); const d = Math.floor(s / 86400); const h = Math.floor((s % 86400) / 3600); const m = Math.floor((s % 3600) / 60); const sec = s % 60; return d > 0 ? `${d}d ${h}h ${m}m` : h > 0 ? `${h}h ${m}m ${sec}s` : `${m}m ${sec}s`; })()
@@ -1343,7 +1346,10 @@ export function ShowDetailPage(props: {
     <main className="hub-page">
       <button className="linkbtn back" onClick={props.onBack}>← Back</button>
       <div className="detail-hero">
-        {show.thumbnailUrl ? <img src={show.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <span className="media-fallback" aria-hidden>{emojiFor(show.category)}</span>}
+        <span className="media-fallback" aria-hidden>{emojiFor(show.category)}</span>
+        {show.thumbnailUrl && !heroErr && (heroIsVideo
+          ? <video src={show.thumbnailUrl} muted playsInline preload="metadata" onError={() => setHeroErr(true)} />
+          : <img src={show.thumbnailUrl} alt="" onError={() => setHeroErr(true)} />)}
       </div>
       <h1 className="hub-title">{show.title}</h1>
       <p className="muted small">{show.category} · {formatShowDateTime(show.dateTime, show.timezone)} · {show.visibility === 'public' ? 'Public' : 'Followers Only'}</p>
