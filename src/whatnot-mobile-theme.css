@@ -990,3 +990,14 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .seller-sheet .acct-ok{color:#7ee2a0}
 .seller-sheet .acct-note{color:#9a9a9a}
 
+
+/* Admin panel */
+.admin-search{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.admin-search input{flex:1 1 180px;min-width:0}
+.admin-search select{flex:0 1 130px;min-width:0}
+.admin-user-row{width:100%;text-align:left;align-items:center}
+.admin-pill{background:#ffe414;color:#111111}
+.admin-detail{margin-top:14px}
+.admin-detail-head{display:flex;align-items:center;gap:12px}
+.admin-detail-head>div{flex:1;min-width:0}
+

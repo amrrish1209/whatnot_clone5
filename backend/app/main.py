@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import Base, engine, get_session_factory
-from app.routers import auction, auth, livekit, media, payments, streams
+from app.routers import admin, auction, auth, livekit, media, payments, streams
 from app.routers.media import UPLOAD_DIR
 from app.ws import router as ws_router
 
@@ -29,6 +29,41 @@ async def lifespan(app: FastAPI):
             logger.info("Restored %s sample product images after restart", repaired)
     except Exception:
         logger.warning("Sample image repair on startup failed", exc_info=True)
+    # Seed the admin account (from ADMIN_* env vars, demo defaults in
+    # config) so /admin is usable out of the box. Change its password
+    # after first login via Account -> Change password.
+    try:
+        from sqlalchemy import select as _select
+
+        from app.models import Role, User
+        from app.security import hash_password
+
+        factory_fn = app.dependency_overrides.get(get_session_factory, get_session_factory)
+        db = factory_fn()()
+        try:
+            admin_user = db.scalar(_select(User).where(User.email == settings.ADMIN_EMAIL))
+            if admin_user is None:
+                username = settings.ADMIN_USERNAME or "admin"
+                if db.scalar(_select(User).where(User.username == username)) is not None:
+                    username = f"{username}{db.scalar(_select(User.id).order_by(User.id.desc()).limit(1)) or 0}"
+                db.add(User(
+                    email=settings.ADMIN_EMAIL,
+                    username=username,
+                    full_name=settings.ADMIN_NAME or "Admin",
+                    hashed_password=hash_password(settings.ADMIN_PASSWORD),
+                    role=Role.SELLER,
+                    country="",
+                    is_admin=True,
+                ))
+                db.commit()
+                logger.info("Seeded admin user %s", settings.ADMIN_EMAIL)
+            elif not admin_user.is_admin:
+                admin_user.is_admin = True
+                db.commit()
+        finally:
+            db.close()
+    except Exception:
+        logger.warning("Admin seed on startup failed", exc_info=True)
     yield
 
 
@@ -50,6 +85,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(admin.router)
 app.include_router(streams.router)
 app.include_router(livekit.router)
 app.include_router(auction.router)

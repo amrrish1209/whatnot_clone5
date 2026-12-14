@@ -768,3 +768,29 @@ def test_stream_payload_includes_seller_identity(client, accounts):
     mine = [x for x in listed if x["id"] == stream["id"]]
     assert mine and mine[0]["seller_username"] == "wsseller"
 
+
+def test_admin_endpoints_require_admin_and_list_users(client, accounts):
+    seller_tok, seller = accounts["seller"]
+    b2_tok, _ = accounts["buyer2"]
+    # Non-admins are rejected.
+    assert client.get("/admin/stats", headers=auth(b2_tok)).status_code == 403
+    assert client.get("/admin/users", headers=auth(b2_tok)).status_code == 403
+    # The startup-seeded admin account (default demo credentials) works.
+    login = client.post("/auth/login", json={"email": "admin@whatnot-clone.app", "password": "Admin12345"})
+    assert login.status_code == 200, login.text
+    assert login.json()["user"]["is_admin"] is True
+    b1_tok = login.json()["access_token"]
+    stats = client.get("/admin/stats", headers=auth(b1_tok))
+    assert stats.status_code == 200, stats.text
+    body = stats.json()
+    assert body["users"] >= 3 and body["admins"] >= 1 and "gross_sales" in body
+    users = client.get("/admin/users?q=wsseller", headers=auth(b1_tok))
+    assert users.status_code == 200, users.text
+    rows = users.json()
+    assert len(rows) == 1 and rows[0]["username"] == "wsseller" and rows[0]["role"] == "seller"
+    assert "products_count" in rows[0] and "total_earned" in rows[0]
+    detail = client.get(f"/admin/users/{seller['id']}", headers=auth(b1_tok))
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["email"] == seller["email"]
+    assert client.get("/admin/users/999999", headers=auth(b1_tok)).status_code == 404
+
