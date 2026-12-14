@@ -4768,15 +4768,16 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
     if (!password) return setError('Please enter your password.');
     setBusy(true);
     try {
-      const username = (email.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 80) || 'user';
+      const cleanEmail = email.trim().toLowerCase();
+      const username = (cleanEmail.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 80) || 'user';
       const data = await apiJson<{
         access_token: string;
         user: { id: number; full_name: string; username: string; email: string; country: string; role: string; is_admin?: boolean };
       }>(mode === 'signup' ? '/auth/register' : '/auth/login', {
         method: 'POST',
         body: mode === 'signup'
-          ? { email, username, full_name: name.trim(), password, role, country }
-          : { email, password },
+          ? { email: cleanEmail, username, full_name: name.trim(), password, role, country }
+          : { email: cleanEmail, password },
       });
       onSuccess(
         { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, role: data.user.role, is_admin: !!data.user.is_admin },
