@@ -24,6 +24,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -128,6 +129,17 @@ class Stream(Base):
     )
 
     seller: Mapped[User] = relationship(back_populates="streams")
+
+    @hybrid_property
+    def seller_username(self) -> str:
+        return self.seller.username if self.seller is not None else ""
+
+    @hybrid_property
+    def seller_name(self) -> str:
+        if self.seller is None:
+            return ""
+        return self.seller.full_name or self.seller.username
+
     products: Mapped[list["Product"]] = relationship(
         back_populates="stream", cascade="all, delete-orphan",
         order_by="Product.queue_position",
@@ -324,6 +336,16 @@ class Order(Base):
 
     product: Mapped[Product] = relationship(back_populates="orders")
     stream: Mapped[Stream] = relationship(back_populates="orders")
+
+    @hybrid_property
+    def seller_username(self) -> str:
+        return self.seller.username if self.seller is not None else ""
+
+    @hybrid_property
+    def seller_name(self) -> str:
+        if self.seller is None:
+            return ""
+        return self.seller.full_name or self.seller.username
     buyer: Mapped[User] = relationship("User", foreign_keys=[buyer_id], back_populates="purchases")
     seller: Mapped[User] = relationship("User", foreign_keys=[seller_id], back_populates="sales")
     bid: Mapped[Bid | None] = relationship(back_populates="order")

@@ -81,6 +81,8 @@ class StreamOut(BaseModel):
 
     id: int
     seller_id: int
+    seller_username: str = ""
+    seller_name: str = ""
     title: str
     category: str
     status: StreamStatus
@@ -201,6 +203,8 @@ class OrderOut(BaseModel):
     stream_id: int
     buyer_id: int
     seller_id: int
+    seller_username: str = ""
+    seller_name: str = ""
     bid_id: int | None
     amount: Decimal
     status: OrderStatus
