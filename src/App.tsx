@@ -466,12 +466,21 @@ export default function App() {
     apiJson<{ id: number; full_name: string; username: string; email: string; country: string; role: string; is_admin?: boolean }>(
       '/auth/me', { token },
     )
-      .then((me) => setUser({ id: me.id, name: me.full_name || me.username, email: me.email, country: me.country, role: me.role, is_admin: !!me.is_admin }))
+      .then((me) => {
+        setUser({ id: me.id, name: me.full_name || me.username, email: me.email, country: me.country, role: me.role, is_admin: !!me.is_admin });
+        if (me.is_admin) setView('adPanel');
+      })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) setToken(null);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Admin accounts live only in the Admin Console (plus Account settings
+  // for password/email): any other navigation bounces back to the panel.
+  useEffect(() => {
+    if (user?.is_admin && view !== 'adPanel' && view !== 'settings') setView('adPanel');
+  }, [user?.is_admin, view]);
 
   // Load real backend streams (the only rooms there are), once.
   const backendRoomsLoaded = useRef(false);
@@ -1563,7 +1572,7 @@ export default function App() {
         )
       ) : view === 'adPanel' ? (
         user?.is_admin ? (
-          <AdminPage token={token} onBack={() => go('settings')} notify={setToast} />
+          <AdminPage token={token} userEmail={user?.email ?? ''} onSignOut={() => { logoutAccount(); go('home'); }} notify={setToast} />
         ) : (
           <main className="hub-page"><p className="muted center">Admin access only — this page is restricted to the admin account.</p><p className="center"><button className="btn primary" onClick={() => go('home')}>Back to Home</button></p></main>
         )
@@ -1694,6 +1703,7 @@ export default function App() {
               window.history.replaceState({}, '', clean.toString());
             }
             setAuthOpen(null);
+            if (u.is_admin) setView('adPanel');
             setToast(`Welcome${u.name ? ', ' + u.name.split(' ')[0] : ''}! Signed in as ${u.email}.`);
           }}
         />
@@ -3703,9 +3713,10 @@ function SellerPage({ onStart, onBrowse }: { onStart: () => void; onBrowse: () =
 
 type ApiMe = { id: number; username: string; email: string; full_name: string; country: string; role: string; is_admin?: boolean; created_at: string };
 
-type AdminStats = { users: number; buyers: number; sellers: number; admins: number; streams: number; streams_live: number; products: number; orders: number; gross_sales: string };
+type AdminStats = { users: number; buyers: number; sellers: number; admins: number; sellers_live: number; buyers_today: number; pending_kyc: number; streams: number; streams_live: number; products: number; orders: number; gross_sales: string };
 type AdminUser = {
   id: number; email: string; username: string; full_name: string; role: string; is_admin: boolean;
+  kyc_status: string; has_card: boolean;
   country: string; is_active: boolean; created_at: string | null;
   streams_count: number; products_count: number; purchases_count: number; sales_count: number; bids_count: number;
   total_spent: string; total_earned: string;
@@ -3713,20 +3724,42 @@ type AdminUser = {
   recent_orders?: { id: number; product_id: number; product_title: string | null; amount: string; status: string; as_buyer: boolean; created_at: string | null }[];
 };
 
-function AdminPage({ token, onBack, notify }: { token: string | null; onBack: () => void; notify: (m: string) => void }) {
+function AdminPage({ token, userEmail, onSignOut, notify }: { token: string | null; userEmail: string; onSignOut: () => void; notify: (m: string) => void }) {
+  const [secOpen, setSecOpen] = useState(false);
+  const [adminCurPw, setAdminCurPw] = useState('');
+  const [adminNewPw, setAdminNewPw] = useState('');
+  const [adminConfirmPw, setAdminConfirmPw] = useState('');
+  const [secMsg, setSecMsg] = useState('');
+  const [secErr, setSecErr] = useState('');
+  const [secBusy, setSecBusy] = useState(false);
+  const changeAdminPw = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSecErr(''); setSecMsg('');
+    if (adminNewPw.length < 8) { setSecErr('New password must be at least 8 characters.'); return; }
+    if (adminNewPw !== adminConfirmPw) { setSecErr('New passwords do not match.'); return; }
+    setSecBusy(true);
+    try {
+      await apiJson('/auth/change-password', { method: 'POST', body: { current_password: adminCurPw, new_password: adminNewPw }, token });
+      setSecMsg('Password changed. Use it next time you sign in.');
+      setAdminCurPw(''); setAdminNewPw(''); setAdminConfirmPw('');
+    } catch (err2) {
+      setSecErr(err2 instanceof ApiError ? err2.message : 'Could not change password — try again.');
+    } finally { setSecBusy(false); }
+  };
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [detail, setDetail] = useState<AdminUser | null>(null);
+  const [tab, setTab] = useState<'seller' | 'buyer'>('seller');
   const [q, setQ] = useState('');
-  const [roleF, setRoleF] = useState('');
+  const [statusF, setStatusF] = useState<'all' | 'active' | 'pending' | 'suspended'>('all');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const load = (search = q, role = roleF) => {
+  const [confirmSuspendId, setConfirmSuspendId] = useState<number | null>(null);
+  const load = (t = tab, s = statusF, search = q) => {
     if (!token) return;
     setBusy(true); setErr('');
-    const qs = new URLSearchParams();
+    const qs = new URLSearchParams({ role: t, status: s });
     if (search.trim()) qs.set('q', search.trim());
-    if (role) qs.set('role', role);
     Promise.all([
       apiJson<AdminStats>('/admin/stats', { token }),
       apiJson<AdminUser[]>(`/admin/users?${qs.toString()}`, { token }),
@@ -3734,66 +3767,140 @@ function AdminPage({ token, onBack, notify }: { token: string | null; onBack: ()
       .catch((e) => setErr(e instanceof ApiError ? e.message : 'Could not load admin data — backend unreachable.'))
       .finally(() => setBusy(false));
   };
-  useEffect(() => { load('', ''); }, [token]);
+  useEffect(() => { load('seller', 'all', ''); }, [token]);
+  const switchTab = (t: 'seller' | 'buyer') => { setTab(t); setDetail(null); load(t, statusF, q); };
+  const switchStatus = (s: 'all' | 'active' | 'pending' | 'suspended') => { setStatusF(s); load(tab, s, q); };
   const openDetail = (id: number) => {
     if (!token) return;
     apiJson<AdminUser>(`/admin/users/${id}`, { token }).then(setDetail).catch((e) => notify(e instanceof ApiError ? e.message : 'Could not load user details.'));
   };
-  const stat = (icon: string, label: string, value: string) => (
-    <div className="summary-stat"><span aria-hidden>{icon}</span><strong>{value}</strong><small>{label}</small></div>
-  );
+  const act = async (path: string, body: unknown, doneMsg: string) => {
+    if (!token) return;
+    try {
+      const updated = await apiJson<AdminUser>(path, { method: 'POST', body, token });
+      notify(doneMsg);
+      setConfirmSuspendId(null);
+      if (detail?.id === updated.id) setDetail(updated);
+      load();
+    } catch (e) {
+      notify(e instanceof ApiError ? e.message : 'Action failed — try again.');
+    }
+  };
+  const initials = (u: AdminUser) => (u.full_name || u.username || 'U').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+  const avatarBg = (id: number) => ['#ffe414', '#ddd6fe', '#bfdbfe', '#fde68a'][id % 4];
   return (
-    <main className="hub-page admin-page">
-      <button className="linkbtn back" onClick={onBack}>← Back</button>
-      <h1 className="hub-title">🛡️ Admin Panel</h1>
-      <p className="muted small">Visible only to admin accounts. Buyer &amp; seller details across the platform.</p>
+    <main className="admin-page">
+      <div className="admin-head">
+        <span className="admin-logo" aria-hidden>W</span>
+        <div className="admin-head-meta">
+          <strong>Admin Console <span className="admin-env">whatnot-clone5</span></strong>
+          <small>Logged in: {userEmail}</small>
+        </div>
+        <button type="button" className="admin-guard" onClick={() => setSecOpen((v) => !v)} aria-expanded={secOpen}>🔒 Role Guard</button>
+      </div>
+      {secOpen && (
+        <form className="admin-sec-form" onSubmit={changeAdminPw}>
+          <strong>🔒 Role Guard — admin security</strong>
+          <p className="acct-note">Only the admin account can open this console (enforced by the backend). Change the admin password here:</p>
+          <label>Current password<input type="password" value={adminCurPw} onChange={(e) => setAdminCurPw(e.target.value)} autoComplete="current-password" /></label>
+          <label>New password<input type="password" value={adminNewPw} onChange={(e) => setAdminNewPw(e.target.value)} autoComplete="new-password" /></label>
+          <label>Confirm new password<input type="password" value={adminConfirmPw} onChange={(e) => setAdminConfirmPw(e.target.value)} autoComplete="new-password" /></label>
+          {secErr && <p className="error" role="alert">{secErr}</p>}
+          {secMsg && <p className="acct-ok">{secMsg}</p>}
+          <div className="acct-btn-row">
+            <button className="btn yellow small" type="submit" disabled={secBusy}>{secBusy ? 'Changing…' : 'Change password'}</button>
+            <button type="button" className="btn ghost small" onClick={onSignOut}>↩ Sign out</button>
+          </div>
+        </form>
+      )}
       {err && <p className="error" role="alert">{err}</p>}
       {stats && (
-        <div className="summary-grid">
-          {stat('👥', 'Total users', String(stats.users))}
-          {stat('🛍️', 'Buyers', String(stats.buyers))}
-          {stat('🏪', 'Sellers', String(stats.sellers))}
-          {stat('🛡️', 'Admins', String(stats.admins))}
-          {stat('🔴', 'Live shows', String(stats.streams_live))}
-          {stat('📺', 'All shows', String(stats.streams))}
-          {stat('📦', 'Products', String(stats.products))}
-          {stat('🧾', 'Orders', String(stats.orders))}
-          {stat('💰', 'Gross sales', fmt(Number(stats.gross_sales || 0)))}
+        <div className="admin-stats">
+          <div className="admin-stat-card"><small>TOTAL SELLERS</small><span className="admin-stat-row"><strong>{stats.sellers}</strong><em className="admin-badge green">{stats.sellers_live} Live</em></span></div>
+          <div className="admin-stat-card"><small>TOTAL BUYERS</small><span className="admin-stat-row"><strong>{stats.buyers}</strong><em className="admin-badge blue">+{stats.buyers_today} today</em></span></div>
+          <div className="admin-stat-card"><small>TOTAL SALES</small><span className="admin-stat-row"><strong>{fmt(Number(stats.gross_sales || 0))}</strong></span></div>
+          <button type="button" className="admin-stat-card admin-stat-btn" onClick={() => { setTab('seller'); setStatusF('pending'); load('seller', 'pending', q); }}>
+            <small>PENDING KYC</small><span className="admin-stat-row"><strong>{stats.pending_kyc}</strong><em className="admin-badge amber">Review</em></span>
+          </button>
         </div>
       )}
-      <div className="admin-search">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, @username or email…" aria-label="Search users" onKeyDown={(e) => { if (e.key === 'Enter') load(); }} />
-        <select value={roleF} onChange={(e) => { setRoleF(e.target.value); load(q, e.target.value); }} aria-label="Filter by role">
-          <option value="">All roles</option>
-          <option value="buyer">Buyers</option>
-          <option value="seller">Sellers</option>
-          <option value="admin">Admins</option>
-        </select>
-        <button type="button" className="btn yellow small" onClick={() => load()} disabled={busy}>{busy ? '…' : 'Search'}</button>
+      <div className="admin-tabs" role="tablist" aria-label="User type">
+        <button type="button" role="tab" aria-selected={tab === 'seller'} className={tab === 'seller' ? 'active' : ''} onClick={() => switchTab('seller')}>Sellers</button>
+        <button type="button" role="tab" aria-selected={tab === 'buyer'} className={tab === 'buyer' ? 'active' : ''} onClick={() => switchTab('buyer')}>Buyers</button>
       </div>
-      <p className="muted small">{users.length} user(s)</p>
-      <div className="inv-list">
-        {users.map((u) => (
-          <button key={u.id} type="button" className="inv-card admin-user-row" onClick={() => openDetail(u.id)}>
-            <span className="avatar" aria-hidden>{(u.full_name || u.username || 'U').slice(0, 1).toUpperCase()}</span>
-            <span className="inv-meta">
-              <strong className="inv-title">{u.full_name || u.username} <span className="muted small">@{u.username}</span></strong>
-              <span className="muted small">{u.email} · joined {u.created_at ? new Date(u.created_at).toLocaleDateString('en-GB') : '—'}</span>
-              <span className="muted small">🛍️ {u.purchases_count} bought (£{Number(u.total_spent || 0).toLocaleString('en-GB')}) · 🏪 {u.sales_count} sold (£{Number(u.total_earned || 0).toLocaleString('en-GB')})</span>
-            </span>
-            <span className={'role-pill' + (u.is_admin ? ' admin-pill' : '')}>{u.is_admin ? 'Admin' : u.role === 'seller' ? 'Seller' : 'Buyer'}</span>
-          </button>
+      <div className="admin-search">
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search username, email, or city…" aria-label="Search users" onKeyDown={(e) => { if (e.key === 'Enter') load(); }} />
+      </div>
+      <div className="admin-chips" role="tablist" aria-label="Status filter">
+        {([['all', 'All'], ['active', 'Active'], ['pending', 'Pending'], ['suspended', 'Suspended']] as const).map(([k, label]) => (
+          <button key={k} type="button" role="tab" aria-selected={statusF === k} className={'admin-chip' + (statusF === k ? ' active' : '')} onClick={() => switchStatus(k)}>{label}</button>
         ))}
-        {users.length === 0 && !busy && <p className="muted center">No users match.</p>}
+      </div>
+      <p className="muted small">{busy ? 'Loading…' : `${users.length} ${tab === 'seller' ? 'seller(s)' : 'buyer(s)'}`}</p>
+      <div className="admin-user-list">
+        {users.map((u) => {
+          const isSeller = u.role === 'seller';
+          const pendingKyc = isSeller && u.kyc_status === 'pending';
+          const verifyBadge = isSeller
+            ? (pendingKyc ? <em className="admin-badge amber">PENDING KYC</em> : <em className="admin-badge purple">KYC VERIFIED</em>)
+            : (u.has_card ? <em className="admin-badge purple">CARD VERIFIED</em> : <em className="admin-badge amber">UNVERIFIED CARD</em>);
+          return (
+            <article key={u.id} className="admin-user-card">
+              <div className="admin-user-head">
+                <span className="admin-avatar" style={{ background: avatarBg(u.id) }} aria-hidden>{initials(u)}</span>
+                <div className="admin-user-meta">
+                  <strong>{u.full_name || u.username}</strong>
+                  <small>@{u.username}{u.email ? ` • ${u.email}` : ''}{u.country ? ` • ${u.country}` : ''}</small>
+                </div>
+                <span className="admin-badges">
+                  {u.is_active ? <em className="admin-badge green">ACTIVE</em> : <em className="admin-badge red">SUSPENDED</em>}
+                  {verifyBadge}
+                </span>
+              </div>
+              <div className="admin-user-stats">
+                {isSeller ? (
+                  <>
+                    <span><small>Streams Hosted</small><strong>{u.streams_count} shows</strong></span>
+                    <span><small>Total Sales</small><strong className="admin-green">{fmt(Number(u.total_earned || 0))}</strong></span>
+                  </>
+                ) : (
+                  <>
+                    <span><small>Orders Won</small><strong>{u.purchases_count} won ({u.bids_count} bids)</strong></span>
+                    <span><small>Total Spent</small><strong className="admin-green">{fmt(Number(u.total_spent || 0))}</strong></span>
+                  </>
+                )}
+              </div>
+              <div className="admin-user-actions">
+                <button type="button" className="btn admin-details-btn" onClick={() => openDetail(u.id)}>View Details</button>
+                {pendingKyc && (
+                  <button type="button" className="btn yellow small admin-approve-btn" onClick={() => void act(`/admin/users/${u.id}/kyc`, { status_value: 'verified' }, `KYC approved for ${u.full_name || u.username}.`)}>Approve KYC</button>
+                )}
+                {u.is_active ? (
+                  confirmSuspendId === u.id ? (
+                    <>
+                      <button type="button" className="btn small admin-suspend-btn confirm" onClick={() => void act(`/admin/users/${u.id}/suspend`, { suspended: true }, `${u.full_name || u.username} suspended — they can no longer log in.`)}>Confirm suspend</button>
+                      <button type="button" className="btn ghost small" onClick={() => setConfirmSuspendId(null)}>Cancel</button>
+                    </>
+                  ) : (
+                    <button type="button" className="btn small admin-suspend-btn" disabled={u.is_admin} onClick={() => setConfirmSuspendId(u.id)}>{u.is_admin ? 'Admin' : 'Suspend'}</button>
+                  )
+                ) : (
+                  <button type="button" className="btn small admin-activate-btn" onClick={() => void act(`/admin/users/${u.id}/suspend`, { suspended: false }, `${u.full_name || u.username} activated.`)}>Activate</button>
+                )}
+              </div>
+            </article>
+          );
+        })}
+        {users.length === 0 && !busy && <p className="muted center">No {tab}s match this filter.</p>}
       </div>
       {detail && (
         <section className="form-card admin-detail">
           <div className="admin-detail-head">
-            <span className="avatar lg" aria-hidden>{(detail.full_name || detail.username || 'U').slice(0, 1).toUpperCase()}</span>
+            <span className="avatar lg" aria-hidden>{initials(detail)}</span>
             <div>
               <strong>{detail.full_name || detail.username}</strong>
               <span className="muted small block">@{detail.username} · {detail.email}</span>
-              <span className="muted small block">{detail.is_admin ? '🛡️ Admin' : detail.role === 'seller' ? '🏪 Seller' : '🛍️ Buyer'} · {detail.country || '—'} · since {detail.created_at ? new Date(detail.created_at).toLocaleDateString('en-GB') : '—'}</span>
+              <span className="muted small block">{detail.is_admin ? '🛡️ Admin' : detail.role === 'seller' ? '🏪 Seller' : '🛍️ Buyer'} · {detail.country || '—'} · since {detail.created_at ? new Date(detail.created_at).toLocaleDateString('en-GB') : '—'} · {detail.is_active ? 'Active' : 'Suspended'}</span>
             </div>
             <button type="button" className="iconbtn" onClick={() => setDetail(null)} aria-label="Close details">✕</button>
           </div>
@@ -3801,8 +3908,9 @@ function AdminPage({ token, onBack, notify }: { token: string | null; onBack: ()
             <li><span>Shows (streams)</span><strong>{detail.streams_count}</strong></li>
             <li><span>Products listed</span><strong>{detail.products_count}</strong></li>
             <li><span>Bids placed</span><strong>{detail.bids_count}</strong></li>
-            <li><span>Purchases</span><strong>{detail.purchases_count} · £{Number(detail.total_spent || 0).toLocaleString('en-GB')}</strong></li>
-            <li><span>Sales</span><strong>{detail.sales_count} · £{Number(detail.total_earned || 0).toLocaleString('en-GB')}</strong></li>
+            <li><span>Purchases</span><strong>{detail.purchases_count} · {fmt(Number(detail.total_spent || 0))}</strong></li>
+            <li><span>Sales</span><strong>{detail.sales_count} · {fmt(Number(detail.total_earned || 0))}</strong></li>
+            <li><span>KYC (sellers)</span><strong>{detail.kyc_status}</strong></li>
           </ul>
           <h4>Saved cards</h4>
           {(detail.payment_methods || []).length ? (
@@ -3810,13 +3918,18 @@ function AdminPage({ token, onBack, notify }: { token: string | null; onBack: ()
           ) : <p className="muted small">No saved cards.</p>}
           <h4>Recent orders</h4>
           {(detail.recent_orders || []).length ? (
-            <ul className="specs">{(detail.recent_orders || []).map((o) => <li key={o.id}><span>{o.product_title || `Product #${o.product_id}`} · {o.as_buyer ? 'Bought' : 'Sold'} · {o.status}</span><strong>£{Number(o.amount).toLocaleString('en-GB')}</strong></li>)}</ul>
+            <ul className="specs">{(detail.recent_orders || []).map((o) => <li key={o.id}><span>{o.product_title || `Product #${o.product_id}`} · {o.as_buyer ? 'Bought' : 'Sold'} · {o.status}</span><strong>{fmt(Number(o.amount))}</strong></li>)}</ul>
           ) : <p className="muted small">No orders yet.</p>}
         </section>
       )}
+      <nav className="admin-bottom-nav" aria-label="Admin sections">
+        <button type="button" className={tab === 'seller' ? 'active' : ''} onClick={() => switchTab('seller')}><span aria-hidden>🛍️</span>Sellers</button>
+        <button type="button" className={tab === 'buyer' ? 'active' : ''} onClick={() => switchTab('buyer')}><span aria-hidden>👥</span>Buyers</button>
+      </nav>
     </main>
   );
 }
+
 
 function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }: {
   user: User | null;
