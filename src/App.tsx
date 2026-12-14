@@ -261,7 +261,7 @@ const hueForString = (s: string) => {
   return h;
 };
 
-type ApiStream = { id: number; seller_id: number; title: string; category: string; status: string; viewer_count: number; started_at?: string | null };
+type ApiStream = { id: number; seller_id: number; seller_username?: string; seller_name?: string; title: string; category: string; status: string; viewer_count: number; started_at?: string | null };
 type ApiProduct = {
   id: number; stream_id: number; seller_id: number; title: string; description: string;
   category: string; condition: string; image_url: string; video_url: string;
@@ -280,6 +280,7 @@ type ApiOffer = {
 type ApiPaymentMethod = { id: number; brand: string; last4: string; is_default: boolean };
 type ApiOrder = {
   id: number; product_id: number; stream_id: number; buyer_id: number; seller_id: number;
+  seller_username?: string; seller_name?: string;
   amount: string; status: string;
 };
 
@@ -326,8 +327,8 @@ async function fetchBackendRooms(): Promise<Room[]> {
       backendSellerId: s.seller_id,
       streamStatus: s.status,
       startedAt: s.started_at || undefined,
-      seller: `Seller #${s.seller_id}`,
-      handle: `@seller-${s.seller_id}`,
+      seller: s.seller_name || s.seller_username || `Seller #${s.seller_id}`,
+      handle: s.seller_username ? `@${s.seller_username}` : `@seller-${s.seller_id}`,
       followers: '—',
       rating: 5,
       title: s.title,
@@ -365,7 +366,7 @@ async function fetchBackendOrders(token: string): Promise<Order[]> {
     orders.push({
       id: `be-order-${o.id}`,
       title: product?.title ?? `Product #${o.product_id}`,
-      seller: `Seller #${o.seller_id}`,
+      seller: o.seller_name || o.seller_username || `Seller #${o.seller_id}`,
       emoji: product ? emojiForCategory(product.category) : '🎁',
       amount: Number(o.amount),
       buyerId: o.buyer_id,
