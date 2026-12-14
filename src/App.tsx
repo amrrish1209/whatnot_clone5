@@ -2827,6 +2827,7 @@ function LiveRoom(props: {
                 <span className="dock-meta">
                   <strong className="dock-title">{lot.title}{lot.lotNumber ? <span className="lot-badge">Lot #{lot.lotNumber} of {lot.lotTotal}</span> : null}</strong>
                   <small>{lot.condition || lot.category || ''}{lot.listingType === 'buy_now' ? ` · ${lot.stock ?? 0} left` : ''}</small>
+                  {lot.detail && <small className="dock-desc">{lot.detail}</small>}
                 </span>
                 <span className="dock-price">
                   <strong>{fmt(lot.listingType === 'buy_now' ? buyPriceFor(lot) : lot.currentBid)}</strong>
