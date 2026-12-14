@@ -75,8 +75,8 @@ def admin_stats(
     gross = db.scalar(select(func.coalesce(func.sum(Order.amount), Decimal("0"))))
     return {
         "users": db.scalar(select(func.count(User.id))) or 0,
-        "buyers": db.scalar(select(func.count(User.id)).where(User.role == Role.BUYER)) or 0,
-        "sellers": db.scalar(select(func.count(User.id)).where(User.role == Role.SELLER)) or 0,
+        "buyers": db.scalar(select(func.count(User.id)).where(User.role == Role.BUYER, User.is_admin.is_(False))) or 0,
+        "sellers": db.scalar(select(func.count(User.id)).where(User.role == Role.SELLER, User.is_admin.is_(False))) or 0,
         "admins": db.scalar(select(func.count(User.id)).where(User.is_admin.is_(True))) or 0,
         "streams": db.scalar(select(func.count(Stream.id))) or 0,
         "streams_live": db.scalar(
@@ -101,7 +101,10 @@ def admin_users(
     if role == "admin":
         stmt = stmt.where(User.is_admin.is_(True))
     elif role in ("buyer", "seller"):
-        stmt = stmt.where(User.role == Role(role))
+        # Buyer/Seller tabs never include admin accounts.
+        stmt = stmt.where(User.role == Role(role), User.is_admin.is_(False))
+    else:
+        stmt = stmt.where(User.is_admin.is_(False))
     users = list(db.scalars(stmt.limit(limit)).all())
     needle = q.strip().lower()
     if needle:
