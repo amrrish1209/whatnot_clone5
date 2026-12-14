@@ -751,6 +751,9 @@ def test_change_email_requires_password_and_uniqueness(client, accounts):
     assert r.json()["email"] == "newemail@example.com"
     login = client.post("/auth/login", json={"email": "newemail@example.com", "password": "password123"})
     assert login.status_code == 200, login.text
+    # Email login is case-insensitive (mobile keyboards autocapitalize).
+    upper = client.post("/auth/login", json={"email": "NEWEMAIL@EXAMPLE.COM", "password": "password123"})
+    assert upper.status_code == 200, upper.text
     # Duplicate email -> 409.
     tok2, _ = register(client, "emailother@example.com", "emailother", "buyer")
     r = client.patch("/auth/me", json={"email": "newemail@example.com", "current_password": "password123"}, headers=auth(tok2))
