@@ -2102,6 +2102,13 @@ function LiveRoom(props: {
   const [chatEnabled, setChatEnabled] = useState(true);
   const [slowMode, setSlowMode] = useState(false);
   const [simOn, setSimOn] = useState(false);
+  // Seller profile bottom sheet (tap seller header in the live room).
+  const [sellerSheetOpen, setSellerSheetOpen] = useState(false);
+  const [sheetAction, setSheetAction] = useState<'tip' | 'message' | 'block' | 'report' | null>(null);
+  const [sellerMsgText, setSellerMsgText] = useState('');
+  const [sheetReportText, setSheetReportText] = useState('');
+  const [sheetMsg, setSheetMsg] = useState('');
+  const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
   // Center-screen winner announcement shown to the whole room on a sale:
   // the winner sees "You won!", everyone else sees "@username won!".
   const [winnerBanner, setWinnerBanner] = useState<{ user: string; amount: number; title: string; isMe: boolean; key: number } | null>(null);
@@ -2639,7 +2646,7 @@ function LiveRoom(props: {
   };
   const msgKey = (m: { user: string; text: string; at?: string }) => `${m.user}|${m.text}|${m.at ?? ''}`;
   const elapsedSec = room.startedAt ? Math.max(0, Math.floor((nowTick - parseServerTime(room.startedAt)) / 1000)) : 0;
-  const visibleChat = room.chat.filter((m) => !hiddenMsgs.includes(msgKey(m)) && !mutedUsers.includes(m.user));
+  const visibleChat = room.chat.filter((m) => !hiddenMsgs.includes(msgKey(m)) && !mutedUsers.includes(m.user) && !blockedUsers.includes(m.user));
   // Swipe/back closes an open sheet or confirm first; only then does the
   // app-level handler leave the live room.
   useEffect(() => {
@@ -2678,11 +2685,13 @@ function LiveRoom(props: {
           </div>
           <div className="stage-head">
             <div className="stage-head-left">
-              <span className="avatar" aria-hidden>{room.seller.slice(0, 1)}</span>
-              <span className="stage-head-meta">
-                <strong>{room.seller}</strong>
-                <span>★ {room.rating.toFixed(1)} · 🚚 {'<1d'}</span>
-              </span>
+              <button type="button" className="seller-chip" onClick={() => { setSellerSheetOpen(true); setSheetAction(null); setSheetMsg(''); }} aria-label={`View seller profile for ${room.seller}`}>
+                <span className="avatar" aria-hidden>{room.seller.slice(0, 1)}</span>
+                <span className="stage-head-meta">
+                  <strong>{room.seller}</strong>
+                  <span>★ {room.rating.toFixed(1)} · 🚚 {'<1d'}</span>
+                </span>
+              </button>
               <button className={'btn small' + (props.following ? ' ghost' : ' primary')} onClick={props.onFollow}>
                 {props.following ? 'Following' : 'Follow'}
               </button>
@@ -2894,6 +2903,88 @@ function LiveRoom(props: {
               {winnerBanner.isMe
                 ? <small className="winner-you">Congratulations — this is yours! Check Activity → Purchases.</small>
                 : <small>Winning bid by @{winnerBanner.user}</small>}
+            </div>
+          )}
+          {sellerSheetOpen && (
+            <div className="seller-sheet-backdrop" onClick={() => setSellerSheetOpen(false)}>
+              <div className="seller-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Seller profile">
+                <span className="sheet-handle" aria-hidden />
+                <div className="seller-sheet-head">
+                  <span className="avatar lg seller-sheet-avatar" aria-hidden>{room.seller.slice(0, 1)}</span>
+                  <div className="seller-sheet-meta">
+                    <strong>{room.seller}</strong>
+                    <span>★ {room.rating.toFixed(1)} · {room.handle}</span>
+                  </div>
+                  <button type="button" className={'btn small' + (props.following ? ' ghost' : ' yellow')} onClick={props.onFollow}>
+                    {props.following ? 'Following' : '👤+ Follow'}
+                  </button>
+                </div>
+                <div className="seller-stats">
+                  <div className="seller-stat"><span aria-hidden>★</span><strong>{room.rating.toFixed(1)}</strong><small>{ordersCount} Reviews</small></div>
+                  <div className="seller-stat"><span aria-hidden>🚚</span><strong>{'<1d'}</strong><small>Avg Ship Time</small></div>
+                  <div className="seller-stat"><span aria-hidden>🏷️</span><strong>{room.lots.filter((l) => l.sold).length}</strong><small>Sold</small></div>
+                </div>
+                <button type="button" className="seller-sheet-row" onClick={() => setSheetAction(sheetAction === 'tip' ? null : 'tip')}>
+                  <span className="acct-icon" aria-hidden>💸</span><span>Tip or Boost</span><span className="acct-chev" aria-hidden>›</span>
+                </button>
+                {sheetAction === 'tip' && (
+                  isOwner ? <p className="acct-note">This is your own shop — tips from viewers appear in your show stats.</p> : (
+                    <div className="dock-row seller-tip-row">
+                      {[1, 3, 5, 10].map((a) => (
+                        <button key={a} type="button" className="btn ghost small" onClick={() => handleTip(a)}>£{a}</button>
+                      ))}
+                    </div>
+                  )
+                )}
+                <button type="button" className="seller-sheet-row" onClick={() => { setSellerSheetOpen(false); props.onViewShop?.(); }}>
+                  <span className="acct-icon" aria-hidden>👤</span><span>View Profile</span><span className="acct-chev" aria-hidden>›</span>
+                </button>
+                <button type="button" className="seller-sheet-row" onClick={() => setSheetAction(sheetAction === 'message' ? null : 'message')}>
+                  <span className="acct-icon" aria-hidden>💬</span><span>Message</span><span className="acct-chev" aria-hidden>›</span>
+                </button>
+                {sheetAction === 'message' && (
+                  <form className="seller-sheet-form" onSubmit={(e) => { e.preventDefault(); const t = sellerMsgText.trim(); if (!t) return; handleChat(t); setSellerMsgText(''); setSheetMsg('Message sent to the seller in chat.'); }}>
+                    <input value={sellerMsgText} onChange={(e) => setSellerMsgText(e.target.value)} placeholder={`Message ${room.seller}…`} aria-label="Message to seller" />
+                    <button className="btn yellow small" type="submit">Send</button>
+                  </form>
+                )}
+                <button type="button" className="seller-sheet-row" onClick={() => { setSellerSheetOpen(false); setChatText(`@${room.seller} `); window.setTimeout(() => document.querySelector<HTMLTextAreaElement | HTMLInputElement>('.chat-form input')?.focus(), 60); }}>
+                  <span className="acct-icon" aria-hidden>💭</span><span>Mention in Chat</span><span className="acct-chev" aria-hidden>›</span>
+                </button>
+                <button type="button" className="seller-sheet-row" onClick={() => setSheetAction(sheetAction === 'block' ? null : 'block')}>
+                  <span className="acct-icon" aria-hidden>🚫</span><span>Block</span><span className="acct-chev" aria-hidden>›</span>
+                </button>
+                {sheetAction === 'block' && (
+                  blockedUsers.includes(room.seller) ? <p className="acct-ok">🚫 {room.seller} is blocked — their messages are hidden in this room.</p> : (
+                    <div className="seller-sheet-form">
+                      <p className="acct-note">Block {room.seller}? Their messages will be hidden for you in this room.</p>
+                      <div className="acct-btn-row">
+                        <button type="button" className="btn yellow small" onClick={() => { setBlockedUsers((prev) => [...new Set([...prev, room.seller, room.handle.replace(/^@/, '')])]); setSheetMsg(`Blocked ${room.seller}.`); }}>Yes, block</button>
+                        <button type="button" className="btn ghost small" onClick={() => setSheetAction(null)}>Cancel</button>
+                      </div>
+                    </div>
+                  )
+                )}
+                <button type="button" className="seller-sheet-row" onClick={() => setSheetAction(sheetAction === 'report' ? null : 'report')}>
+                  <span className="acct-icon" aria-hidden>⚠️</span><span>Report</span><span className="acct-chev" aria-hidden>›</span>
+                </button>
+                {sheetAction === 'report' && (
+                  <form className="seller-sheet-form" onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!sheetReportText.trim()) return;
+                    try {
+                      const prev = JSON.parse(localStorage.getItem('bidlive-user-reports') || '[]');
+                      localStorage.setItem('bidlive-user-reports', JSON.stringify([...prev, { text: `Seller ${room.seller} (${room.handle}): ${sheetReportText.trim()}`, at: new Date().toISOString() }]));
+                    } catch { /* ignore */ }
+                    setSheetReportText('');
+                    setSheetMsg('Report sent — thank you, our team will review it.');
+                  }}>
+                    <textarea value={sheetReportText} onChange={(e) => setSheetReportText(e.target.value)} rows={3} placeholder="Tell us what happened…" aria-label="Report details" />
+                    <button className="btn yellow small" type="submit" disabled={!sheetReportText.trim()}>Send report</button>
+                  </form>
+                )}
+                {sheetMsg && <p className="acct-ok seller-sheet-msg">{sheetMsg}</p>}
+              </div>
             </div>
           )}
           <div className="right-rail">

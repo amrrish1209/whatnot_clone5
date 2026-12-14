@@ -964,3 +964,29 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 
 .buyer-bid-dock .dock-desc{color:#f0f0f0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 
+
+/* Seller profile bottom sheet (tap seller header in live room) */
+.seller-chip{display:flex;align-items:center;gap:8px;background:none;border:0;padding:0;color:inherit;cursor:pointer;text-align:left;font:inherit}
+.seller-sheet-backdrop{position:absolute;inset:0;z-index:12;background:rgba(0,0,0,.35)}
+.seller-sheet{position:absolute;left:0;right:0;bottom:0;background:#161616;color:#fff;border-radius:22px 22px 0 0;padding:10px 18px calc(18px + env(safe-area-inset-bottom, 0px));max-height:84%;overflow-y:auto;animation:sheet-up .25s ease-out}
+@keyframes sheet-up{from{transform:translateY(40px);opacity:.4}to{transform:translateY(0);opacity:1}}
+.seller-sheet .sheet-handle{display:block;width:38px;height:4px;border-radius:99px;background:#444;margin:2px auto 14px}
+.seller-sheet-head{display:flex;align-items:center;gap:12px}
+.seller-sheet-avatar{background:#ffe414;color:#111;font-weight:900}
+.seller-sheet-meta{flex:1;min-width:0;display:grid;gap:2px}
+.seller-sheet-meta strong{font-size:1.15rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seller-sheet-meta span{color:#aaa;font-size:.88rem}
+.seller-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:16px 0 8px}
+.seller-stat{background:#242424;border-radius:14px;padding:12px 10px;display:grid;gap:2px}
+.seller-stat span{font-size:1.05rem}
+.seller-stat strong{font-size:1.05rem}
+.seller-stat small{color:#9a9a9a;font-size:.75rem}
+.seller-sheet-row{width:100%;display:flex;align-items:center;gap:14px;background:none;border:0;border-bottom:1px solid #2b2b2b;color:#fff;padding:12px 2px;font-size:1rem;text-align:left;min-height:52px}
+.seller-sheet-row span:nth-child(2){flex:1}
+.seller-sheet-form{display:grid;gap:10px;padding:10px 2px 14px 56px}
+.seller-sheet-form input,.seller-sheet-form textarea{background:#222;border:1px solid #3a3a3a;color:#fff;border-radius:10px;padding:10px 12px;min-height:44px;width:100%;box-sizing:border-box;min-width:0}
+.seller-tip-row{padding:6px 2px 12px 56px}
+.seller-sheet-msg{padding:8px 2px 2px}
+.seller-sheet .acct-ok{color:#7ee2a0}
+.seller-sheet .acct-note{color:#9a9a9a}
+
