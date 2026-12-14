@@ -857,7 +857,7 @@ export function ScheduleShowPage(props: {
   const [doneShow, setDoneShow] = useState<ScheduledShow | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState('');
-  const [modInput, setModInput] = useState('');
+
   const [importQuery, setImportQuery] = useState('');
   const [temp, setTemp] = useState({ title: '', category: 'Pokemon Cards', format: 'auction' as Listing['format'], price: '1', qty: '1', sequential: true, duration: '30', suddenDeath: true, shippingProfileId: props.store.shippingProfiles[0]?.id || '', photo: null as MediaItem | null });
   const set = (patch: Partial<ScheduledShow>) => setForm((f) => ({ ...f, ...patch, updatedAt: new Date().toISOString() }));
@@ -1067,25 +1067,6 @@ export function ScheduleShowPage(props: {
               const active = form.tags.includes(t.toLowerCase());
               return <button key={t} type="button" className={'duration-chip' + (active ? ' active' : '')} onClick={() => set({ tags: active ? form.tags.filter((x) => x !== t.toLowerCase()) : [...new Set([...form.tags, t.toLowerCase()])].slice(0, 3) })}>{t}</button>;
             })}
-          </div>
-          <label>Primary Selling Format *</label>
-          <div className="primary-format-list">
-            {([['singles', 'Singles', 'Cards sold individually'], ['breaks', 'Breaks', 'Packs or boxes opened live — spots sold to buyers'], ['surprise', 'Surprise Sets', 'Bundles of products sold without the buyer knowing the contents']] as const).map(([key, label, desc]) => (
-              <label key={key} className="check primary-format-row">
-                <input type="radio" name="primaryFormat" checked={(form.primaryFormat || 'singles') === key} onChange={() => set({ primaryFormat: key })} />
-                <span><strong>{label}</strong> <span className="muted small block">{desc}</span></span>
-              </label>
-            ))}
-          </div>
-          <label>Add Moderators</label>
-          <div className="dock-row">
-            <input value={modInput} onChange={(e) => setModInput(e.target.value)} placeholder="@username" aria-label="Moderator username" style={{ flex: 1, minWidth: 120 }} onKeyDown={(e) => { if (e.key === 'Enter' && modInput.trim()) { e.preventDefault(); set({ moderators: [...new Set([...(form.moderators || []), modInput.trim().replace(/^@/, '')])] }); setModInput(''); } }} />
-            <button type="button" className="btn ghost small" onClick={() => { if (modInput.trim()) { set({ moderators: [...new Set([...(form.moderators || []), modInput.trim().replace(/^@/, '')])] }); setModInput(''); } }}>Add moderator</button>
-          </div>
-          <div className="dock-row">
-            {(form.moderators || []).map((m) => (
-              <span key={m} className="tag-chip">@{m} <button type="button" aria-label={`Remove moderator ${m}`} onClick={() => set({ moderators: (form.moderators || []).filter((x) => x !== m) })}>✕</button></span>
-            ))}
           </div>
           {stepErrors(1).map((e) => <p key={e} className="error" role="alert">{e}</p>)}
         </section>
@@ -1365,11 +1346,11 @@ export function ShowDetailPage(props: {
         {show.thumbnailUrl ? <img src={show.thumbnailUrl} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} /> : <span className="media-fallback" aria-hidden>{emojiFor(show.category)}</span>}
       </div>
       <h1 className="hub-title">{show.title}</h1>
-      <p className="muted small">{show.category} · {formatShowDateTime(show.dateTime, show.timezone)} · {show.visibility === 'public' ? 'Public' : 'Followers Only'}{show.primaryFormat ? ` · ${show.primaryFormat === 'singles' ? 'Singles' : show.primaryFormat === 'breaks' ? 'Breaks' : 'Surprise Sets'}` : ''}</p>
+      <p className="muted small">{show.category} · {formatShowDateTime(show.dateTime, show.timezone)} · {show.visibility === 'public' ? 'Public' : 'Followers Only'}</p>
       {countdownLabel && show.status === 'scheduled' && (
         <p className="winning show-countdown" role="status">⏳ Show starts in <strong>{countdownLabel}</strong></p>
       )}
-      {(show.moderators?.length || 0) > 0 && <p className="muted small">🛡️ Moderators: {(show.moderators || []).map((m) => `@${m}`).join(' · ')}</p>}
+
       <div className="dock-row">
         <button type="button" className="btn ghost small" onClick={() => { try { void navigator.clipboard?.writeText(window.location.href); } catch { /* ignore */ } props.notify('🔗 Show link copied — share it with friends!'); }}>↗ Share Show</button>
       </div>
