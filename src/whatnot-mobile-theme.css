@@ -945,3 +945,14 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .account-page .error{color:#d92d20}
 .account-page .btn.ghost{background:#fff;color:#111111;border-color:#cccccc}
 
+
+/* Account panels must never overflow the page box */
+.acct-panel{min-width:0}
+.acct-panel>*{min-width:0}
+.acct-panel .band{max-width:100%;overflow:hidden}
+.acct-panel .bid-custom{flex-wrap:wrap}
+.acct-panel .bid-custom select{flex:1 1 150px;min-width:0}
+.acct-form input,.acct-form select,.acct-form textarea{width:100%;min-width:0;box-sizing:border-box}
+.acct-form-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.acct-form-row label{min-width:0}
+
