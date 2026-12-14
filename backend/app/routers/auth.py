@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -15,7 +15,7 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
     """Create a buyer or seller account and return a JWT for it."""
     existing = db.scalar(
         select(User).where(
-            or_(User.email == payload.email, User.username == payload.username)
+            or_(func.lower(User.email) == payload.email.lower(), User.username == payload.username)
         )
     )
     if existing is not None:
@@ -40,7 +40,7 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
 @router.post("/login", response_model=TokenOut)
 def login(payload: UserLogin, db: Session = Depends(get_db)):
     """Exchange email + password for a JWT access token."""
-    user = db.scalar(select(User).where(User.email == payload.email))
+    user = db.scalar(select(User).where(func.lower(User.email) == payload.email.strip().lower()))
     if user is None or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -76,7 +76,7 @@ def update_me(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Current password is incorrect",
             )
-        taken = db.scalar(select(User).where(User.email == payload.email))
+        taken = db.scalar(select(User).where(func.lower(User.email) == payload.email.lower()))
         if taken is not None and taken.id != current_user.id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
