@@ -16,6 +16,13 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:5174,http://localhost:4174,http://localhost:5175,https://localhost,capacitor://localhost,http://localhost"
 
+    # Admin account (seeded on startup if missing). Override via env in
+    # production; change the password after first login (Account settings).
+    ADMIN_EMAIL: str = "admin@whatnot-clone.app"
+    ADMIN_PASSWORD: str = "Admin12345"
+    ADMIN_USERNAME: str = "admin"
+    ADMIN_NAME: str = "Admin"
+
     # Payments (Stripe test mode). With PAYMENTS_PROVIDER=auto (default)
     # a real sk_test_.../sk_live_... key selects the Stripe gateway;
     # otherwise a local fake gateway simulates PaymentIntents so the
