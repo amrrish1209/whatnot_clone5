@@ -37,7 +37,7 @@ import {
   type ShowSummaryData,
 } from './seller-pages';
 
-type User = { id?: number; name: string; email: string; country: string; role?: string };
+type User = { id?: number; name: string; email: string; country: string; role?: string; is_admin?: boolean };
 type Order = {
   id: string;
   title: string;
@@ -48,7 +48,7 @@ type Order = {
   sellerId?: number;
   status: 'Awaiting payment' | 'Paid' | 'Shipped' | 'Delivered' | 'Cancelled' | 'Refunded';
 };
-type View = 'home' | 'categories' | 'seller' | 'orders' | 'dashboard' | 'settings' | 'createlisting' | 'inventory' | 'scheduleshow' | 'profileshop' | 'showdetail' | 'prelive' | 'rehearsal' | 'showsummary';
+type View = 'home' | 'categories' | 'seller' | 'orders' | 'dashboard' | 'settings' | 'adPanel' | 'createlisting' | 'inventory' | 'scheduleshow' | 'profileshop' | 'showdetail' | 'prelive' | 'rehearsal' | 'showsummary';
 type WsEventMsg = {
   type?: string; product_id?: number; amount?: string; current_price?: string;
   remaining_seconds?: number; username?: string; user_id?: number; text?: string; status?: string; detail?: string;
@@ -463,10 +463,10 @@ export default function App() {
   // Validate a stored JWT against the backend on load.
   useEffect(() => {
     if (!token) return;
-    apiJson<{ id: number; full_name: string; username: string; email: string; country: string; role: string }>(
+    apiJson<{ id: number; full_name: string; username: string; email: string; country: string; role: string; is_admin?: boolean }>(
       '/auth/me', { token },
     )
-      .then((me) => setUser({ id: me.id, name: me.full_name || me.username, email: me.email, country: me.country, role: me.role }))
+      .then((me) => setUser({ id: me.id, name: me.full_name || me.username, email: me.email, country: me.country, role: me.role, is_admin: !!me.is_admin }))
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) setToken(null);
       });
@@ -1560,6 +1560,12 @@ export default function App() {
           />
         ) : (
           <main className="hub-page"><p className="muted center">No show summary available.</p></main>
+        )
+      ) : view === 'adPanel' ? (
+        user?.is_admin ? (
+          <AdminPage token={token} onBack={() => go('settings')} notify={setToast} />
+        ) : (
+          <main className="hub-page"><p className="muted center">Admin access only — this page is restricted to the admin account.</p><p className="center"><button className="btn primary" onClick={() => go('home')}>Back to Home</button></p></main>
         )
       ) : view === 'profileshop' ? (
         <ProfileShopPage
@@ -3695,7 +3701,122 @@ function SellerPage({ onStart, onBrowse }: { onStart: () => void; onBrowse: () =
 
 /* --------------------------------- Orders ---------------------------------- */
 
-type ApiMe = { id: number; username: string; email: string; full_name: string; country: string; role: string; created_at: string };
+type ApiMe = { id: number; username: string; email: string; full_name: string; country: string; role: string; is_admin?: boolean; created_at: string };
+
+type AdminStats = { users: number; buyers: number; sellers: number; admins: number; streams: number; streams_live: number; products: number; orders: number; gross_sales: string };
+type AdminUser = {
+  id: number; email: string; username: string; full_name: string; role: string; is_admin: boolean;
+  country: string; is_active: boolean; created_at: string | null;
+  streams_count: number; products_count: number; purchases_count: number; sales_count: number; bids_count: number;
+  total_spent: string; total_earned: string;
+  payment_methods?: { id: number; brand: string; last4: string; exp_month: number | null; exp_year: number | null; is_default: boolean }[];
+  recent_orders?: { id: number; product_id: number; product_title: string | null; amount: string; status: string; as_buyer: boolean; created_at: string | null }[];
+};
+
+function AdminPage({ token, onBack, notify }: { token: string | null; onBack: () => void; notify: (m: string) => void }) {
+  const [stats, setStats] = useState<AdminStats | null>(null);
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [detail, setDetail] = useState<AdminUser | null>(null);
+  const [q, setQ] = useState('');
+  const [roleF, setRoleF] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = (search = q, role = roleF) => {
+    if (!token) return;
+    setBusy(true); setErr('');
+    const qs = new URLSearchParams();
+    if (search.trim()) qs.set('q', search.trim());
+    if (role) qs.set('role', role);
+    Promise.all([
+      apiJson<AdminStats>('/admin/stats', { token }),
+      apiJson<AdminUser[]>(`/admin/users?${qs.toString()}`, { token }),
+    ]).then(([st, us]) => { setStats(st); setUsers(us); })
+      .catch((e) => setErr(e instanceof ApiError ? e.message : 'Could not load admin data — backend unreachable.'))
+      .finally(() => setBusy(false));
+  };
+  useEffect(() => { load('', ''); }, [token]);
+  const openDetail = (id: number) => {
+    if (!token) return;
+    apiJson<AdminUser>(`/admin/users/${id}`, { token }).then(setDetail).catch((e) => notify(e instanceof ApiError ? e.message : 'Could not load user details.'));
+  };
+  const stat = (icon: string, label: string, value: string) => (
+    <div className="summary-stat"><span aria-hidden>{icon}</span><strong>{value}</strong><small>{label}</small></div>
+  );
+  return (
+    <main className="hub-page admin-page">
+      <button className="linkbtn back" onClick={onBack}>← Back</button>
+      <h1 className="hub-title">🛡️ Admin Panel</h1>
+      <p className="muted small">Visible only to admin accounts. Buyer &amp; seller details across the platform.</p>
+      {err && <p className="error" role="alert">{err}</p>}
+      {stats && (
+        <div className="summary-grid">
+          {stat('👥', 'Total users', String(stats.users))}
+          {stat('🛍️', 'Buyers', String(stats.buyers))}
+          {stat('🏪', 'Sellers', String(stats.sellers))}
+          {stat('🛡️', 'Admins', String(stats.admins))}
+          {stat('🔴', 'Live shows', String(stats.streams_live))}
+          {stat('📺', 'All shows', String(stats.streams))}
+          {stat('📦', 'Products', String(stats.products))}
+          {stat('🧾', 'Orders', String(stats.orders))}
+          {stat('💰', 'Gross sales', fmt(Number(stats.gross_sales || 0)))}
+        </div>
+      )}
+      <div className="admin-search">
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, @username or email…" aria-label="Search users" onKeyDown={(e) => { if (e.key === 'Enter') load(); }} />
+        <select value={roleF} onChange={(e) => { setRoleF(e.target.value); load(q, e.target.value); }} aria-label="Filter by role">
+          <option value="">All roles</option>
+          <option value="buyer">Buyers</option>
+          <option value="seller">Sellers</option>
+          <option value="admin">Admins</option>
+        </select>
+        <button type="button" className="btn yellow small" onClick={() => load()} disabled={busy}>{busy ? '…' : 'Search'}</button>
+      </div>
+      <p className="muted small">{users.length} user(s)</p>
+      <div className="inv-list">
+        {users.map((u) => (
+          <button key={u.id} type="button" className="inv-card admin-user-row" onClick={() => openDetail(u.id)}>
+            <span className="avatar" aria-hidden>{(u.full_name || u.username || 'U').slice(0, 1).toUpperCase()}</span>
+            <span className="inv-meta">
+              <strong className="inv-title">{u.full_name || u.username} <span className="muted small">@{u.username}</span></strong>
+              <span className="muted small">{u.email} · joined {u.created_at ? new Date(u.created_at).toLocaleDateString('en-GB') : '—'}</span>
+              <span className="muted small">🛍️ {u.purchases_count} bought (£{Number(u.total_spent || 0).toLocaleString('en-GB')}) · 🏪 {u.sales_count} sold (£{Number(u.total_earned || 0).toLocaleString('en-GB')})</span>
+            </span>
+            <span className={'role-pill' + (u.is_admin ? ' admin-pill' : '')}>{u.is_admin ? 'Admin' : u.role === 'seller' ? 'Seller' : 'Buyer'}</span>
+          </button>
+        ))}
+        {users.length === 0 && !busy && <p className="muted center">No users match.</p>}
+      </div>
+      {detail && (
+        <section className="form-card admin-detail">
+          <div className="admin-detail-head">
+            <span className="avatar lg" aria-hidden>{(detail.full_name || detail.username || 'U').slice(0, 1).toUpperCase()}</span>
+            <div>
+              <strong>{detail.full_name || detail.username}</strong>
+              <span className="muted small block">@{detail.username} · {detail.email}</span>
+              <span className="muted small block">{detail.is_admin ? '🛡️ Admin' : detail.role === 'seller' ? '🏪 Seller' : '🛍️ Buyer'} · {detail.country || '—'} · since {detail.created_at ? new Date(detail.created_at).toLocaleDateString('en-GB') : '—'}</span>
+            </div>
+            <button type="button" className="iconbtn" onClick={() => setDetail(null)} aria-label="Close details">✕</button>
+          </div>
+          <ul className="specs">
+            <li><span>Shows (streams)</span><strong>{detail.streams_count}</strong></li>
+            <li><span>Products listed</span><strong>{detail.products_count}</strong></li>
+            <li><span>Bids placed</span><strong>{detail.bids_count}</strong></li>
+            <li><span>Purchases</span><strong>{detail.purchases_count} · £{Number(detail.total_spent || 0).toLocaleString('en-GB')}</strong></li>
+            <li><span>Sales</span><strong>{detail.sales_count} · £{Number(detail.total_earned || 0).toLocaleString('en-GB')}</strong></li>
+          </ul>
+          <h4>Saved cards</h4>
+          {(detail.payment_methods || []).length ? (
+            <ul className="specs">{(detail.payment_methods || []).map((m) => <li key={m.id}><span>{m.brand || 'Card'} •••• {m.last4}{m.exp_month ? ` · ${String(m.exp_month).padStart(2, '0')}/${m.exp_year}` : ''}</span><strong>{m.is_default ? 'Default' : ''}</strong></li>)}</ul>
+          ) : <p className="muted small">No saved cards.</p>}
+          <h4>Recent orders</h4>
+          {(detail.recent_orders || []).length ? (
+            <ul className="specs">{(detail.recent_orders || []).map((o) => <li key={o.id}><span>{o.product_title || `Product #${o.product_id}`} · {o.as_buyer ? 'Bought' : 'Sold'} · {o.status}</span><strong>£{Number(o.amount).toLocaleString('en-GB')}</strong></li>)}</ul>
+          ) : <p className="muted small">No orders yet.</p>}
+        </section>
+      )}
+    </main>
+  );
+}
 
 function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }: {
   user: User | null;
@@ -3769,7 +3890,7 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
         token,
       });
       setMe(m);
-      onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, role: m.role });
+      onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, role: m.role, is_admin: !!m.is_admin });
       setProfileMsg('Profile saved.');
     } catch (err) {
       setProfileErr(err instanceof ApiError ? err.message : 'Backend unreachable right now — if the server was asleep, wait a minute and try again.');
@@ -3808,7 +3929,7 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
     try {
       const m = await apiJson<ApiMe>('/auth/me', { method: 'PATCH', body: { email: newEmail.trim(), current_password: emailPw }, token });
       setMe(m);
-      onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, role: m.role });
+      onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, role: m.role, is_admin: !!m.is_admin });
       setEmailMsg(`Email changed to ${m.email}. Use it to log in next time.`);
       setNewEmail(''); setEmailPw('');
     } catch (err) {
@@ -3888,6 +4009,15 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
       </div>
 
       <h2 className="acct-section">Account</h2>
+      {user.is_admin && (
+        <div className="acct-row-wrap">
+          <button type="button" className="acct-row" onClick={() => go('adPanel')}>
+            <span className="acct-icon" aria-hidden>🛡️</span>
+            <span className="acct-row-text"><strong>Admin Panel</strong><small>All buyers &amp; sellers — admin only</small></span>
+            <span className="acct-chev" aria-hidden>›</span>
+          </button>
+        </div>
+      )}
       <Row k="health" icon="🛡️" title="Account Health">
         <p className="acct-ok">✅ Good standing — no strikes or restrictions.</p>
         <ul className="acct-specs">
@@ -4528,7 +4658,7 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
       const username = (email.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 80) || 'user';
       const data = await apiJson<{
         access_token: string;
-        user: { id: number; full_name: string; username: string; email: string; country: string; role: string };
+        user: { id: number; full_name: string; username: string; email: string; country: string; role: string; is_admin?: boolean };
       }>(mode === 'signup' ? '/auth/register' : '/auth/login', {
         method: 'POST',
         body: mode === 'signup'
@@ -4536,7 +4666,7 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
           : { email, password },
       });
       onSuccess(
-        { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, role: data.user.role },
+        { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, role: data.user.role, is_admin: !!data.user.is_admin },
         data.access_token,
       );
     } catch (err) {
