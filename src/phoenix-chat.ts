@@ -9,8 +9,8 @@
  *     and pushes every FastAPI frame (bids, timers, pins...) back.
  * The auction engine itself stays authoritative in FastAPI.
  *
- * Implements just enough of the Phoenix v2 JSON protocol: connect with
- * ?vsn=2.0.0&token=..., phx_join per topic, pushes, heartbeat.
+ * Wire format: Phoenix V2 JSON serializer — every frame is a JSON
+ * array [join_ref, ref, topic, event, payload].
  */
 export type PhoenixChatMessage = {
   body?: string;
@@ -57,13 +57,13 @@ export class PhoenixLiveClient {
   /** Push an event to a joined topic. Returns false when not joined. */
   sendTo(topic: string, event: string, payload: Record<string, unknown>): boolean {
     if (!this.joinedTopics.has(topic)) return false;
-    return this.sendRaw({
+    return this.sendRaw([
+      this.joinRefs.get(topic) ?? null,
+      String(++this.refCounter),
       topic,
       event,
       payload,
-      ref: String(++this.refCounter),
-      join_ref: this.joinRefs.get(topic),
-    });
+    ]);
   }
 
   close(): void {
@@ -80,7 +80,7 @@ export class PhoenixLiveClient {
     const ref = this.joinRefs.get(topic);
     if (!ref) return;
     const payload = this.joinPayloads.get(topic) || {};
-    this.sendRaw({ topic, event: 'phx_join', payload, ref, join_ref: ref });
+    this.sendRaw([ref, ref, topic, 'phx_join', payload]);
   }
 
   private open(): void {
@@ -96,38 +96,36 @@ export class PhoenixLiveClient {
     this.ws = ws;
     ws.onopen = () => {
       this.attempts = 0;
-      // Re-join every queued topic (initial connect + reconnects).
-      // Join payloads are re-sent empty except display_name, which the
-      // server only needs as a fallback when the token has no username
-      // claim — socket-level identity comes from the verified token.
       for (const topic of this.joinRefs.keys()) this.sendJoin(topic);
       this.startHeartbeat();
     };
     ws.onmessage = (ev) => {
       try {
-        const msg = JSON.parse(ev.data as string) as {
-          topic?: string; event?: string; ref?: string; join_ref?: string;
-          payload?: { status?: string; response?: { reason?: string } } & Record<string, unknown>;
-        };
-        const topic = msg.topic || '';
-        if (msg.event === 'phx_reply' && msg.ref) {
-          const joinedTopic = [...this.joinRefs.entries()].find(([, r]) => r === msg.ref)?.[0];
+        const raw = JSON.parse(ev.data as string) as unknown;
+        if (!Array.isArray(raw)) return;
+        const [joinRef, ref, topic, event, payload] = raw as [
+          string | null, string | null, string, string,
+          { status?: string; response?: { reason?: string } } & Record<string, unknown>,
+        ];
+        if (event === 'phx_reply' && ref) {
+          const joinedTopic = [...this.joinRefs.entries()].find(([, r]) => r === ref)?.[0];
           if (joinedTopic) {
-            const ok = msg.payload?.status === 'ok';
+            const ok = payload?.status === 'ok';
             if (ok) this.joinedTopics.add(joinedTopic);
             else this.joinedTopics.delete(joinedTopic);
             this.cb.onJoinStatus?.(joinedTopic, ok);
-            if (!ok) this.cb.onError?.(joinedTopic, msg.payload?.response?.reason || 'join failed');
+            if (!ok) this.cb.onError?.(joinedTopic, payload?.response?.reason || 'join failed');
             return;
           }
-          if (msg.payload?.status === 'error') {
-            this.cb.onError?.(topic, msg.payload?.response?.reason || 'error');
+          if (payload?.status === 'error') {
+            this.cb.onError?.(topic || '', payload?.response?.reason || 'error');
           }
           return;
         }
-        if (topic && msg.event && this.joinedTopics.has(topic)) {
-          this.cb.onEvent(topic, msg.event, (msg.payload || {}) as Record<string, unknown>);
+        if (topic && event && this.joinedTopics.has(topic)) {
+          this.cb.onEvent(topic, event, (payload || {}) as Record<string, unknown>);
         }
+        void joinRef;
       } catch { /* ignore non-JSON frames */ }
     };
     ws.onclose = () => {
@@ -155,12 +153,7 @@ export class PhoenixLiveClient {
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeat = setInterval(() => {
-      this.sendRaw({
-        topic: 'phoenix',
-        event: 'heartbeat',
-        payload: {},
-        ref: String(++this.refCounter),
-      });
+      this.sendRaw([null, String(++this.refCounter), 'phoenix', 'heartbeat', {}]);
     }, 30_000);
   }
 
@@ -169,10 +162,10 @@ export class PhoenixLiveClient {
     this.heartbeat = null;
   }
 
-  private sendRaw(obj: unknown): boolean {
+  private sendRaw(frame: unknown[]): boolean {
     try {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-      this.ws.send(JSON.stringify(obj));
+      this.ws.send(JSON.stringify(frame));
       return true;
     } catch {
       return false;
