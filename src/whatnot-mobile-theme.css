@@ -291,11 +291,11 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
   background: none; border: 0; padding: 0 2px; text-align: left; color: #111111;
 }
 .seller-top .avatar.sm {
-  width: 30px; height: 30px; font-size: 0.8rem; flex: none;
+  width: 26px; height: 26px; font-size: 0.72rem; flex: none;
   background: #111111; color: #ffe414;
 }
 .seller-top-meta { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
-.seller-top-meta strong { font-size: 0.85rem; font-weight: 800; color: #111111; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seller-top-meta strong { font-size: 0.82rem; font-weight: 700; color: #111111; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .seller-top-meta span { font-size: 0.72rem; color: #555555; white-space: nowrap; }
 .card .live-pill {
   border-radius: 8px; padding: 3px 9px; font-size: 0.74rem; font-weight: 800;
@@ -304,7 +304,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .card .live-pill.ended { background: #555555; }
 .card .viewers { display: none; }
 .card-title {
-  display: block; width: 100%; margin-top: 9px;
+  display: block; width: 100%; margin-top: 0;
   font-size: 0.92rem; font-weight: 800; color: #111111; text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
