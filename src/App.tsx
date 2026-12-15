@@ -424,6 +424,10 @@ type BeforeInstallPromptEvent = Event & {
 export default function App() {
   const [user, setUser] = useState<User | null>(() => loadSession<User | null>('bidlive-session-user', null));
   const [token, setToken] = useState<string | null>(() => loadSession<string | null>('bidlive-session-token', null));
+  // Set on explicit logout so the Firebase session-restore effect does
+  // not immediately re-exchange the (still signing-out) Firebase session
+  // and log the user straight back in. Reset on manual login.
+  const firebaseRestoreSuppressedRef = useRef(false);
   const [backendOrders, setBackendOrders] = useState<Order[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [roomsLoaded, setRoomsLoaded] = useState(false);
@@ -514,11 +518,12 @@ export default function App() {
           setToken(null);
           // Stored session expired — if Firebase still has a sign-in,
           // silently exchange it for a fresh backend session.
-          if (FIREBASE_CONFIGURED) {
+          if (FIREBASE_CONFIGURED && !firebaseRestoreSuppressedRef.current) {
             const idToken = await firebaseCurrentIdToken().catch(() => null);
-            if (idToken) {
+            if (idToken && !firebaseRestoreSuppressedRef.current) {
               try {
                 const data = await exchangeFirebaseToken(idToken, 'buyer');
+                if (firebaseRestoreSuppressedRef.current) return;
                 setToken(data.access_token);
                 setUser(authUserFromBackend(data.user));
                 if (data.user.is_admin) setView('adPanel');
@@ -533,16 +538,16 @@ export default function App() {
   // Restore a Firebase session (e.g. after Google redirect sign-in) when
   // this tab has no stored backend token.
   useEffect(() => {
-    if (token || !FIREBASE_CONFIGURED) return;
+    if (token || !FIREBASE_CONFIGURED || firebaseRestoreSuppressedRef.current) return;
     let cancelled = false;
     (async () => {
       const idToken =
         (await firebaseRedirectIdToken().catch(() => null)) ||
         (await firebaseCurrentIdToken().catch(() => null));
-      if (cancelled || !idToken) return;
+      if (cancelled || firebaseRestoreSuppressedRef.current || !idToken) return;
       try {
         const data = await exchangeFirebaseToken(idToken, 'buyer');
-        if (cancelled) return;
+        if (cancelled || firebaseRestoreSuppressedRef.current) return;
         setToken(data.access_token);
         setUser(authUserFromBackend(data.user));
         if (data.user.is_admin) setView('adPanel');
@@ -808,6 +813,10 @@ export default function App() {
   }, []);
 
   const logoutAccount = () => {
+    // Suppress Firebase auto-restore BEFORE clearing the token, otherwise
+    // the restore effect re-exchanges the still-present Firebase session
+    // (sign-out is async) and logs the user straight back in.
+    firebaseRestoreSuppressedRef.current = true;
     if (FIREBASE_CONFIGURED) void firebaseSignOutUser().catch(() => { /* ignore */ });
     setUser(null);
     setToken(null);
@@ -1771,6 +1780,7 @@ export default function App() {
           setMode={setAuthOpen}
           onClose={() => setAuthOpen(null)}
           onSuccess={(u, tok) => {
+            firebaseRestoreSuppressedRef.current = false;
             setUser(u);
             setToken(tok);
             if (new URLSearchParams(window.location.search).has('auth')) {

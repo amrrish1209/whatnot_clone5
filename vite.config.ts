@@ -6,7 +6,12 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // 'prompt' (not autoUpdate): with autoUpdate the generated
+      // registration reloads the page as soon as a new SW takes control,
+      // which made the app flash/reload on open after every deploy.
+      // With prompt + no skipWaiting, the new bundle simply applies on
+      // the next natural app open; the running session is never reloaded.
+      registerType: 'prompt',
       includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'pwa-192.png', 'pwa-512.png'],
       manifest: {
         name: 'Whatnot Clone',
@@ -26,8 +31,17 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
-        navigateFallback: 'index.html',
+        // Never precache index.html: a stale cached page references hashed
+        // JS/CSS files that no longer exist after a deploy, leaving the
+        // app unstyled. HTML always comes from the network (must-revalidate);
+        // only content-hashed assets are precached. New service workers
+        // WAIT (no skipWaiting/clientsClaim) so an open session is never
+        // reloaded mid-use; the update applies on the next natural open.
+        globPatterns: ['**/*.{js,css,svg,png,ico}'],
+        navigateFallback: null,
+        skipWaiting: false,
+        clientsClaim: false,
+        cleanupOutdatedCaches: true,
       },
     }),
   ],
