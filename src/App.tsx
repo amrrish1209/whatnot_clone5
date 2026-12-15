@@ -3101,12 +3101,9 @@ function LiveRoom(props: {
           )}
           {winnerBanner && (
             <div className="winner-center" key={winnerBanner.key} role="status" aria-live="assertive">
-              <span className="winner-trophy" aria-hidden>🏆</span>
-              <strong>{winnerBanner.isMe ? '🎉 You won!' : `@${winnerBanner.user} won!`}</strong>
-              <small>{winnerBanner.title} · {fmt(winnerBanner.amount)}</small>
-              {winnerBanner.isMe
-                ? <small className="winner-you">Congratulations — this is yours! Check Activity → Purchases.</small>
-                : <small>Winning bid by @{winnerBanner.user}</small>}
+              <span className="winner-avatar" aria-hidden>{(winnerBanner.user || '?').slice(0, 1).toLowerCase()}</span>
+              <strong className="winner-name">{winnerBanner.user}</strong>
+              <span className="winner-sub">Won the auction!</span>
             </div>
           )}
           {sellerSheetOpen && (
