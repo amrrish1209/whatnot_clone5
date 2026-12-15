@@ -13,7 +13,7 @@ in our database authoritative.
 import jwt
 
 from app.config import settings
-from app.jwks import get_key_for_token
+from app.jwks import FIREBASE_CERTS_URL, get_key_for_token
 
 
 class FirebaseNotConfiguredError(Exception):
@@ -38,7 +38,9 @@ def verify_firebase_id_token(id_token: str) -> dict:
         raise ValueError("Missing Firebase ID token")
     # Raises JwksError (a ValueError) with the exact fetch cause when the
     # signing key cannot be obtained — surfaced to the client for diagnosis.
-    signing_key = get_key_for_token(token)
+    # Firebase tokens are signed by the securetoken key set (NOT the
+    # oauth2/v3/certs set used for Google ID tokens).
+    signing_key = get_key_for_token(token, FIREBASE_CERTS_URL)
     try:
         claims = jwt.decode(
             token,
