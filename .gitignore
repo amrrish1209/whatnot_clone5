@@ -19,6 +19,7 @@ backend/uploads/
 .env
 .env.*
 !.env.example
+!.env.production
 
 # Logs / OS / editor noise
 .expo/
