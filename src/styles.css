@@ -353,6 +353,10 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; font-size: 1.25rem; font-weight: 800; letter-spacing: -0.02em; }
 .iconbtn { background: var(--soft); border: 0; border-radius: 50%; width: 34px; height: 34px; font-weight: 700; }
 .socials { display: grid; gap: 8px; margin-top: 16px; }
+.google-btn-wrap { display: grid; justify-items: center; gap: 8px; }
+.google-btn { width: 100%; min-height: 44px; display: grid; justify-items: center; }
+.google-btn iframe { max-width: 100% !important; }
+.google-busy { font-size: 0.85rem; color: var(--muted); }
 .soc-g { font-weight: 900; color: #4285f4; margin-right: 6px; }
 .soc-f {
   display: inline-grid; place-items: center;
