@@ -190,8 +190,8 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
     except ValueError as exc:
         reason = str(exc)
         detail = (
-            "Could not verify Firebase sign-in (signing keys unreachable) — try again"
-            if reason == "signing-key-unavailable"
+            f"Could not verify Firebase sign-in ({reason[:160]}) — try again"
+            if reason.startswith(("certs fetch failed", "signing key", "bad token header"))
             else f"Invalid or expired Firebase credential: {reason}"
         )
         raise HTTPException(
