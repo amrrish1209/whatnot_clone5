@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     # Google Sign-In: OAuth Web Client ID (also set as VITE_GOOGLE_CLIENT_ID
     # at frontend build time). Empty = aud check skipped (dev only).
     GOOGLE_CLIENT_ID: str = ""
+    # Firebase Auth: project id used as the audience/issuer check for
+    # Firebase ID tokens posted to /auth/firebase. No service-account key
+    # is needed — tokens are verified against Google's public certs.
+    FIREBASE_PROJECT_ID: str = ""
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
 

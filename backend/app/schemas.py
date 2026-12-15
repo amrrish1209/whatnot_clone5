@@ -28,6 +28,15 @@ class GoogleLogin(BaseModel):
     role: Role = Role.BUYER  # only used when creating a new account
 
 
+class FirebaseLogin(BaseModel):
+    id_token: str  # Firebase Auth ID token (verified server-side)
+    role: Role = Role.BUYER  # only used when creating a new account
+    # Profile fields from the sign-up form; only used on first creation.
+    full_name: str = Field(default="", max_length=120)
+    country: str = Field(default="", max_length=80)
+    phone: str = Field(default="", max_length=30)
+
+
 class UserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=120)
     country: str | None = Field(default=None, max_length=80)
