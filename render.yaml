@@ -21,8 +21,9 @@ services:
         value: gbp
       - key: FIREBASE_PROJECT_ID
         value: whatnot-clone5
-  # Chat-only Phoenix "Live Service" (Elixir). Auctions/timers stay on
-  # the FastAPI service above; this only carries viewer chat.
+  # Phoenix "Live Service" (Elixir): carries viewer chat (native
+  # channels) + the live auction feed (per-viewer relay to the FastAPI
+  # engine above, which stays authoritative for bids/timers/orders).
   # JWT_SECRET_KEY must be set to the SAME value as the backend service
   # (sync: false = set it in the dashboard, not committed here).
   - type: web
@@ -38,6 +39,8 @@ services:
         generateValue: true
       - key: PHX_HOST
         value: whatnot-live.onrender.com
+      - key: FASTAPI_WS_URL
+        value: wss://whatnot-clone5.onrender.com
       # Replace with your deployed frontend URL after first deploy, e.g.
       # https://whatnot-clone.pages.dev,http://localhost:5174
       - key: CORS_ORIGINS

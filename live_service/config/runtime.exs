@@ -31,3 +31,9 @@ if config_env() == :prod do
 
   config :chat_service, jwt_secret: jwt_secret
 end
+
+# FastAPI auction engine the LiveChannel relays to (per-viewer sockets).
+# Set FASTAPI_WS_URL on the service to the backend's public WS origin.
+config :chat_service,
+  fastapi_ws_url:
+    System.get_env("FASTAPI_WS_URL") || "wss://whatnot-clone5.onrender.com"

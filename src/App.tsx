@@ -47,7 +47,7 @@ import {
   firebaseResetPassword,
   firebaseSignOutUser,
 } from './firebase';
-import { PhoenixChatClient } from './phoenix-chat';
+import { PhoenixLiveClient } from './phoenix-chat';
 
 type User = { id?: number; name: string; email: string; country: string; phone?: string; role?: string; is_admin?: boolean };
 type Order = {
@@ -164,12 +164,22 @@ const WS_BASE: string = API_URL.replace(/^http/, 'ws') || 'wss://whatnot-clone5.
 // client id must be configured as GOOGLE_CLIENT_ID on the backend.
 // Empty = Google button shows a "not configured" notice instead.
 const GOOGLE_CLIENT_ID: string = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
-// Phoenix chat Live Service (chat-only; auctions stay on FastAPI WS).
-// Empty = chat uses the FastAPI WebSocket exactly as before.
+// Phoenix Live Service (chat + auction relay transport; the FastAPI
+// engine stays authoritative). Empty = previous FastAPI-only transport.
 const LIVE_SERVICE_URL: string = (import.meta.env.VITE_LIVE_SERVICE_URL || '')
   .trim()
   .replace(/\/$/, '')
   .replace(/^http/, 'ws');
+
+/** Room broadcast types the Phoenix live relay forwards (everything the
+ *  FastAPI manager broadcasts except chat, which has its own Phoenix
+ *  channel). Used to drop FastAPI duplicates when Phoenix is joined. */
+const PHOENIX_RELAY_PREFIXES = ['auction:', 'bid:', 'item:', 'buy_now:', 'offer:', 'giveaway:', 'store:'];
+const PHOENIX_RELAY_EXACT = new Set(['product_updated', 'viewer:count', 'stage:mode', 'chat:settings', 'show:ended']);
+function isRelayedBroadcastType(t?: string): boolean {
+  if (!t) return false;
+  return PHOENIX_RELAY_EXACT.has(t) || PHOENIX_RELAY_PREFIXES.some((p) => t.startsWith(p));
+}
 
 /* Firebase Auth: Firebase verifies the credential (email/password or
    Google); the backend verifies the Firebase ID token and issues our
@@ -2129,8 +2139,11 @@ function LiveRoom(props: {
   const wsRef = useRef<WebSocket | null>(null);
   // Phoenix chat transport (only when LIVE_SERVICE_URL is configured);
   // auction events always stay on the FastAPI wsRef above.
-  const phoenixChatRef = useRef<PhoenixChatClient | null>(null);
-  const phoenixActiveRef = useRef(false);
+  const phoenixClientRef = useRef<PhoenixLiveClient | null>(null);
+  const phoenixActiveRef = useRef(false); // Phoenix chat topic joined
+  const liveActiveRef = useRef(false); // Phoenix live (auction relay) topic joined
+  const phoenixInjectRef = useRef(false); // true while feeding a Phoenix-sourced msg into the room handler
+  const processRoomMessageRef = useRef<((ev: MessageEvent) => void) | null>(null);
   const remoteChatRef = useRef(props.onRemoteChat);
   remoteChatRef.current = props.onRemoteChat;
   const [wsOpen, setWsOpen] = useState(false);
@@ -2263,9 +2276,18 @@ function LiveRoom(props: {
         if (wsRef.current === ws) wsRef.current = null;
         if (!cancelled) retry = setTimeout(connect, 1000); // auto-reconnect (e.g. background-tab suspension)
       };
-      ws.onmessage = (ev) => {
+      const handleMessageEvent = (ev: MessageEvent) => {
         try {
           const msg = JSON.parse(ev.data as string) as WsEventMsg;
+          // Transport dedupe: when Phoenix is the joined transport for
+          // a topic, FastAPI copies of the same broadcast are ignored.
+          // Phoenix-sourced messages (phoenixInjectRef) always process.
+          // Unicast types (connected, chat_history, error, resync...)
+          // are never relayed, so they always flow through here.
+          if (!phoenixInjectRef.current) {
+            if (phoenixActiveRef.current && msg.type === 'chat') return;
+            if (liveActiveRef.current && isRelayedBroadcastType(msg.type)) return;
+          }
           if (typeof msg.server_time === 'number') {
             serverOffsetRef.current = msg.server_time - Date.now();
             setNewProto(true);
@@ -2365,51 +2387,68 @@ function LiveRoom(props: {
           }
           if (msg.type === 'auction:cancelled') { setEndsAtMs(null); setRemainingSec(null); setCancelConfirm(false); }
           if (msg.type === 'show:ended') handleShowEndedLocal();
-          // Chat-only transport switch: when Phoenix chat is joined for
-          // this room, ignore FastAPI chat echoes (Phoenix broadcast is
-          // the source of truth here). Every other event (auction, bids,
-          // timers, offers...) flows through exactly as before.
-          if (!(phoenixActiveRef.current && msg.type === 'chat')) {
-            onWsEventRef.current(msg);
-          }
+          onWsEventRef.current(msg);
         } catch { /* ignore non-JSON frames */ }
       };
+      processRoomMessageRef.current = handleMessageEvent;
+      ws.onmessage = handleMessageEvent;
     };
     connect();
     return () => { cancelled = true; if (retry) clearTimeout(retry); ws?.close(); };
   }, [room.backendId, props.token]);
 
-  // Phoenix chat Live Service (chat ONLY — auctions/timers/bids stay on
-  // the FastAPI WebSocket above, untouched). When joined, user chat goes
-  // through Phoenix and FastAPI 'chat' events are ignored for this room
-  // (they remain the mobile/fallback transport). No-op when
-  // VITE_LIVE_SERVICE_URL is not configured.
+  // Phoenix Live Service: ONE socket carries both chat (native Phoenix
+  // ChatChannel) and the auction relay (Phoenix LiveChannel <-> FastAPI
+  // engine, per-viewer authenticated). When both topics join, Phoenix
+  // is the room transport: sends go there first and FastAPI copies of
+  // the same broadcasts are deduped in handleMessageEvent. When not
+  // joined (or no LIVE_SERVICE_URL), everything uses the direct
+  // FastAPI socket exactly as before. Auction logic itself is
+  // unchanged — Phoenix is transport only.
   useEffect(() => {
     if (!LIVE_SERVICE_URL || room.backendId === undefined || !props.token) return;
-    const client = new PhoenixChatClient(
-      LIVE_SERVICE_URL,
-      `chat:${room.backendId}`,
-      props.token,
-      props.user?.name ?? 'Guest',
-      {
-        onMessage: (m) => {
+    const chatTopic = `chat:${room.backendId}`;
+    const liveTopic = `live:${room.backendId}`;
+    const client = new PhoenixLiveClient(LIVE_SERVICE_URL, props.token, {
+      onEvent: (topic, event, payload) => {
+        if (topic === chatTopic && event === 'new_msg') {
+          const m = payload as { body?: string; username?: string; inserted_at?: string };
           const text = (m.body || '').trim();
           if (!text) return;
           const from = m.username || 'Guest';
           if (remoteChatRef.current) remoteChatRef.current(from, text, m.inserted_at);
           else props.onChat(text);
-        },
-        onStatus: (joined) => { phoenixActiveRef.current = joined; },
-        onError: (reason) => {
-          if (reason === 'slow_down') props.notify('Slow down — chat again in a second.');
-        },
+        } else if (topic === liveTopic) {
+          const msg = {
+            ...(payload as Record<string, unknown>),
+            type: ((payload as { type?: string }).type as string) || event,
+          } as unknown as WsEventMsg;
+          phoenixInjectRef.current = true;
+          try {
+            processRoomMessageRef.current?.({ data: JSON.stringify(msg) } as MessageEvent);
+          } catch { /* ignore */ } finally {
+            phoenixInjectRef.current = false;
+          }
+        }
       },
-    );
-    phoenixChatRef.current = client;
+      onJoinStatus: (topic, joined) => {
+        if (topic === chatTopic) phoenixActiveRef.current = joined;
+        else if (topic === liveTopic) liveActiveRef.current = joined;
+      },
+      onError: (topic, reason) => {
+        if (topic === chatTopic && reason === 'slow_down') {
+          props.notify('Slow down — chat again in a second.');
+        }
+      },
+    });
+    client.join(chatTopic, { display_name: props.user?.name ?? 'Guest' });
+    client.join(liveTopic, {});
+    phoenixClientRef.current = client;
     client.connect();
     return () => {
       phoenixActiveRef.current = false;
-      if (phoenixChatRef.current === client) phoenixChatRef.current = null;
+      liveActiveRef.current = false;
+      if (phoenixClientRef.current === client) phoenixClientRef.current = null;
       client.close();
     };
     // props.user?.name only seeds join params; reconnect on token/room change.
@@ -2453,6 +2492,18 @@ function LiveRoom(props: {
   }, [endsAtMs]);
 
   const sendWs = (payload: unknown): boolean => {
+    // Phoenix live relay first when joined (same FastAPI message,
+    // forwarded by Phoenix over its per-viewer FastAPI socket);
+    // otherwise the direct FastAPI socket, exactly as before.
+    if (
+      liveActiveRef.current &&
+      room.backendId !== undefined &&
+      phoenixClientRef.current?.sendTo(`live:${room.backendId}`, 'cmd', {
+        payload: payload as Record<string, unknown>,
+      })
+    ) {
+      return true;
+    }
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
       return true;
@@ -2720,7 +2771,10 @@ function LiveRoom(props: {
   const handleChat = (text: string) => {
     // Phoenix chat first when that transport is joined; the broadcast
     // echo appends the message (no local echo here to avoid duplicates).
-    if (phoenixChatRef.current?.send(text)) return;
+    if (
+      room.backendId !== undefined &&
+      phoenixClientRef.current?.sendTo(`chat:${room.backendId}`, 'new_msg', { body: text })
+    ) return;
     if (sendWs({ type: 'chat', text })) return;
     props.onChat(text);
   };

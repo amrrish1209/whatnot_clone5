@@ -1,11 +1,16 @@
 /**
- * Minimal raw-WebSocket Phoenix Channels client for the chat-only
- * Live Service (live_service/). Implements just enough of the Phoenix
- * v2 JSON protocol: connect with ?vsn=2.0.0&token=..., phx_join the
- * room topic, push "new_msg", heartbeat, receive broadcasts.
+ * Minimal raw-WebSocket Phoenix Channels client for the Live Service
+ * (live_service/ — the Elixir/Phoenix microservice). One socket carries
+ * multiple topics:
+ *   - `chat:<stream_id>` — native Phoenix chat (new_msg broadcasts)
+ *   - `live:<stream_id>` — auction transport relay: client pushes
+ *     "cmd" with the exact FastAPI room message; the Phoenix
+ *     LiveChannel forwards it over its per-viewer FastAPI WebSocket
+ *     and pushes every FastAPI frame (bids, timers, pins...) back.
+ * The auction engine itself stays authoritative in FastAPI.
  *
- * Auctions/timers/bids do NOT use this — they stay on the FastAPI
- * WebSocket exactly as before.
+ * Implements just enough of the Phoenix v2 JSON protocol: connect with
+ * ?vsn=2.0.0&token=..., phx_join per topic, pushes, heartbeat.
  */
 export type PhoenixChatMessage = {
   body?: string;
@@ -15,16 +20,17 @@ export type PhoenixChatMessage = {
 };
 
 type Callbacks = {
-  onMessage: (msg: PhoenixChatMessage) => void;
-  onStatus?: (joined: boolean) => void;
-  onError?: (reason: string) => void;
+  onEvent: (topic: string, event: string, payload: Record<string, unknown>) => void;
+  onJoinStatus?: (topic: string, joined: boolean) => void;
+  onError?: (topic: string, reason: string) => void;
 };
 
-export class PhoenixChatClient {
+export class PhoenixLiveClient {
   private ws: WebSocket | null = null;
-  private joined = false;
+  private readonly joinedTopics = new Set<string>();
+  private joinRefs = new Map<string, string>();
+  private joinPayloads = new Map<string, Record<string, unknown>>();
   private closedByUser = false;
-  private readonly joinRef = '1';
   private refCounter = 1;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -32,27 +38,31 @@ export class PhoenixChatClient {
 
   constructor(
     private readonly baseUrl: string,
-    private readonly topic: string,
     private readonly token: string,
-    private readonly displayName: string,
     private readonly cb: Callbacks,
   ) {}
+
+  /** Queue a topic join (sent on socket open / immediately if open). */
+  join(topic: string, payload: Record<string, unknown> = {}): void {
+    this.joinPayloads.set(topic, payload);
+    this.joinRefs.set(topic, String(++this.refCounter));
+    if (this.ws?.readyState === WebSocket.OPEN) this.sendJoin(topic);
+  }
 
   connect(): void {
     this.closedByUser = false;
     this.open();
   }
 
-  /** Returns true when the message was handed to the socket. */
-  send(body: string): boolean {
-    if (!this.joined || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    const ref = String(++this.refCounter);
+  /** Push an event to a joined topic. Returns false when not joined. */
+  sendTo(topic: string, event: string, payload: Record<string, unknown>): boolean {
+    if (!this.joinedTopics.has(topic)) return false;
     return this.sendRaw({
-      topic: this.topic,
-      event: 'new_msg',
-      payload: { body },
-      ref,
-      join_ref: this.joinRef,
+      topic,
+      event,
+      payload,
+      ref: String(++this.refCounter),
+      join_ref: this.joinRefs.get(topic),
     });
   }
 
@@ -63,7 +73,14 @@ export class PhoenixChatClient {
     this.reconnectTimer = null;
     try { this.ws?.close(); } catch { /* ignore */ }
     this.ws = null;
-    this.joined = false;
+    this.joinedTopics.clear();
+  }
+
+  private sendJoin(topic: string): void {
+    const ref = this.joinRefs.get(topic);
+    if (!ref) return;
+    const payload = this.joinPayloads.get(topic) || {};
+    this.sendRaw({ topic, event: 'phx_join', payload, ref, join_ref: ref });
   }
 
   private open(): void {
@@ -79,38 +96,45 @@ export class PhoenixChatClient {
     this.ws = ws;
     ws.onopen = () => {
       this.attempts = 0;
-      this.sendRaw({
-        topic: this.topic,
-        event: 'phx_join',
-        payload: { display_name: this.displayName },
-        ref: this.joinRef,
-        join_ref: this.joinRef,
-      });
+      // Re-join every queued topic (initial connect + reconnects).
+      // Join payloads are re-sent empty except display_name, which the
+      // server only needs as a fallback when the token has no username
+      // claim — socket-level identity comes from the verified token.
+      for (const topic of this.joinRefs.keys()) this.sendJoin(topic);
       this.startHeartbeat();
     };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data as string) as {
-          topic?: string; event?: string; ref?: string;
-          payload?: { status?: string; response?: { reason?: string } } & PhoenixChatMessage;
+          topic?: string; event?: string; ref?: string; join_ref?: string;
+          payload?: { status?: string; response?: { reason?: string } } & Record<string, unknown>;
         };
-        if (msg.topic === this.topic && msg.event === 'new_msg') {
-          this.cb.onMessage((msg.payload || {}) as PhoenixChatMessage);
-        } else if (msg.event === 'phx_reply' && msg.ref === this.joinRef) {
-          const ok = msg.payload?.status === 'ok';
-          this.joined = ok;
-          this.cb.onStatus?.(ok);
-          if (!ok) this.cb.onError?.(msg.payload?.response?.reason || 'join failed');
-        } else if (msg.event === 'phx_reply' && msg.payload?.status === 'error') {
-          this.cb.onError?.(msg.payload?.response?.reason || 'error');
+        const topic = msg.topic || '';
+        if (msg.event === 'phx_reply' && msg.ref) {
+          const joinedTopic = [...this.joinRefs.entries()].find(([, r]) => r === msg.ref)?.[0];
+          if (joinedTopic) {
+            const ok = msg.payload?.status === 'ok';
+            if (ok) this.joinedTopics.add(joinedTopic);
+            else this.joinedTopics.delete(joinedTopic);
+            this.cb.onJoinStatus?.(joinedTopic, ok);
+            if (!ok) this.cb.onError?.(joinedTopic, msg.payload?.response?.reason || 'join failed');
+            return;
+          }
+          if (msg.payload?.status === 'error') {
+            this.cb.onError?.(topic, msg.payload?.response?.reason || 'error');
+          }
+          return;
+        }
+        if (topic && msg.event && this.joinedTopics.has(topic)) {
+          this.cb.onEvent(topic, msg.event, (msg.payload || {}) as Record<string, unknown>);
         }
       } catch { /* ignore non-JSON frames */ }
     };
     ws.onclose = () => {
-      const wasJoined = this.joined;
-      this.joined = false;
+      const wasJoined = [...this.joinedTopics];
+      this.joinedTopics.clear();
       this.stopHeartbeat();
-      if (wasJoined) this.cb.onStatus?.(false);
+      for (const t of wasJoined) this.cb.onJoinStatus?.(t, false);
       if (!this.closedByUser && this.ws === ws) this.scheduleReconnect();
     };
     ws.onerror = () => {
