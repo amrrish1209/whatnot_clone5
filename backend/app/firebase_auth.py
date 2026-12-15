@@ -13,21 +13,11 @@ in our database authoritative.
 import jwt
 
 from app.config import settings
-
-GOOGLE_CERTS_URL = "https://www.googleapis.com/oauth2/v3/certs"
-
-_jwk_client: jwt.PyJWKClient | None = None
+from app.jwks import get_key_for_token
 
 
 class FirebaseNotConfiguredError(Exception):
     """Raised when FIREBASE_PROJECT_ID is not set on the backend."""
-
-
-def _get_jwk_client() -> jwt.PyJWKClient:
-    global _jwk_client
-    if _jwk_client is None:
-        _jwk_client = jwt.PyJWKClient(GOOGLE_CERTS_URL, cache_keys=True)
-    return _jwk_client
 
 
 def verify_firebase_id_token(id_token: str) -> dict:
@@ -46,14 +36,13 @@ def verify_firebase_id_token(id_token: str) -> dict:
     token = (id_token or "").strip()
     if not token:
         raise ValueError("Missing Firebase ID token")
-    try:
-        signing_key = _get_jwk_client().get_signing_key_from_jwt(token)
-    except Exception as exc:  # fail closed: bad token or certs unreachable
-        raise ValueError("signing-key-unavailable") from exc
+    # Raises JwksError (a ValueError) with the exact fetch cause when the
+    # signing key cannot be obtained — surfaced to the client for diagnosis.
+    signing_key = get_key_for_token(token)
     try:
         claims = jwt.decode(
             token,
-            signing_key.key,
+            signing_key,
             algorithms=["RS256"],
             audience=project_id,
             issuer=f"https://securetoken.google.com/{project_id}",
