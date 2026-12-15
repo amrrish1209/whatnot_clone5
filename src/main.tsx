@@ -10,6 +10,11 @@ import './whatnot-mobile-theme.css';
 // the latest bundle instead of a stale cached app shell.
 registerSW({
   immediate: true,
+  // Never reload the running page for an update: with registerType
+  // 'prompt' the plugin would otherwise fall back to location.reload()
+  // when a new SW starts controlling. Provide a no-op so updates simply
+  // apply on the next natural app open (see vite.config.ts).
+  onNeedRefresh() { /* next open picks up the new bundle */ },
   onRegisteredSW(_swUrl, registration) {
     if (!registration) return;
     const checkForUpdate = () => {
