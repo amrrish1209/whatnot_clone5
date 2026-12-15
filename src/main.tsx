@@ -33,8 +33,57 @@ registerSW({
 // interrupt a live room mid-show. The new bundle simply applies on the
 // next natural app open; the running session keeps its current shell.
 
+/**
+ * Last-resort recovery screen: if anything throws during render (e.g. a
+ * stale cached bundle after back-to-back deploys), show a restart action
+ * that clears service-worker caches instead of a silent blank page.
+ */
+class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  override componentDidCatch(error: unknown) {
+    // eslint-disable-next-line no-console
+    console.error('[app] render failed, showing recovery screen', error);
+  }
+
+  override render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 24, background: '#fff', color: '#111', fontFamily: 'system-ui, sans-serif' }}>
+        <div style={{ maxWidth: 340, textAlign: 'center', display: 'grid', gap: 14 }}>
+          <strong style={{ fontSize: '1.15rem' }}>Something went wrong opening the app</strong>
+          <p style={{ margin: 0, color: '#555', fontSize: '0.92rem' }}>
+            This is usually a stale cached version after an update. Tap below to clear it and restart fresh — your account stays saved.
+          </p>
+          <button
+            type="button"
+            style={{ background: '#ffe414', color: '#111', border: '2px solid #111', borderRadius: 999, padding: '12px 20px', fontWeight: 800, fontSize: '0.95rem', cursor: 'pointer' }}
+            onClick={async () => {
+              try {
+                const regs = await navigator.serviceWorker?.getRegistrations();
+                await Promise.all((regs || []).map((r) => r.unregister()));
+                const keys = await caches.keys();
+                await Promise.all(keys.map((k) => caches.delete(k)));
+              } catch { /* ignore — reload anyway */ }
+              window.location.reload();
+            }}
+          >
+            Clear cache &amp; restart app
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
   </React.StrictMode>,
 );
