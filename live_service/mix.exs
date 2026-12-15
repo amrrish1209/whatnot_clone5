@@ -36,7 +36,8 @@ defmodule ChatService.MixProject do
       {:phoenix, "~> 1.7.14"},
       {:bandit, "~> 1.5"},
       {:jason, "~> 1.4"},
-      {:jose, "~> 1.11"}
+      {:jose, "~> 1.11"},
+      {:websockex, "~> 0.4.3"}
     ]
   end
 end
