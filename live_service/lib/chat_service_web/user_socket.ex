@@ -62,14 +62,20 @@ defmodule ChatServiceWeb.UserSocket do
     if secret == "" do
       {:error, :not_configured}
     else
-      jwk = JOSE.JWK.from_oct(secret)
+      # Explicit RFC7518 oct JWK over the raw secret bytes — exactly the
+      # HMAC key PyJWT (backend) signs with. (JOSE.JWK.from_oct/1 did not
+      # interop here: verify_strict rejected valid backend tokens.)
+      jwk = JOSE.JWK.from(%{"kty" => "oct", "k" => Base.url_encode64(secret, padding: false)})
 
-      case JOSE.JWT.verify_strict(jwk, token, ["HS256"]) do
-        {true, %JOSE.JWT{fields: claims}, _jwk} ->
-          if expired?(claims), do: {:error, :expired}, else: {:ok, claims}
+      case JOSE.JWS.verify(jwk, token) do
+        {true, payload, _jwk} ->
+          case Jason.decode(payload) do
+            {:ok, claims} -> if expired?(claims), do: {:error, :expired}, else: {:ok, claims}
+            _ -> {:error, :bad_payload}
+          end
 
-        _ ->
-          {:error, :invalid}
+        {false, _, _} ->
+          {:error, :bad_signature}
       end
     end
   end
