@@ -1724,11 +1724,9 @@ export default function App() {
 
 /* ---------------------------------- Home ---------------------------------- */
 
-/* Pastel tile backgrounds, like the category tiles in the Whatnot app. */
-const TILE_BG = ['#ffe414', '#f3ece4', '#f7ecd2', '#e8eff7', '#f7e8ee', '#eef3e4', '#f3ece4', '#e8eff7', '#f7ecd2', '#f7e8ee', '#eef3e4'];
-
-/* Home tile row: For You + Trending, then EVERY category (sideways scroll),
-   each tile filtering the feed exactly like the Categories page grid. */
+/* Home pill row: For You + Trending, then EVERY category (sideways scroll),
+   each pill filtering the feed exactly like the Categories page grid.
+   Small text-only pills like the real Whatnot feed (no emoji tiles). */
 const HOME_TILES: { label: string; value: string; emoji: string }[] = [
   { label: 'For You', value: 'All', emoji: '👤' },
   { label: 'Trending', value: 'Trending', emoji: '🔥' },
@@ -1752,40 +1750,23 @@ function Home(props: {
   loading?: boolean;
 }) {
   const { rooms, category, setCategory, following } = props;
-  const liveNowRooms = rooms.filter((r) => r.streamStatus === 'live' || r.lots.some((l) => l.backendStatus === 'live' || l.backendStatus === 'pinned'));
   return (
     <main>
       <section>
         <div className="cat-tiles" role="tablist" aria-label="Categories">
-          {HOME_TILES.map((t, i) => (
+          {HOME_TILES.map((t) => (
             <button
               key={t.value}
               role="tab"
               aria-selected={category === t.value}
               className={'cat-tile' + (category === t.value ? ' active' : '')}
-              style={category === t.value ? undefined : { background: TILE_BG[i % TILE_BG.length] }}
               onClick={() => setCategory(t.value)}
             >
               <span className="tile-label">{t.label}</span>
-              <span className="tile-emoji" aria-hidden>{t.emoji}</span>
             </button>
           ))}
         </div>
 
-        {liveNowRooms.length > 0 && (
-          <section className="live-now-strip" aria-label="Live now">
-            <h3>🔴 Live Now</h3>
-            <div className="live-now-row">
-              {liveNowRooms.map((r) => (
-                <button key={r.id} type="button" className="live-now-chip" onClick={() => props.onOpen(r.id)}>
-                  <span className="live-pill">Live • {r.viewers.toLocaleString()}</span>
-                  <strong>{r.title}</strong>
-                  <small>{r.seller} · {r.category}</small>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
         {(props.bookmarkedShows ?? []).length > 0 && (
           <section className="live-now-strip" aria-label="Your bookmarked shows">
             <h3>🔖 Your upcoming shows</h3>
@@ -1814,7 +1795,7 @@ function Home(props: {
                     <span className="avatar sm" aria-hidden>{room.seller.slice(0, 1)}</span>
                     <span className="seller-top-meta">
                       <strong>{room.seller}</strong>
-                      <span>★ {room.rating.toFixed(1)} · 🚚 {'<1d'}</span>
+                      <span>★ {room.rating.toFixed(1)} · {'<1d'}</span>
                     </span>
                   </button>
                   <button
@@ -5059,8 +5040,21 @@ function LotMedia({ lot, variant }: { lot: Lot; variant: 'stage' | 'cover' | 'mo
   const image = mediaSrc(lot.imageUrl);
   if (variant === 'cover') {
     if (video) return <video key={video} className="cover-video" src={video} autoPlay muted loop playsInline preload="metadata" aria-label={lot.title} />;
-    if (image) return <img className="cover-img" src={image} alt={lot.title} />;
-    return <span className="cover-emoji">{lot.emoji}</span>;
+    // Emoji tile sits behind the photo: if the image is missing/slow the
+    // card shows the gradient + emoji, never the img alt text stamped on top.
+    return (
+      <>
+        <span className="cover-emoji" aria-hidden>{lot.emoji}</span>
+        {image && (
+          <img
+            className="cover-img"
+            src={image}
+            alt=""
+            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+          />
+        )}
+      </>
+    );
   }
   if (variant === 'modal') {
     if (video) return <video key={video} className="modal-video" src={video} controls autoPlay muted loop playsInline preload="auto" aria-label={lot.title} />;
