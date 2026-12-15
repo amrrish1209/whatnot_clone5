@@ -1795,7 +1795,6 @@ function Home(props: {
                     <span className="avatar sm" aria-hidden>{room.seller.slice(0, 1)}</span>
                     <span className="seller-top-meta">
                       <strong>{room.seller}</strong>
-                      <span>★ {room.rating.toFixed(1)} · {'<1d'}</span>
                     </span>
                   </button>
                   <button
