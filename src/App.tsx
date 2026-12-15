@@ -47,6 +47,7 @@ import {
   firebaseResetPassword,
   firebaseSignOutUser,
 } from './firebase';
+import { PhoenixChatClient } from './phoenix-chat';
 
 type User = { id?: number; name: string; email: string; country: string; phone?: string; role?: string; is_admin?: boolean };
 type Order = {
@@ -163,6 +164,12 @@ const WS_BASE: string = API_URL.replace(/^http/, 'ws') || 'wss://whatnot-clone5.
 // client id must be configured as GOOGLE_CLIENT_ID on the backend.
 // Empty = Google button shows a "not configured" notice instead.
 const GOOGLE_CLIENT_ID: string = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+// Phoenix chat Live Service (chat-only; auctions stay on FastAPI WS).
+// Empty = chat uses the FastAPI WebSocket exactly as before.
+const LIVE_SERVICE_URL: string = (import.meta.env.VITE_LIVE_SERVICE_URL || '')
+  .trim()
+  .replace(/\/$/, '')
+  .replace(/^http/, 'ws');
 
 /* Firebase Auth: Firebase verifies the credential (email/password or
    Google); the backend verifies the Firebase ID token and issues our
@@ -1420,6 +1427,15 @@ export default function App() {
               ),
             )
           }
+          onRemoteChat={(fromUser, text, at) =>
+            setRooms((prev) =>
+              prev.map((r) =>
+                r.id === openRoom.id
+                  ? { ...r, chat: [...r.chat.slice(-99), { user: fromUser, text, at }] }
+                  : r,
+              ),
+            )
+          }
           token={token}
           onWsEvent={(msg) => handleWsEvent(openRoom.id, msg)}
           notify={setToast}
@@ -2081,6 +2097,7 @@ function LiveRoom(props: {
   onBuyNow: () => void;
   onProduct: (l: Lot) => void;
   onChat: (text: string) => void;
+  onRemoteChat?: (user: string, text: string, at?: string) => void;
   onWsEvent: (msg: WsEventMsg) => void;
   notify: (msg: string) => void;
   onLotAdded?: (lot: Lot) => void;
@@ -2110,6 +2127,12 @@ function LiveRoom(props: {
   // Live WebSocket for backend rooms: real chat, bids and the seller's
   // 30-second countdown (with server anti-sniping extensions).
   const wsRef = useRef<WebSocket | null>(null);
+  // Phoenix chat transport (only when LIVE_SERVICE_URL is configured);
+  // auction events always stay on the FastAPI wsRef above.
+  const phoenixChatRef = useRef<PhoenixChatClient | null>(null);
+  const phoenixActiveRef = useRef(false);
+  const remoteChatRef = useRef(props.onRemoteChat);
+  remoteChatRef.current = props.onRemoteChat;
   const [wsOpen, setWsOpen] = useState(false);
   const [endsAtMs, setEndsAtMs] = useState<number | null>(null);
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
@@ -2342,12 +2365,55 @@ function LiveRoom(props: {
           }
           if (msg.type === 'auction:cancelled') { setEndsAtMs(null); setRemainingSec(null); setCancelConfirm(false); }
           if (msg.type === 'show:ended') handleShowEndedLocal();
-          onWsEventRef.current(msg);
+          // Chat-only transport switch: when Phoenix chat is joined for
+          // this room, ignore FastAPI chat echoes (Phoenix broadcast is
+          // the source of truth here). Every other event (auction, bids,
+          // timers, offers...) flows through exactly as before.
+          if (!(phoenixActiveRef.current && msg.type === 'chat')) {
+            onWsEventRef.current(msg);
+          }
         } catch { /* ignore non-JSON frames */ }
       };
     };
     connect();
     return () => { cancelled = true; if (retry) clearTimeout(retry); ws?.close(); };
+  }, [room.backendId, props.token]);
+
+  // Phoenix chat Live Service (chat ONLY — auctions/timers/bids stay on
+  // the FastAPI WebSocket above, untouched). When joined, user chat goes
+  // through Phoenix and FastAPI 'chat' events are ignored for this room
+  // (they remain the mobile/fallback transport). No-op when
+  // VITE_LIVE_SERVICE_URL is not configured.
+  useEffect(() => {
+    if (!LIVE_SERVICE_URL || room.backendId === undefined || !props.token) return;
+    const client = new PhoenixChatClient(
+      LIVE_SERVICE_URL,
+      `chat:${room.backendId}`,
+      props.token,
+      props.user?.name ?? 'Guest',
+      {
+        onMessage: (m) => {
+          const text = (m.body || '').trim();
+          if (!text) return;
+          const from = m.username || 'Guest';
+          if (remoteChatRef.current) remoteChatRef.current(from, text, m.inserted_at);
+          else props.onChat(text);
+        },
+        onStatus: (joined) => { phoenixActiveRef.current = joined; },
+        onError: (reason) => {
+          if (reason === 'slow_down') props.notify('Slow down — chat again in a second.');
+        },
+      },
+    );
+    phoenixChatRef.current = client;
+    client.connect();
+    return () => {
+      phoenixActiveRef.current = false;
+      if (phoenixChatRef.current === client) phoenixChatRef.current = null;
+      client.close();
+    };
+    // props.user?.name only seeds join params; reconnect on token/room change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room.backendId, props.token]);
 
   // In-room resync: poll product states every 5s (and on tab-visible) so a
@@ -2652,6 +2718,9 @@ function LiveRoom(props: {
     handlePinItem(barLot.backendId);
   };
   const handleChat = (text: string) => {
+    // Phoenix chat first when that transport is joined; the broadcast
+    // echo appends the message (no local echo here to avoid duplicates).
+    if (phoenixChatRef.current?.send(text)) return;
     if (sendWs({ type: 'chat', text })) return;
     props.onChat(text);
   };
