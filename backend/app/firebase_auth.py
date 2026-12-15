@@ -38,7 +38,9 @@ def verify_firebase_id_token(id_token: str) -> dict:
     Claims include ``sub`` (Firebase uid), ``email`` and ``firebase``
     provider info.
     """
-    project_id = (settings.FIREBASE_PROJECT_ID or "").strip()
+    # Tolerate values pasted with surrounding quotes/spaces from the
+    # Firebase console snippet (e.g. projectId: "whatnot-clone5").
+    project_id = (settings.FIREBASE_PROJECT_ID or "").strip().strip('"').strip("'").strip()
     if not project_id:
         raise FirebaseNotConfiguredError("FIREBASE_PROJECT_ID is not configured")
     token = (id_token or "").strip()
@@ -47,7 +49,7 @@ def verify_firebase_id_token(id_token: str) -> dict:
     try:
         signing_key = _get_jwk_client().get_signing_key_from_jwt(token)
     except Exception as exc:  # fail closed: bad token or certs unreachable
-        raise ValueError("Could not fetch/verify signing key") from exc
+        raise ValueError("signing-key-unavailable") from exc
     try:
         claims = jwt.decode(
             token,
@@ -55,10 +57,13 @@ def verify_firebase_id_token(id_token: str) -> dict:
             algorithms=["RS256"],
             audience=project_id,
             issuer=f"https://securetoken.google.com/{project_id}",
+            leeway=10,  # tolerate small clock skew between phone/Render
             options={"require": ["exp", "iat", "iss", "sub"]},
         )
     except jwt.PyJWTError as exc:
-        raise ValueError("Invalid Firebase ID token") from exc
+        # PyJWT messages are safe diagnostics ("Audience doesn't match",
+        # "Signature verification failed", "Token is expired", ...).
+        raise ValueError(str(exc)) from exc
     if not claims.get("sub"):
         raise ValueError("Firebase token has no subject")
     return claims
