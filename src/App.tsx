@@ -1934,23 +1934,8 @@ function CategoriesPage(props: { onPick: (name: string, isSearch?: boolean) => v
       )}
     </>
   );
-  const liveNow = (props.liveRooms ?? []).filter((r) => r.streamStatus === 'live' || r.lots.some((l) => l.backendStatus === 'live' || l.backendStatus === 'pinned'));
   return (
     <main className="categories-page">
-      {liveNow.length > 0 && (
-        <section className="live-now-strip" aria-label="Live now">
-          <h3>🔴 Live Now</h3>
-          <div className="live-now-row">
-            {liveNow.map((r) => (
-              <button key={r.id} type="button" className="live-now-chip" onClick={() => props.onOpenRoom?.(r.id)}>
-                <span className="live-pill">Live • {r.viewers.toLocaleString()}</span>
-                <strong>{r.title}</strong>
-                <small>{r.seller} · {r.category}</small>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
       <div className="cat-head-row">
         <h2>Trending Today</h2>
         <button className="cat-showall" onClick={() => setSort('popular')}>Show All ›</button>
