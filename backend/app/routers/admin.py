@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Bid, Order, Product, Role, Stream, StreamStatus, User
+from app.models import Bid, Order, OrderStatus, Product, Role, Stream, StreamStatus, User
 from app.schemas import AdminKycRequest, AdminSuspendRequest
 from app.security import get_current_user
 
@@ -51,6 +51,7 @@ def _user_summary(db: Session, user: User) -> dict:
         "kyc_status": user.kyc_status or "pending",
         "has_card": bool(user.payment_methods),
         "google_linked": bool(user.google_sub),
+        "phone": user.phone or "",
         "created_at": user.created_at.isoformat() if user.created_at else None,
         "streams_count": db.scalar(
             select(func.count(Stream.id)).where(Stream.seller_id == user.id)
@@ -204,6 +205,86 @@ def admin_user_detail(
         }
         for o in recent_orders
     ]
+
+    # --- Detail-sheet extras (Identity & KYC / Payout cards) ---
+    # Primary category: seller -> their most recent streamed category,
+    # falling back to their most-listed product category; buyer -> the
+    # category of their most recent purchase. Empty when none.
+    if user.role == Role.SELLER:
+        latest_stream = db.scalar(
+            select(Stream)
+            .where(Stream.seller_id == user.id, Stream.category != "")
+            .order_by(Stream.created_at.desc())
+            .limit(1)
+        )
+        if latest_stream is not None:
+            summary["primary_category"] = latest_stream.category
+        else:
+            counts: dict[str, int] = {}
+            for cat in db.scalars(
+                select(Product.category).where(Product.seller_id == user.id, Product.category != "")
+            ).all():
+                counts[cat] = counts.get(cat, 0) + 1
+            summary["primary_category"] = max(counts, key=counts.get) if counts else ""
+    else:
+        latest_order = (
+            db.scalars(
+                select(Order)
+                .where(Order.buyer_id == user.id)
+                .order_by(Order.created_at.desc())
+                .limit(1)
+            )
+            .first()
+        )
+        summary["primary_category"] = (
+            latest_order.product.category if latest_order is not None and latest_order.product else ""
+        )
+
+    # Pending money: seller -> unpaid (pending_payment) sales awaiting
+    # payout; buyer -> won orders still awaiting payment.
+    pending_filter = (
+        Order.seller_id == user.id if user.role == Role.SELLER else Order.buyer_id == user.id
+    )
+    pending_amount = db.scalar(
+        select(func.coalesce(func.sum(Order.amount), Decimal("0"))).where(
+            pending_filter, Order.status == OrderStatus.PENDING_PAYMENT
+        )
+    )
+    summary["pending_payout"] = str(pending_amount)
+
+    # Payout/saved-card label from the first saved payment method.
+    first_pm = user.payment_methods[0] if user.payment_methods else None
+    summary["payout_account"] = (
+        f"{first_pm.brand or 'Card'} •••• {first_pm.last4}" if first_pm else ""
+    )
+
+    # Recent streams hosted (sellers), each with its gross sales total.
+    if user.role == Role.SELLER:
+        streams = db.scalars(
+            select(Stream)
+            .where(Stream.seller_id == user.id)
+            .order_by(Stream.created_at.desc())
+            .limit(5)
+        ).all()
+        summary["recent_streams"] = [
+            {
+                "id": s.id,
+                "title": s.title,
+                "status": s.status.value,
+                "viewer_count": s.viewer_count,
+                "date": (s.started_at or s.created_at).isoformat() if (s.started_at or s.created_at) else None,
+                "gross_sales": str(
+                    db.scalar(
+                        select(func.coalesce(func.sum(Order.amount), Decimal("0"))).where(
+                            Order.stream_id == s.id
+                        )
+                    )
+                ),
+            }
+            for s in streams
+        ]
+    else:
+        summary["recent_streams"] = []
     return summary
 
 
