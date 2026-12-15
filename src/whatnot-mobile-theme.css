@@ -284,10 +284,11 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 
 /* feed cards — seller ABOVE the photo */
 .grid { gap: 22px 12px; }
+.grid .card { gap: 8px; }
 .card-cover { border-radius: 12px; aspect-ratio: 4 / 5; }
 .seller-top {
   display: flex; align-items: center; gap: 8px; width: 100%;
-  background: none; border: 0; padding: 0 2px 8px; text-align: left; color: #111111;
+  background: none; border: 0; padding: 0 2px; text-align: left; color: #111111;
 }
 .seller-top .avatar.sm {
   width: 30px; height: 30px; font-size: 0.8rem; flex: none;
