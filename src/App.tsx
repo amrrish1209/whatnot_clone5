@@ -5052,6 +5052,26 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
           });
           onSuccess(authUserFromBackend(data.user), data.access_token);
         } catch (err) {
+          // Transitional fallback: accounts created before the Firebase
+          // migration exist only in the backend. If Firebase rejects the
+          // credential (no such Firebase user / wrong Firebase password),
+          // try the backend email+password login before giving up.
+          // Firebase stays primary whenever the Firebase account works.
+          const code = (err as { code?: string })?.code || '';
+          const isCredentialMiss = ['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found'].includes(code);
+          if (mode === 'login' && isCredentialMiss && !(err instanceof ApiError)) {
+            try {
+              const data = await apiJson<{
+                access_token: string;
+                user: { id: number; full_name: string; username: string; email: string; country: string; phone?: string; role: string; is_admin?: boolean };
+              }>('/auth/login', {
+                method: 'POST',
+                body: { email: cleanEmail, password },
+              });
+              onSuccess(authUserFromBackend(data.user), data.access_token);
+              return;
+            } catch { /* fall through to the Firebase error message */ }
+          }
           if (err instanceof ApiError) setError(err.message);
           else setError(firebaseErrorMessage(err));
         }
