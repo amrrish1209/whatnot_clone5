@@ -79,7 +79,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 /* feed cards — 2-column portrait grid with price overlay */
 .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; }
 .card { background: transparent; border: 0; }
-.card-cover { border-radius: 16px; aspect-ratio: 4 / 4.3; }
+.card-cover { border-radius: 16px; aspect-ratio: 4 / 5.6; }
 .cover-emoji { font-size: 3.1rem; }
 .card-lot-overlay {
   position: absolute; left: 8px; right: 8px; bottom: 8px;
@@ -285,7 +285,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 /* feed cards — seller ABOVE the photo */
 .grid { gap: 22px 12px; }
 .grid .card { gap: 8px; }
-.card-cover { border-radius: 12px; aspect-ratio: 4 / 5; }
+.card-cover { border-radius: 12px; aspect-ratio: 4 / 5.6; }
 .seller-top {
   display: flex; align-items: center; gap: 8px; width: 100%;
   background: none; border: 0; padding: 0 2px; text-align: left; color: #111111;
@@ -344,7 +344,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .cat-head-row { display: flex; align-items: center; justify-content: space-between; }
 .cat-head-row h2, .cat-page-title { color: #111111; font-size: 1.3rem; margin: 14px 0 12px; }
 .cat-showall { background: none; border: 0; color: #555555; font-weight: 600; font-size: 0.9rem; }
-.trend-row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 16px; scrollbar-width: none; }
+.trend-row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 10px; scrollbar-width: none; }
 .trend-row::-webkit-scrollbar { display: none; }
 .trend-card {
   flex: 0 0 calc(50% - 5px); background: #f4f2ec; border: 0; border-radius: 14px;
@@ -355,7 +355,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .trend-img .cat-emoji-fallback { font-size: 1.6rem; }
 .trend-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .trend-meta strong { color: #111111; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cat-sort-tabs { display: flex; gap: 8px; margin: 0 0 16px; }
+.cat-sort-tabs { display: flex; gap: 8px; margin: 0 0 12px; }
 .cat-sort-tab { background: #f1f1f1; color: #111111; border: 0; border-radius: 10px; padding: 9px 16px; font-weight: 700; font-size: 0.88rem; }
 .cat-sort-tab.active { background: #111111; color: #ffffff; }
 .cat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
