@@ -5,7 +5,7 @@ defmodule ChatServiceWeb.UserSocketTest do
 
   defp sign_token(claims) do
     secret = Application.get_env(:chat_service, :jwt_secret)
-    jwk = JOSE.JWK.create(%{"kty" => "oct", "k" => Base.url_encode64(secret, padding: false)})
+    jwk = JOSE.JWK.from_oct(secret)
 
     %JOSE.JWT{fields: claims}
     |> JOSE.JWT.sign(jwk, %{"alg" => "HS256"})

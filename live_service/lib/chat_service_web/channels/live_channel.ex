@@ -67,10 +67,11 @@ defmodule ChatServiceWeb.LiveChannel do
   @impl true
   def terminate(_reason, socket) do
     if pid = socket.assigns[:fastapi_pid] do
+      # WebSockex.stop/1 does not exist; the client is a GenServer.
       try do
-        WebSockex.stop(pid)
-      rescue
-        _ -> :ok
+        GenServer.stop(pid)
+      catch
+        :exit, _ -> :ok
       end
     end
 
