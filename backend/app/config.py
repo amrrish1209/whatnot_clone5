@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+psycopg://whatnot:whatnot@localhost:5432/whatnot_clone"
 
     JWT_SECRET_KEY: str = "dev-only-change-me-with-a-long-random-secret-value"
+    # Google Sign-In: OAuth Web Client ID (also set as VITE_GOOGLE_CLIENT_ID
+    # at frontend build time). Empty = aud check skipped (dev only).
+    GOOGLE_CLIENT_ID: str = ""
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
 

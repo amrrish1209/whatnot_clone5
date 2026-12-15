@@ -148,6 +148,10 @@ const API_URL: string =
     : '');
 // WebSockets always connect straight to the Render backend.
 const WS_BASE: string = API_URL.replace(/^http/, 'ws') || 'wss://whatnot-clone5.onrender.com';
+// Google Sign-In (Identity Services). Set at build/deploy time; the same
+// client id must be configured as GOOGLE_CLIENT_ID on the backend.
+// Empty = Google button shows a "not configured" notice instead.
+const GOOGLE_CLIENT_ID: string = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
 
 class ApiError extends Error {
   status: number;
@@ -4794,8 +4798,93 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
     }
   };
 
-  const social = (provider: string) =>
-    setError(`${provider} sign-in isn't set up yet — use email above.`);
+  // --- Google Sign-In (real, via Google Identity Services) ---
+  // The official Google button is rendered into googleBtnRef; its callback
+  // sends the ID token to POST /auth/google, which verifies it server-side
+  // and returns the same {access_token, user} shape as email login.
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const roleRef = useRef(role);
+  useEffect(() => { roleRef.current = role; }, [role]);
+
+  const handleGoogleCredential = async (response: { credential?: string }) => {
+    if (!response?.credential) {
+      setError('Google did not return a credential. Please try again.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const data = await apiJson<{
+        access_token: string;
+        user: { id: number; full_name: string; username: string; email: string; country: string; role: string; is_admin?: boolean };
+      }>('/auth/google', {
+        method: 'POST',
+        body: { credential: response.credential, role: roleRef.current },
+      });
+      onSuccess(
+        { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, role: data.user.role, is_admin: !!data.user.is_admin },
+        data.access_token,
+      );
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError('Cannot reach the backend right now. If the server was asleep (free tier), wait about a minute and try again.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!GOOGLE_CLIENT_ID) return;
+    let cancelled = false;
+    const renderGoogleButton = () => {
+      const g = (window as unknown as { google?: { accounts?: { id?: {
+        initialize: (cfg: unknown) => void;
+        renderButton: (el: HTMLElement, opts: unknown) => void;
+        cancel?: () => void;
+      } } } }).google;
+      if (cancelled || !g?.accounts?.id || !googleBtnRef.current) return;
+      g.accounts.id.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: handleGoogleCredential,
+      });
+      const width = Math.min(400, Math.max(240, googleBtnRef.current.clientWidth || 300));
+      googleBtnRef.current.innerHTML = '';
+      g.accounts.id.renderButton(googleBtnRef.current, {
+        type: 'standard',
+        theme: 'outline',
+        size: 'large',
+        text: mode === 'signup' ? 'signup_with' : 'signin_with',
+        shape: 'pill',
+        logo_alignment: 'left',
+        width,
+      });
+    };
+    const w = window as unknown as { google?: { accounts?: { id?: unknown } } };
+    if (w.google?.accounts?.id) {
+      renderGoogleButton();
+    } else {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.onload = renderGoogleButton;
+      script.onerror = () => {
+        if (!cancelled) setError('Google sign-in failed to load — check your connection and try again.');
+      };
+      document.head.appendChild(script);
+    }
+    return () => {
+      cancelled = true;
+      try {
+        const g = (window as unknown as { google?: { accounts?: { id?: { cancel?: () => void } } } }).google;
+        g?.accounts?.id?.cancel?.();
+      } catch { /* ignore */ }
+    };
+    // Re-render when switching Sign up / Log in so the button text matches.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
 
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label={mode === 'signup' ? 'Join Whatnot' : 'Log in'}>
@@ -4809,10 +4898,15 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
           <button className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setError(''); }}>Log in</button>
         </div>
         <div className="socials">
-          <button className="btn ghost full" onClick={() => social('Google')}><span className="soc-g">G</span> Continue with Google</button>
-          <button className="btn ghost full" onClick={() => social('Facebook')}><span className="soc-f">f</span> Continue with Facebook</button>
-          {mode === 'login' && (
-            <button className="btn ghost full" onClick={() => social('Apple')}><span className="soc-a"></span> Continue with Apple</button>
+          {GOOGLE_CLIENT_ID ? (
+            <div className="google-btn-wrap">
+              <div ref={googleBtnRef} className="google-btn" />
+              {busy && <span className="google-busy">Signing you in…</span>}
+            </div>
+          ) : (
+            <button className="btn ghost full" onClick={() => setError('Google sign-in is not configured yet — please use email below.')}>
+              <span className="soc-g">G</span> Continue with Google
+            </button>
           )}
         </div>
         <div className="divider"><span>or</span></div>

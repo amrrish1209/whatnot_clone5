@@ -134,6 +134,105 @@ def test_login_and_me(client, accounts):
     assert client.get("/auth/me", headers=auth("not-a-jwt")).status_code == 401
 
 
+def _fake_google(monkeypatch, claims_by_credential):
+    """Patch token verification: credential -> claims dict, or ValueError."""
+    import app.routers.auth as auth_router
+
+    def fake(credential):
+        if credential not in claims_by_credential:
+            raise ValueError("bad token")
+        result = claims_by_credential[credential]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(auth_router, "verify_google_credential", fake)
+
+
+def test_google_login_creates_and_reuses_account(client, monkeypatch):
+    _fake_google(monkeypatch, {
+        "good-token": {
+            "sub": "google-sub-1",
+            "email": "Gina.Google@Example.com",
+            "email_verified": True,
+            "name": "Gina Google",
+        }
+    })
+    r = client.post("/auth/google", json={"credential": "good-token", "role": "seller"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["user"]["email"] == "gina.google@example.com"
+    assert body["user"]["role"] == "seller"
+    assert body["user"]["username"] == "gina_google"
+    assert body["user"]["full_name"] == "Gina Google"
+    first_id = body["user"]["id"]
+    # The returned JWT works like any other login token.
+    me = client.get("/auth/me", headers=auth(body["access_token"]))
+    assert me.status_code == 200 and me.json()["id"] == first_id
+
+    # Returning Google user: same account, original role kept.
+    r = client.post("/auth/google", json={"credential": "good-token", "role": "buyer"})
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["id"] == first_id
+    assert r.json()["user"]["role"] == "seller"
+
+
+def test_google_login_links_existing_email_account(client, monkeypatch):
+    _, existing = register(client, "linked@example.com", "linkeduser", "buyer")
+    _fake_google(monkeypatch, {
+        "link-token": {
+            "sub": "google-sub-linked",
+            "email": "Linked@Example.com",
+            "email_verified": "true",
+            "name": "Linked Person",
+        }
+    })
+    r = client.post("/auth/google", json={"credential": "link-token", "role": "seller"})
+    assert r.status_code == 200, r.text
+    # Same pre-existing account (id + buyer role), now linked to Google.
+    assert r.json()["user"]["id"] == existing["id"]
+    assert r.json()["user"]["role"] == "buyer"
+
+
+def test_google_login_username_collision_gets_suffix(client, monkeypatch):
+    register(client, "first@example.com", "guser", "buyer")
+    _fake_google(monkeypatch, {
+        "collide-token": {
+            "sub": "google-sub-collide",
+            "email": "guser@example.com",
+            "email_verified": True,
+            "name": "G User",
+        }
+    })
+    r = client.post("/auth/google", json={"credential": "collide-token"})
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "guser_1"
+
+
+def test_google_login_rejects_bad_and_unverified(client, monkeypatch):
+    _fake_google(monkeypatch, {
+        "unverified-token": {
+            "sub": "google-sub-unverified",
+            "email": "unverified@example.com",
+            "email_verified": False,
+            "name": "Un Verified",
+            "_raise": True,
+        }
+    })
+    # Unknown/bad credential -> 401
+    r = client.post("/auth/google", json={"credential": "not-a-real-token"})
+    assert r.status_code == 401
+    # Verification failure (e.g. unverified email) -> 401, no account
+    import app.routers.auth as auth_router
+
+    def raising(_credential):
+        raise ValueError("Google email is not verified")
+
+    monkeypatch.setattr(auth_router, "verify_google_credential", raising)
+    r = client.post("/auth/google", json={"credential": "unverified-token"})
+    assert r.status_code == 401
+
+
 def test_buyer_cannot_create_stream(client, accounts):
     buyer_token, _ = accounts["buyer"]
     r = client.post(
