@@ -351,6 +351,61 @@ def test_admin_cannot_suspend_own_account(client):
         _remove_fake_admin()
 
 
+def test_admin_user_detail_extras(client):
+    # Seller registers with a phone number and hosts a categorized stream.
+    r = client.post("/auth/register", json={
+        "email": "detailuser@example.com",
+        "username": "detailuser",
+        "full_name": "Detail User",
+        "password": "password123",
+        "role": "seller",
+        "country": "United Kingdom",
+        "phone": "+44 7000 000001",
+    })
+    assert r.status_code == 201, r.text
+    seller_token = r.json()["access_token"]
+    seller = r.json()["user"]
+    assert seller["phone"] == "+44 7000 000001"
+
+    # Phone is editable in Account Controls (PATCH /auth/me).
+    r = client.patch("/auth/me", json={"phone": "+44 7000 000002"}, headers=auth(seller_token))
+    assert r.status_code == 200 and r.json()["phone"] == "+44 7000 000002"
+
+    r = client.post(
+        "/streams",
+        json={"title": "Detail Sneaker Drop", "category": "Sneakers"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    stream = r.json()
+
+    _install_fake_admin()
+    try:
+        r = client.get(f"/admin/users/{seller['id']}")
+        assert r.status_code == 200, r.text
+        detail = r.json()
+        assert detail["phone"] == "+44 7000 000002"
+        assert detail["primary_category"] == "Sneakers"
+        assert float(detail["pending_payout"]) == 0
+        assert detail["payout_account"] == ""
+        assert len(detail["recent_streams"]) == 1
+        rs = detail["recent_streams"][0]
+        assert rs["id"] == stream["id"]
+        assert rs["title"] == "Detail Sneaker Drop"
+        assert float(rs["gross_sales"]) == 0
+        assert rs["date"] is not None
+
+        # Buyer with no purchases: empty category/streams, phone ''.
+        _, buyer = register(client, "detailbuyer@example.com", "detailbuyer", "buyer")
+        r = client.get(f"/admin/users/{buyer['id']}")
+        assert r.status_code == 200
+        assert r.json()["phone"] == ""
+        assert r.json()["primary_category"] == ""
+        assert r.json()["recent_streams"] == []
+    finally:
+        _remove_fake_admin()
+
+
 def test_buyer_cannot_create_stream(client, accounts):
     buyer_token, _ = accounts["buyer"]
     r = client.post(

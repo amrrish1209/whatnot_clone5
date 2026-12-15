@@ -15,6 +15,7 @@ class UserRegister(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     role: Role = Role.BUYER
     country: str = Field(default="", max_length=80)
+    phone: str = Field(default="", max_length=30)
 
 
 class UserLogin(BaseModel):
@@ -30,6 +31,7 @@ class GoogleLogin(BaseModel):
 class UserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=120)
     country: str | None = Field(default=None, max_length=80)
+    phone: str | None = Field(default=None, max_length=30)
     email: EmailStr | None = None
     current_password: str | None = None
 
@@ -48,6 +50,7 @@ class UserOut(BaseModel):
     full_name: str
     role: Role
     country: str
+    phone: str = ""
     is_admin: bool = False
     created_at: datetime
 

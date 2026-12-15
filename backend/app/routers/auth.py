@@ -42,6 +42,7 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
         hashed_password=hash_password(payload.password),
         role=payload.role,
         country=payload.country,
+        phone=(payload.phone or "").strip()[:30],
     )
     db.add(user)
     db.commit()
@@ -158,6 +159,8 @@ def update_me(
         current_user.full_name = payload.full_name
     if payload.country is not None:
         current_user.country = payload.country
+    if payload.phone is not None:
+        current_user.phone = payload.phone.strip()[:30]
     if payload.email is not None and payload.email != current_user.email:
         if not payload.current_password or not verify_password(
             payload.current_password, current_user.hashed_password

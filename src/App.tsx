@@ -37,7 +37,7 @@ import {
   type ShowSummaryData,
 } from './seller-pages';
 
-type User = { id?: number; name: string; email: string; country: string; role?: string; is_admin?: boolean };
+type User = { id?: number; name: string; email: string; country: string; phone?: string; role?: string; is_admin?: boolean };
 type Order = {
   id: string;
   title: string;
@@ -467,11 +467,11 @@ export default function App() {
   // Validate a stored JWT against the backend on load.
   useEffect(() => {
     if (!token) return;
-    apiJson<{ id: number; full_name: string; username: string; email: string; country: string; role: string; is_admin?: boolean }>(
+    apiJson<{ id: number; full_name: string; username: string; email: string; country: string; phone?: string; role: string; is_admin?: boolean }>(
       '/auth/me', { token },
     )
       .then((me) => {
-        setUser({ id: me.id, name: me.full_name || me.username, email: me.email, country: me.country, role: me.role, is_admin: !!me.is_admin });
+        setUser({ id: me.id, name: me.full_name || me.username, email: me.email, country: me.country, phone: me.phone || '', role: me.role, is_admin: !!me.is_admin });
         if (me.is_admin) setView('adPanel');
       })
       .catch((err) => {
@@ -3715,17 +3715,23 @@ function SellerPage({ onStart, onBrowse }: { onStart: () => void; onBrowse: () =
 
 /* --------------------------------- Orders ---------------------------------- */
 
-type ApiMe = { id: number; username: string; email: string; full_name: string; country: string; role: string; is_admin?: boolean; created_at: string };
+type ApiMe = { id: number; username: string; email: string; full_name: string; country: string; phone?: string; role: string; is_admin?: boolean; created_at: string };
 
 type AdminStats = { users: number; buyers: number; sellers: number; admins: number; sellers_live: number; buyers_today: number; pending_kyc: number; streams: number; streams_live: number; products: number; orders: number; gross_sales: string };
 type AdminUser = {
   id: number; email: string; username: string; full_name: string; role: string; is_admin: boolean;
   kyc_status: string; has_card: boolean;
+  phone?: string;
   country: string; is_active: boolean; created_at: string | null;
   streams_count: number; products_count: number; purchases_count: number; sales_count: number; bids_count: number;
   total_spent: string; total_earned: string;
   payment_methods?: { id: number; brand: string; last4: string; exp_month: number | null; exp_year: number | null; is_default: boolean }[];
   recent_orders?: { id: number; product_id: number; product_title: string | null; amount: string; status: string; as_buyer: boolean; created_at: string | null }[];
+  // Detail-sheet extras (only present on GET /admin/users/{id}).
+  primary_category?: string;
+  pending_payout?: string;
+  payout_account?: string;
+  recent_streams?: { id: number; title: string; status: string; viewer_count: number; date: string | null; gross_sales: string }[];
 };
 
 function AdminPage({ token, userEmail, onSignOut, notify }: { token: string | null; userEmail: string; onSignOut: () => void; notify: (m: string) => void }) {
@@ -3784,7 +3790,9 @@ function AdminPage({ token, userEmail, onSignOut, notify }: { token: string | nu
       const updated = await apiJson<AdminUser>(path, { method: 'POST', body, token });
       notify(doneMsg);
       setConfirmSuspendId(null);
-      if (detail?.id === updated.id) setDetail(updated);
+      // Re-fetch the detail so sheet-only fields (category, streams…) stay
+      // populated after an action; the action response is only a summary.
+      if (detail?.id === updated.id) openDetail(updated.id);
       load();
     } catch (e) {
       notify(e instanceof ApiError ? e.message : 'Action failed — try again.');
@@ -3897,35 +3905,118 @@ function AdminPage({ token, userEmail, onSignOut, notify }: { token: string | nu
         })}
         {users.length === 0 && !busy && <p className="muted center">No {tab}s match this filter.</p>}
       </div>
-      {detail && (
-        <section className="form-card admin-detail">
-          <div className="admin-detail-head">
-            <span className="avatar lg" aria-hidden>{initials(detail)}</span>
-            <div>
-              <strong>{detail.full_name || detail.username}</strong>
-              <span className="muted small block">@{detail.username} · {detail.email}</span>
-              <span className="muted small block">{detail.is_admin ? '🛡️ Admin' : detail.role === 'seller' ? '🏪 Seller' : '🛍️ Buyer'} · {detail.country || '—'} · since {detail.created_at ? new Date(detail.created_at).toLocaleDateString('en-GB') : '—'} · {detail.is_active ? 'Active' : 'Suspended'}</span>
-            </div>
-            <button type="button" className="iconbtn" onClick={() => setDetail(null)} aria-label="Close details">✕</button>
+      {detail && (() => {
+        const isSeller = detail.role === 'seller';
+        const detailPendingKyc = isSeller && detail.kyc_status === 'pending';
+        const dbId = `${detail.is_admin ? 'ADM' : isSeller ? 'SEL' : 'BUY'}-${detail.id}`;
+        const fmtDay = (iso: string | null | undefined) =>
+          iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
+        const fmtShort = (iso: string | null | undefined) =>
+          iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '—';
+        const row = (k: string, v: React.ReactNode) => (
+          <div className="admin-sheet-row" key={k}><span>{k}</span><strong>{v}</strong></div>
+        );
+        return (
+          <div className="admin-sheet-backdrop" onClick={() => setDetail(null)}>
+            <section className="admin-sheet" role="dialog" aria-modal="true" aria-label="User details" onClick={(e) => e.stopPropagation()}>
+              <div className="admin-sheet-handle" aria-hidden />
+              <div className="admin-sheet-head">
+                <span className="admin-avatar admin-sheet-avatar" style={{ background: avatarBg(detail.id) }} aria-hidden>{initials(detail)}</span>
+                <div className="admin-sheet-head-meta">
+                  <strong>{detail.full_name || detail.username}</strong>
+                  <small>@{detail.username}{detail.country ? ` • ${detail.country}` : ''}</small>
+                </div>
+                <button type="button" className="admin-sheet-close" onClick={() => setDetail(null)}>Close</button>
+              </div>
+
+              <div className="admin-sheet-card">
+                <h4>IDENTITY &amp; KYC DETAILS</h4>
+                {row('Database ID', dbId)}
+                {row('Email', detail.email)}
+                {row('Phone', detail.phone || '—')}
+                {row('Joined', fmtDay(detail.created_at))}
+                {row('Category', detail.primary_category || '—')}
+                {isSeller
+                  ? row('KYC Status', (detail.kyc_status || 'pending').toUpperCase())
+                  : row('Verification', detail.has_card ? 'CARD VERIFIED' : 'NO CARD SAVED')}
+              </div>
+
+              <div className="admin-sheet-card">
+                <h4>{isSeller ? 'PAYOUT & SALES SUMMARY' : 'PURCHASE SUMMARY'}</h4>
+                {isSeller ? (
+                  <>
+                    {row('Gross Sales', fmt(Number(detail.total_earned || 0)))}
+                    {row('Pending Payout', fmt(Number(detail.pending_payout || 0)))}
+                    {row('Payout Account', detail.payout_account || 'Not connected')}
+                  </>
+                ) : (
+                  <>
+                    {row('Total Spent', fmt(Number(detail.total_spent || 0)))}
+                    {row('Pending Payment', fmt(Number(detail.pending_payout || 0)))}
+                    {row('Saved Card', detail.payout_account || 'No card saved')}
+                  </>
+                )}
+              </div>
+
+              <div className="admin-sheet-card">
+                <h4>{isSeller ? 'RECENT STREAMS HOSTED' : 'RECENT ORDERS'}</h4>
+                {isSeller ? (
+                  (detail.recent_streams || []).length ? (
+                    <div className="admin-sheet-list">
+                      {(detail.recent_streams || []).map((s) => (
+                        <div className="admin-sheet-list-row" key={s.id}>
+                          <div className="admin-sheet-list-meta">
+                            <strong>{s.title}</strong>
+                            <small>{fmtShort(s.date)} • {s.viewer_count} viewers</small>
+                          </div>
+                          <span className="admin-green">{fmt(Number(s.gross_sales || 0))}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : <p className="admin-sheet-empty">No streams hosted yet.</p>
+                ) : (
+                  (detail.recent_orders || []).length ? (
+                    <div className="admin-sheet-list">
+                      {(detail.recent_orders || []).map((o) => (
+                        <div className="admin-sheet-list-row" key={o.id}>
+                          <div className="admin-sheet-list-meta">
+                            <strong>{o.product_title || `Product #${o.product_id}`}</strong>
+                            <small>{fmtShort(o.created_at)} • {o.as_buyer ? 'Bought' : 'Sold'} • {o.status}</small>
+                          </div>
+                          <span className="admin-green">{fmt(Number(o.amount))}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : <p className="admin-sheet-empty">No orders yet.</p>
+                )}
+                {(detail.payment_methods || []).length > 0 && (
+                  <p className="admin-sheet-note">
+                    Saved cards: {(detail.payment_methods || []).map((m) => `${m.brand || 'Card'} •••• ${m.last4}${m.is_default ? ' (default)' : ''}`).join(' · ')}
+                  </p>
+                )}
+              </div>
+
+              <div className="admin-sheet-actions">
+                {detailPendingKyc && (
+                  <button type="button" className="btn yellow full admin-sheet-approve" onClick={() => void act(`/admin/users/${detail.id}/kyc`, { status_value: 'verified' }, `KYC approved for ${detail.full_name || detail.username}.`)}>Approve KYC</button>
+                )}
+                {detail.is_active ? (
+                  confirmSuspendId === detail.id ? (
+                    <div className="admin-sheet-confirm">
+                      <button type="button" className="admin-sheet-suspend" onClick={() => void act(`/admin/users/${detail.id}/suspend`, { suspended: true }, `${detail.full_name || detail.username} suspended — they can no longer log in.`)}>Confirm Suspend Account</button>
+                      <button type="button" className="btn ghost admin-sheet-cancel" onClick={() => setConfirmSuspendId(null)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <button type="button" className="admin-sheet-suspend" disabled={detail.is_admin} onClick={() => setConfirmSuspendId(detail.id)}>{detail.is_admin ? 'Admin Account' : 'Suspend Account'}</button>
+                  )
+                ) : (
+                  <button type="button" className="admin-sheet-activate" onClick={() => void act(`/admin/users/${detail.id}/suspend`, { suspended: false }, `${detail.full_name || detail.username} activated.`)}>Activate Account</button>
+                )}
+              </div>
+            </section>
           </div>
-          <ul className="specs">
-            <li><span>Shows (streams)</span><strong>{detail.streams_count}</strong></li>
-            <li><span>Products listed</span><strong>{detail.products_count}</strong></li>
-            <li><span>Bids placed</span><strong>{detail.bids_count}</strong></li>
-            <li><span>Purchases</span><strong>{detail.purchases_count} · {fmt(Number(detail.total_spent || 0))}</strong></li>
-            <li><span>Sales</span><strong>{detail.sales_count} · {fmt(Number(detail.total_earned || 0))}</strong></li>
-            <li><span>KYC (sellers)</span><strong>{detail.kyc_status}</strong></li>
-          </ul>
-          <h4>Saved cards</h4>
-          {(detail.payment_methods || []).length ? (
-            <ul className="specs">{(detail.payment_methods || []).map((m) => <li key={m.id}><span>{m.brand || 'Card'} •••• {m.last4}{m.exp_month ? ` · ${String(m.exp_month).padStart(2, '0')}/${m.exp_year}` : ''}</span><strong>{m.is_default ? 'Default' : ''}</strong></li>)}</ul>
-          ) : <p className="muted small">No saved cards.</p>}
-          <h4>Recent orders</h4>
-          {(detail.recent_orders || []).length ? (
-            <ul className="specs">{(detail.recent_orders || []).map((o) => <li key={o.id}><span>{o.product_title || `Product #${o.product_id}`} · {o.as_buyer ? 'Bought' : 'Sold'} · {o.status}</span><strong>{fmt(Number(o.amount))}</strong></li>)}</ul>
-          ) : <p className="muted small">No orders yet.</p>}
-        </section>
-      )}
+        );
+      })()}
       <nav className="admin-bottom-nav" aria-label="Admin sections">
         <button type="button" className={tab === 'seller' ? 'active' : ''} onClick={() => switchTab('seller')}><span aria-hidden>🛍️</span>Sellers</button>
         <button type="button" className={tab === 'buyer' ? 'active' : ''} onClick={() => switchTab('buyer')}><span aria-hidden>👥</span>Buyers</button>
@@ -3946,6 +4037,7 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
   const [me, setMe] = useState<ApiMe | null>(null);
   const [fullName, setFullName] = useState(user?.name ?? '');
   const [country, setCountry] = useState(user?.country ?? 'United Kingdom');
+  const [phone, setPhone] = useState(user?.phone ?? '');
   const [profileMsg, setProfileMsg] = useState('');
   const [profileErr, setProfileErr] = useState('');
   const [busyProfile, setBusyProfile] = useState(false);
@@ -3982,6 +4074,7 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
         setMe(m);
         setFullName(m.full_name || m.username);
         setCountry(m.country || 'United Kingdom');
+        setPhone(m.phone || '');
       })
       .catch(() => {});
   }, [token]);
@@ -4003,11 +4096,11 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
     try {
       const m = await apiJson<ApiMe>('/auth/me', {
         method: 'PATCH',
-        body: { full_name: fullName.trim(), country },
+        body: { full_name: fullName.trim(), country, phone: phone.trim() },
         token,
       });
       setMe(m);
-      onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, role: m.role, is_admin: !!m.is_admin });
+      onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, phone: m.phone || '', role: m.role, is_admin: !!m.is_admin });
       setProfileMsg('Profile saved.');
     } catch (err) {
       setProfileErr(err instanceof ApiError ? err.message : 'Backend unreachable right now — if the server was asleep, wait a minute and try again.');
@@ -4046,7 +4139,7 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
     try {
       const m = await apiJson<ApiMe>('/auth/me', { method: 'PATCH', body: { email: newEmail.trim(), current_password: emailPw }, token });
       setMe(m);
-      onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, role: m.role, is_admin: !!m.is_admin });
+      onUserUpdate({ id: m.id, name: m.full_name || m.username, email: m.email, country: m.country, phone: m.phone || '', role: m.role, is_admin: !!m.is_admin });
       setEmailMsg(`Email changed to ${m.email}. Use it to log in next time.`);
       setNewEmail(''); setEmailPw('');
     } catch (err) {
@@ -4179,6 +4272,7 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
               <option>Germany</option><option>France</option><option>Australia</option><option>Spain</option>
             </select>
           </label>
+          <label>Phone (optional)<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+44 7000 000000" autoComplete="tel" inputMode="tel" /></label>
           {profileErr && <p className="error" role="alert">{profileErr}</p>}
           {profileMsg && <p className="acct-ok">{profileMsg}</p>}
           <button className="btn yellow" type="submit" disabled={busyProfile}>{busyProfile ? 'Saving…' : 'Save changes'}</button>
@@ -4755,6 +4849,7 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [country, setCountry] = useState('United Kingdom');
+  const [phone, setPhone] = useState('');
   const [role, setRole] = useState<'buyer' | 'seller'>('buyer');
   const [ageOk, setAgeOk] = useState(false);
   const [showPw, setShowPw] = useState(false);
@@ -4776,15 +4871,15 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
       const username = (cleanEmail.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 80) || 'user';
       const data = await apiJson<{
         access_token: string;
-        user: { id: number; full_name: string; username: string; email: string; country: string; role: string; is_admin?: boolean };
+        user: { id: number; full_name: string; username: string; email: string; country: string; phone?: string; role: string; is_admin?: boolean };
       }>(mode === 'signup' ? '/auth/register' : '/auth/login', {
         method: 'POST',
         body: mode === 'signup'
-          ? { email: cleanEmail, username, full_name: name.trim(), password, role, country }
+          ? { email: cleanEmail, username, full_name: name.trim(), password, role, country, phone: phone.trim() }
           : { email: cleanEmail, password },
       });
       onSuccess(
-        { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, role: data.user.role, is_admin: !!data.user.is_admin },
+        { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, phone: data.user.phone || '', role: data.user.role, is_admin: !!data.user.is_admin },
         data.access_token,
       );
     } catch (err) {
@@ -4816,13 +4911,13 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
     try {
       const data = await apiJson<{
         access_token: string;
-        user: { id: number; full_name: string; username: string; email: string; country: string; role: string; is_admin?: boolean };
+        user: { id: number; full_name: string; username: string; email: string; country: string; phone?: string; role: string; is_admin?: boolean };
       }>('/auth/google', {
         method: 'POST',
         body: { credential: response.credential, role: roleRef.current },
       });
       onSuccess(
-        { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, role: data.user.role, is_admin: !!data.user.is_admin },
+        { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, phone: data.user.phone || '', role: data.user.role, is_admin: !!data.user.is_admin },
         data.access_token,
       );
     } catch (err) {
@@ -4931,6 +5026,7 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
                   <option>Germany</option><option>France</option><option>Australia</option><option>Spain</option>
                 </select>
               </label>
+              <label>Phone (optional)<input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+44 7000 000000" autoComplete="tel" inputMode="tel" /></label>
               <label>Account type
                 <select value={role} onChange={(e) => setRole(e.target.value as 'buyer' | 'seller')}>
                   <option value="buyer">Buyer — shop &amp; bid</option>
