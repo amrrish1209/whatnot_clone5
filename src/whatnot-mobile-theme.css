@@ -267,25 +267,24 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
   display: grid; place-items: center; font-size: 1.1rem; line-height: 1;
 }
 
-/* category tiles */
+/* category pills — small text-only pills like the Whatnot app feed */
 .cat-tiles {
-  display: flex; gap: 10px; overflow-x: auto;
-  padding: 14px 2px 18px; scrollbar-width: none;
+  display: flex; gap: 8px; overflow-x: auto;
+  padding: 12px 2px 14px; scrollbar-width: none;
 }
 .cat-tiles::-webkit-scrollbar { display: none; }
 .cat-tile {
-  flex: 0 0 102px; height: 102px;
-  border: 2px solid transparent; border-radius: 16px;
-  display: flex; flex-direction: column; align-items: center;
-  padding-top: 12px; gap: 4px; background: #f3ece4; color: #111111;
+  flex: 0 0 auto; height: 38px;
+  border: 2px solid #ececec; border-radius: 11px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0 16px; background: #f2f2f2; color: #111111;
 }
-.cat-tile .tile-label { font-size: 0.8rem; font-weight: 700; color: #111111; white-space: nowrap; }
-.cat-tile .tile-emoji { font-size: 2.5rem; line-height: 1.15; }
+.cat-tile .tile-label { font-size: 0.86rem; font-weight: 700; color: #111111; white-space: nowrap; }
 .cat-tile.active { background: #ffe414; border-color: #111111; }
 
 /* feed cards — seller ABOVE the photo */
 .grid { gap: 22px 12px; }
-.card-cover { border-radius: 14px; aspect-ratio: 4 / 4.6; }
+.card-cover { border-radius: 12px; aspect-ratio: 4 / 5; }
 .seller-top {
   display: flex; align-items: center; gap: 8px; width: 100%;
   background: none; border: 0; padding: 0 2px 8px; text-align: left; color: #111111;
