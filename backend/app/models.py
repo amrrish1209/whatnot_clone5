@@ -91,6 +91,11 @@ class User(Base):
     kyc_status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="pending", server_default="pending"
     )
+    # Optional contact phone (set at sign-up or in Account Controls);
+    # shown to admins in the user detail sheet. Empty when not provided.
+    phone: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="", server_default=""
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
