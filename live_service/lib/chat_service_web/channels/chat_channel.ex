@@ -16,7 +16,15 @@ defmodule ChatServiceWeb.ChatChannel do
 
   @impl true
   def join("chat:" <> stream_id, _params, socket) do
-    {:ok, assign(socket, :stream_id, stream_id)}
+    # Initialize last_msg_at in the past: Erlang's monotonic clock may
+    # start near zero/negative, so defaulting to 0 would wrongly trip
+    # the rate limit on the very first message.
+    socket =
+      socket
+      |> assign(:stream_id, stream_id)
+      |> assign(:last_msg_at, System.monotonic_time(:millisecond) - @min_interval_ms)
+
+    {:ok, socket}
   end
 
   def join(_topic, _params, _socket) do
