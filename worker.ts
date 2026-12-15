@@ -12,7 +12,7 @@
  */
 const BACKEND = 'https://whatnot-clone5.onrender.com';
 
-const PROXY_PREFIXES = ['/auth/', '/streams', '/products/', '/orders', '/payments/', '/images/', '/media/', '/health'];
+const PROXY_PREFIXES = ['/auth/', '/admin/', '/streams', '/products/', '/orders', '/payments/', '/images/', '/media/', '/health'];
 
 export default {
   async fetch(request: Request, env: { ASSETS: Fetcher }): Promise<Response> {
