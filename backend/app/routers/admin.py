@@ -4,6 +4,7 @@ Every route requires a user with ``is_admin=True`` (see
 ``require_admin``); regular buyer/seller tokens get 403.
 """
 
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Bid, Order, Product, Role, Stream, StreamStatus, User
+from app.schemas import AdminKycRequest, AdminSuspendRequest
 from app.security import get_current_user
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -46,6 +48,9 @@ def _user_summary(db: Session, user: User) -> dict:
         "is_admin": bool(user.is_admin),
         "country": user.country,
         "is_active": bool(user.is_active),
+        "kyc_status": user.kyc_status or "pending",
+        "has_card": bool(user.payment_methods),
+        "google_linked": bool(user.google_sub),
         "created_at": user.created_at.isoformat() if user.created_at else None,
         "streams_count": db.scalar(
             select(func.count(Stream.id)).where(Stream.seller_id == user.id)
@@ -73,11 +78,35 @@ def admin_stats(
     _admin: User = Depends(require_admin),
 ):
     gross = db.scalar(select(func.coalesce(func.sum(Order.amount), Decimal("0"))))
+    # Buyers who signed up today (UTC calendar day). Counted in Python so
+    # naive (SQLite) and aware (Postgres) timestamps compare consistently.
+    today_utc = datetime.now(timezone.utc).date()
+    buyers_today = 0
+    for created_at in db.scalars(
+        select(User.created_at).where(User.role == Role.BUYER, User.is_admin.is_(False))
+    ).all():
+        if created_at is None:
+            continue
+        day = created_at.date() if created_at.tzinfo is None else created_at.astimezone(timezone.utc).date()
+        if day == today_utc:
+            buyers_today += 1
     return {
         "users": db.scalar(select(func.count(User.id))) or 0,
         "buyers": db.scalar(select(func.count(User.id)).where(User.role == Role.BUYER, User.is_admin.is_(False))) or 0,
         "sellers": db.scalar(select(func.count(User.id)).where(User.role == Role.SELLER, User.is_admin.is_(False))) or 0,
         "admins": db.scalar(select(func.count(User.id)).where(User.is_admin.is_(True))) or 0,
+        # Distinct sellers who currently have a live stream.
+        "sellers_live": db.scalar(
+            select(func.count(func.distinct(Stream.seller_id))).where(Stream.status == StreamStatus.LIVE)
+        ) or 0,
+        "buyers_today": buyers_today,
+        "pending_kyc": db.scalar(
+            select(func.count(User.id)).where(
+                User.role == Role.SELLER,
+                User.is_admin.is_(False),
+                User.kyc_status == "pending",
+            )
+        ) or 0,
         "streams": db.scalar(select(func.count(Stream.id))) or 0,
         "streams_live": db.scalar(
             select(func.count(Stream.id)).where(Stream.status == StreamStatus.LIVE)
@@ -92,6 +121,7 @@ def admin_stats(
 def admin_users(
     q: str = Query(default=""),
     role: str = Query(default=""),
+    status_filter: str = Query(default="all", alias="status"),
     limit: int = Query(default=200, ge=1, le=500),
     db: Session = Depends(get_db),
     _admin: User = Depends(require_admin),
@@ -105,7 +135,25 @@ def admin_users(
         stmt = stmt.where(User.role == Role(role), User.is_admin.is_(False))
     else:
         stmt = stmt.where(User.is_admin.is_(False))
+    status_filter = status_filter.strip().lower()
+    pending_only = False
+    if status_filter == "active":
+        stmt = stmt.where(User.is_active.is_(True))
+    elif status_filter == "suspended":
+        stmt = stmt.where(User.is_active.is_(False))
+    elif status_filter == "pending":
+        # "Pending verification" (the amber badges in the admin UI):
+        # sellers awaiting KYC approval; buyers with no saved card yet.
+        # Applied Python-side below for SQLite/Postgres portability.
+        pending_only = True
     users = list(db.scalars(stmt.limit(limit)).all())
+    if pending_only:
+        def _is_pending(u: User) -> bool:
+            if u.role == Role.SELLER:
+                return (u.kyc_status or "pending") == "pending"
+            return not u.payment_methods
+
+        users = [u for u in users if _is_pending(u)]
     needle = q.strip().lower()
     if needle:
         users = [
@@ -157,3 +205,54 @@ def admin_user_detail(
         for o in recent_orders
     ]
     return summary
+
+
+@router.post("/users/{user_id}/suspend")
+def admin_suspend_user(
+    user_id: int,
+    payload: AdminSuspendRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Suspend (deactivate) or reactivate a buyer/seller account.
+
+    Suspended users can no longer log in (login 403, existing tokens are
+    rejected by get_current_user). Admin accounts cannot be suspended.
+    Returns the updated user summary (the shape the admin UI expects).
+    """
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.is_admin:
+        raise HTTPException(status_code=400, detail="Admin accounts cannot be suspended")
+    if user.id == admin.id:
+        raise HTTPException(status_code=400, detail="You cannot suspend your own account")
+    user.is_active = not payload.suspended
+    db.commit()
+    db.refresh(user)
+    return _user_summary(db, user)
+
+
+@router.post("/users/{user_id}/kyc")
+def admin_update_kyc(
+    user_id: int,
+    payload: AdminKycRequest,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """Set a seller's KYC status (approve = 'verified')."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.role != Role.SELLER:
+        raise HTTPException(status_code=400, detail="KYC applies to seller accounts only")
+    new_status = payload.status_value.strip().lower()
+    if new_status not in ("verified", "pending", "rejected"):
+        raise HTTPException(
+            status_code=400,
+            detail="status_value must be one of: verified, pending, rejected",
+        )
+    user.kyc_status = new_status
+    db.commit()
+    db.refresh(user)
+    return _user_summary(db, user)

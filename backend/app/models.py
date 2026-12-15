@@ -85,6 +85,12 @@ class User(Base):
     google_sub: Mapped[str | None] = mapped_column(
         String(255), nullable=True, unique=True, index=True
     )
+    # Seller KYC review state: 'pending' until an admin approves it
+    # (POST /admin/users/{id}/kyc). Column added by migration c3d4e5f6a7b8;
+    # mapped here so the admin endpoints/UI can read and update it.
+    kyc_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending", server_default="pending"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
