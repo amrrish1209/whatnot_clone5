@@ -36,6 +36,17 @@ import {
   ShowSummaryPage,
   type ShowSummaryData,
 } from './seller-pages';
+import {
+  FIREBASE_CONFIGURED,
+  firebaseCurrentIdToken,
+  firebaseEmailLogin,
+  firebaseEmailSignup,
+  firebaseErrorMessage,
+  firebaseGoogleLogin,
+  firebaseRedirectIdToken,
+  firebaseResetPassword,
+  firebaseSignOutUser,
+} from './firebase';
 
 type User = { id?: number; name: string; email: string; country: string; phone?: string; role?: string; is_admin?: boolean };
 type Order = {
@@ -152,6 +163,30 @@ const WS_BASE: string = API_URL.replace(/^http/, 'ws') || 'wss://whatnot-clone5.
 // client id must be configured as GOOGLE_CLIENT_ID on the backend.
 // Empty = Google button shows a "not configured" notice instead.
 const GOOGLE_CLIENT_ID: string = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+
+/* Firebase Auth: Firebase verifies the credential (email/password or
+   Google); the backend verifies the Firebase ID token and issues our
+   session JWT (POST /auth/firebase) so roles/admin/suspend stay ours. */
+type BackendAuthUser = { id: number; full_name: string; username: string; email: string; country: string; phone?: string; role: string; is_admin?: boolean };
+function authUserFromBackend(u: BackendAuthUser): User {
+  return { id: u.id, name: u.full_name || u.username, email: u.email, country: u.country, phone: u.phone || '', role: u.role, is_admin: !!u.is_admin };
+}
+async function exchangeFirebaseToken(
+  idToken: string,
+  role: 'buyer' | 'seller',
+  profile?: { full_name?: string; country?: string; phone?: string },
+): Promise<{ access_token: string; user: BackendAuthUser }> {
+  return apiJson<{ access_token: string; user: BackendAuthUser }>('/auth/firebase', {
+    method: 'POST',
+    body: {
+      id_token: idToken,
+      role,
+      full_name: profile?.full_name || '',
+      country: profile?.country || '',
+      phone: profile?.phone || '',
+    },
+  });
+}
 
 class ApiError extends Error {
   status: number;
@@ -474,11 +509,47 @@ export default function App() {
         setUser({ id: me.id, name: me.full_name || me.username, email: me.email, country: me.country, phone: me.phone || '', role: me.role, is_admin: !!me.is_admin });
         if (me.is_admin) setView('adPanel');
       })
-      .catch((err) => {
-        if (err instanceof ApiError && err.status === 401) setToken(null);
+      .catch(async (err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          setToken(null);
+          // Stored session expired — if Firebase still has a sign-in,
+          // silently exchange it for a fresh backend session.
+          if (FIREBASE_CONFIGURED) {
+            const idToken = await firebaseCurrentIdToken().catch(() => null);
+            if (idToken) {
+              try {
+                const data = await exchangeFirebaseToken(idToken, 'buyer');
+                setToken(data.access_token);
+                setUser(authUserFromBackend(data.user));
+                if (data.user.is_admin) setView('adPanel');
+              } catch { /* stay logged out */ }
+            }
+          }
+        }
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Restore a Firebase session (e.g. after Google redirect sign-in) when
+  // this tab has no stored backend token.
+  useEffect(() => {
+    if (token || !FIREBASE_CONFIGURED) return;
+    let cancelled = false;
+    (async () => {
+      const idToken =
+        (await firebaseRedirectIdToken().catch(() => null)) ||
+        (await firebaseCurrentIdToken().catch(() => null));
+      if (cancelled || !idToken) return;
+      try {
+        const data = await exchangeFirebaseToken(idToken, 'buyer');
+        if (cancelled) return;
+        setToken(data.access_token);
+        setUser(authUserFromBackend(data.user));
+        if (data.user.is_admin) setView('adPanel');
+      } catch { /* not signed in / backend unreachable — stay logged out */ }
+    })();
+    return () => { cancelled = true; };
+  }, [token]);
 
   // Admin accounts live only in the Admin Console (plus Account settings
   // for password/email): any other navigation bounces back to the panel.
@@ -737,6 +808,7 @@ export default function App() {
   }, []);
 
   const logoutAccount = () => {
+    if (FIREBASE_CONFIGURED) void firebaseSignOutUser().catch(() => { /* ignore */ });
     setUser(null);
     setToken(null);
     setAccountOpen(false);
@@ -4819,6 +4891,7 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
   const [ageOk, setAgeOk] = useState(false);
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
@@ -4831,8 +4904,26 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
     }
     if (!password) return setError('Please enter your password.');
     setBusy(true);
+    setNotice('');
     try {
       const cleanEmail = email.trim().toLowerCase();
+      if (FIREBASE_CONFIGURED) {
+        // Firebase owns the credential check; backend exchanges the
+        // verified Firebase ID token for our session JWT.
+        try {
+          const idToken = mode === 'signup'
+            ? await firebaseEmailSignup(cleanEmail, password)
+            : await firebaseEmailLogin(cleanEmail, password);
+          const data = await exchangeFirebaseToken(idToken, role, {
+            full_name: name.trim(), country, phone: phone.trim(),
+          });
+          onSuccess(authUserFromBackend(data.user), data.access_token);
+        } catch (err) {
+          if (err instanceof ApiError) setError(err.message);
+          else setError(firebaseErrorMessage(err));
+        }
+        return;
+      }
       const username = (cleanEmail.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 80) || 'user';
       const data = await apiJson<{
         access_token: string;
@@ -4896,6 +4987,50 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
     }
   };
 
+  // Google sign-in via Firebase (popup, redirect fallback handled by the
+  // restore effect in App after the round-trip).
+  const handleFirebaseGoogle = async () => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const idToken = await firebaseGoogleLogin();
+      const data = await exchangeFirebaseToken(idToken, roleRef.current, {
+        full_name: name.trim(), country, phone: phone.trim(),
+      });
+      onSuccess(authUserFromBackend(data.user), data.access_token);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else if (err instanceof Error && err.message === '__redirecting__') {
+        setError('Redirecting to Google to finish sign-in…');
+      } else {
+        setError(firebaseErrorMessage(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setError('');
+    setNotice('');
+    if (!FIREBASE_CONFIGURED) {
+      setError('Password reset isn’t set up yet — log in with your password.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError('Enter your email above first, then tap Forgot password.');
+      return;
+    }
+    try {
+      await firebaseResetPassword(email.trim().toLowerCase());
+      setNotice('Password reset email sent — check your inbox to choose a new password.');
+    } catch (err) {
+      setError(firebaseErrorMessage(err));
+    }
+  };
+
   useEffect(() => {
     if (!GOOGLE_CLIENT_ID) return;
     let cancelled = false;
@@ -4954,11 +5089,15 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
           <button className="iconbtn" onClick={onClose} aria-label="Close modal">✕</button>
         </div>
         <div className="tabs center">
-          <button className={mode === 'signup' ? 'active' : ''} onClick={() => { setMode('signup'); setError(''); }}>Sign up</button>
-          <button className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setError(''); }}>Log in</button>
+          <button className={mode === 'signup' ? 'active' : ''} onClick={() => { setMode('signup'); setError(''); setNotice(''); }}>Sign up</button>
+          <button className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setError(''); setNotice(''); }}>Log in</button>
         </div>
         <div className="socials">
-          {GOOGLE_CLIENT_ID ? (
+          {FIREBASE_CONFIGURED ? (
+            <button className="btn ghost full" onClick={() => void handleFirebaseGoogle()} disabled={busy}>
+              <span className="soc-g">G</span> Continue with Google
+            </button>
+          ) : GOOGLE_CLIENT_ID ? (
             <div className="google-btn-wrap">
               <div ref={googleBtnRef} className="google-btn" />
               {busy && <span className="google-busy">Signing you in…</span>}
@@ -5004,12 +5143,13 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
               </label>
             </>
           )}
+          {notice && <p className="acct-ok" role="status">{notice}</p>}
           {error && <p className="error" role="alert">{error}</p>}
           <button className="btn primary big full" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Sign up' : 'Log in'}</button>
           {mode === 'signup' ? (
             <p className="muted small center">By continuing, you agree to our Terms of Service and Privacy Policy.</p>
           ) : (
-            <p className="center"><button type="button" className="linkbtn" onClick={() => setError('Password reset isn’t set up yet — log in with your password.')}>Forgot your password?</button></p>
+            <p className="center"><button type="button" className="linkbtn" onClick={() => void handleForgotPassword()}>Forgot your password?</button></p>
           )}
           <p className="muted small center">Accounts run on the backend API with JWT auth.</p>
         </form>

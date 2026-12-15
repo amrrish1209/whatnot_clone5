@@ -271,6 +271,70 @@ def _remove_fake_admin():
     app.dependency_overrides.pop(require_admin, None)
 
 
+def _fake_firebase(monkeypatch, claims_by_token):
+    import app.routers.auth as auth_router
+    from app.firebase_auth import FirebaseNotConfiguredError
+
+    def fake(id_token):
+        if id_token == "__not_configured__":
+            raise FirebaseNotConfiguredError("no project")
+        if id_token not in claims_by_token:
+            raise ValueError("bad token")
+        return claims_by_token[id_token]
+
+    monkeypatch.setattr(auth_router, "verify_firebase_id_token", fake)
+
+
+def test_firebase_login_creates_reuses_and_links(client, monkeypatch):
+    _fake_firebase(monkeypatch, {
+        "fb-token-1": {"sub": "fb-uid-1", "email": "Fred@Example.com", "name": "Fred Firebase"},
+        "fb-token-2": {"sub": "fb-uid-2", "email": "linkedfb@example.com"},
+    })
+    r = client.post("/auth/firebase", json={"id_token": "fb-token-1", "role": "seller"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["user"]["email"] == "fred@example.com"
+    assert body["user"]["role"] == "seller"
+    assert body["user"]["username"] == "fred"
+    first_id = body["user"]["id"]
+    # Returned JWT works like any other login.
+    me = client.get("/auth/me", headers=auth(body["access_token"]))
+    assert me.status_code == 200 and me.json()["id"] == first_id
+
+    # Returning Firebase user: same account, original role kept.
+    r = client.post("/auth/firebase", json={"id_token": "fb-token-1", "role": "buyer"})
+    assert r.status_code == 200 and r.json()["user"]["id"] == first_id
+    assert r.json()["user"]["role"] == "seller"
+
+    # Existing password account with same email gets linked, role kept.
+    _, existing = register(client, "linkedfb@example.com", "linkedfbuser", "buyer")
+    r = client.post("/auth/firebase", json={"id_token": "fb-token-2", "role": "seller"})
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["id"] == existing["id"]
+    assert r.json()["user"]["role"] == "buyer"
+
+
+def test_firebase_login_rejects_bad_unconfigured_and_suspended(client, monkeypatch):
+    _fake_firebase(monkeypatch, {
+        "fb-good": {"sub": "fb-uid-good", "email": "goodfb@example.com", "name": "Good Fb"},
+    })
+    # Bad token -> 401
+    assert client.post("/auth/firebase", json={"id_token": "nope"}).status_code == 401
+    # Server not configured -> 503
+    assert client.post("/auth/firebase", json={"id_token": "__not_configured__"}).status_code == 503
+
+    # Suspended account -> 403 even with a valid Firebase token.
+    r = client.post("/auth/firebase", json={"id_token": "fb-good"})
+    assert r.status_code == 200, r.text
+    uid = r.json()["user"]["id"]
+    _install_fake_admin()
+    try:
+        assert client.post(f"/admin/users/{uid}/suspend", json={"suspended": True}).status_code == 200
+    finally:
+        _remove_fake_admin()
+    assert client.post("/auth/firebase", json={"id_token": "fb-good"}).status_code == 403
+
+
 def test_admin_endpoints_reject_non_admin(client, accounts):
     buyer_token, _ = accounts["buyer"]
     seller_token, seller = accounts["seller"]
