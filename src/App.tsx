@@ -40,8 +40,11 @@ import {
   FIREBASE_CONFIGURED,
   firebaseCurrentIdToken,
   firebaseEmailLogin,
+  firebaseChangePassword,
   firebaseEmailSignup,
   firebaseErrorMessage,
+  firebaseLinkPassword,
+  firebaseProviders,
   firebaseGoogleLogin,
   firebaseRedirectIdToken,
   firebaseResetPassword,
@@ -4236,6 +4239,18 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
   const [reportMsg, setReportMsg] = useState('');
   const [taxRequested, setTaxRequested] = useState(() => { try { return localStorage.getItem('bidlive-tax-exempt') === 'requested'; } catch { return false; } });
   const [contactMsg, setContactMsg] = useState('');
+  // Firebase providers for the signed-in Firebase user (null = not a
+  // Firebase session / not configured) — drives Set/Change password UI.
+  const [fbProviders, setFbProviders] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    if (!FIREBASE_CONFIGURED) return;
+    let live = true;
+    firebaseProviders()
+      .then((p) => { if (live) setFbProviders(p); })
+      .catch(() => { if (live) setFbProviders(null); });
+    return () => { live = false; };
+  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -4296,6 +4311,46 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
       setCurPw(''); setNewPw(''); setConfirmPw('');
     } catch (err) {
       setPwErr(err instanceof ApiError ? err.message : 'Backend unreachable right now — if the server was asleep, wait a minute and try again.');
+    } finally {
+      setBusyPw(false);
+    }
+  };
+
+  // Firebase: link a password onto a Google-only account so
+  // email+password login works alongside Google sign-in.
+  const setFbPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwErr('');
+    setPwMsg('');
+    if (newPw.length < 8) { setPwErr('Password must be at least 8 characters.'); return; }
+    if (newPw !== confirmPw) { setPwErr('Passwords do not match.'); return; }
+    setBusyPw(true);
+    try {
+      await firebaseLinkPassword(newPw);
+      setFbProviders((prev) => [...(prev || []), 'password']);
+      setPwMsg('Password set — you can now log in with your email and this password.');
+      setNewPw(''); setConfirmPw('');
+    } catch (err) {
+      setPwErr(firebaseErrorMessage(err));
+    } finally {
+      setBusyPw(false);
+    }
+  };
+
+  // Firebase: change password for an existing email/password account.
+  const changeFbPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwErr('');
+    setPwMsg('');
+    if (newPw.length < 8) { setPwErr('New password must be at least 8 characters.'); return; }
+    if (newPw !== confirmPw) { setPwErr('New passwords do not match.'); return; }
+    setBusyPw(true);
+    try {
+      await firebaseChangePassword(curPw, newPw);
+      setPwMsg('Password changed.');
+      setCurPw(''); setNewPw(''); setConfirmPw('');
+    } catch (err) {
+      setPwErr(firebaseErrorMessage(err));
     } finally {
       setBusyPw(false);
     }
@@ -4463,15 +4518,35 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
           <button className="btn yellow" type="submit" disabled={busyEmail}>{busyEmail ? 'Saving…' : 'Change email'}</button>
         </form>
       </Row>
-      <Row k="password" icon="🔒" title="Change password">
-        <form onSubmit={changePw} className="acct-form">
-          <label>Current password<input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} autoComplete="current-password" /></label>
-          <label>New password<input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" /></label>
-          <label>Confirm new password<input type="password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" /></label>
-          {pwErr && <p className="error" role="alert">{pwErr}</p>}
-          {pwMsg && <p className="acct-ok">{pwMsg}</p>}
-          <button className="btn yellow" type="submit" disabled={busyPw}>{busyPw ? 'Changing…' : 'Change password'}</button>
-        </form>
+      <Row k="password" icon="🔒" title={FIREBASE_CONFIGURED && fbProviders !== null && !fbProviders.includes('password') ? 'Set password' : 'Change password'}>
+        {FIREBASE_CONFIGURED && fbProviders !== null && !fbProviders.includes('password') ? (
+          <form onSubmit={setFbPassword} className="acct-form">
+            <p className="acct-note">You signed in with Google, so this account has no password yet. Set one to also log in with your email + password.</p>
+            <label>New password<input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" /></label>
+            <label>Confirm new password<input type="password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" /></label>
+            {pwErr && <p className="error" role="alert">{pwErr}</p>}
+            {pwMsg && <p className="acct-ok">{pwMsg}</p>}
+            <button className="btn yellow" type="submit" disabled={busyPw}>{busyPw ? 'Setting…' : 'Set password'}</button>
+          </form>
+        ) : FIREBASE_CONFIGURED && fbProviders !== null && fbProviders.includes('password') ? (
+          <form onSubmit={changeFbPassword} className="acct-form">
+            <label>Current password<input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} autoComplete="current-password" /></label>
+            <label>New password<input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" /></label>
+            <label>Confirm new password<input type="password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" /></label>
+            {pwErr && <p className="error" role="alert">{pwErr}</p>}
+            {pwMsg && <p className="acct-ok">{pwMsg}</p>}
+            <button className="btn yellow" type="submit" disabled={busyPw}>{busyPw ? 'Changing…' : 'Change password'}</button>
+          </form>
+        ) : (
+          <form onSubmit={changePw} className="acct-form">
+            <label>Current password<input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} autoComplete="current-password" /></label>
+            <label>New password<input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoComplete="new-password" /></label>
+            <label>Confirm new password<input type="password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} autoComplete="new-password" /></label>
+            {pwErr && <p className="error" role="alert">{pwErr}</p>}
+            {pwMsg && <p className="acct-ok">{pwMsg}</p>}
+            <button className="btn yellow" type="submit" disabled={busyPw}>{busyPw ? 'Changing…' : 'Change password'}</button>
+          </form>
+        )}
       </Row>
       <Row k="passkey" icon="🔑" title="Passkey">
         {passkeyId ? (

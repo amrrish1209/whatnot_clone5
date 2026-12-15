@@ -1,15 +1,19 @@
 import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  linkWithCredential,
+  reauthenticateWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updatePassword,
   type Auth,
 } from 'firebase/auth';
 
@@ -87,6 +91,37 @@ export async function firebaseRedirectIdToken(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * Provider ids of the current Firebase user (e.g. ["google.com"],
+ * ["password"]), or null when Firebase is not configured / nobody is
+ * signed in through Firebase (backend-fallback sessions).
+ */
+export async function firebaseProviders(): Promise<string[] | null> {
+  if (!FIREBASE_CONFIGURED) return null;
+  const user = ensureAuth().currentUser;
+  if (!user) return null;
+  return user.providerData.map((p) => p.providerId);
+}
+
+/**
+ * Link an email+password credential to the current (e.g. Google-only)
+ * Firebase account, so email/password sign-in works afterwards.
+ */
+export async function firebaseLinkPassword(password: string): Promise<void> {
+  const user = ensureAuth().currentUser;
+  if (!user?.email) throw new Error('No Firebase session to link a password to — sign in with Google first.');
+  const credential = EmailAuthProvider.credential(user.email, password);
+  await linkWithCredential(user, credential);
+}
+
+/** Change the password of a Firebase email/password account (reauth first). */
+export async function firebaseChangePassword(currentPassword: string, newPassword: string): Promise<void> {
+  const user = ensureAuth().currentUser;
+  if (!user?.email) throw new Error('No Firebase session — sign in with your email and password first.');
+  await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, currentPassword));
+  await updatePassword(user, newPassword);
 }
 
 /** Send the Firebase password-reset email. */
