@@ -13,6 +13,7 @@ defmodule ChatServiceWeb.UserSocket do
   use Phoenix.Socket
 
   channel "chat:*", ChatServiceWeb.ChatChannel
+  channel "live:*", ChatServiceWeb.LiveChannel
 
   @impl true
   def connect(params, socket, _connect_info) do
@@ -23,7 +24,14 @@ defmodule ChatServiceWeb.UserSocket do
             email_prefix(claims["email"]) || "Guest"
 
         current_user = %{id: to_string(claims["sub"]), username: to_string(username)}
-        {:ok, assign(socket, :current_user, current_user)}
+
+        # Keep the backend token in assigns so LiveChannel can open the
+        # per-viewer FastAPI relay connection as this user. (Assigns are
+        # server-side only; they are never sent to the client.)
+        {:ok,
+         socket
+         |> assign(:current_user, current_user)
+         |> assign(:backend_token, params["token"])}
 
       _ ->
         :error
