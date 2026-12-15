@@ -315,6 +315,36 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .card-cat { color: #1d6fe0; font-weight: 700; }
 .card-subdetail { color: #777777; }
 
+/* Winner announcement overlay (like the real Whatnot app): big dark
+   initial avatar, winner username in yellow, "Won the auction!" below. */
+.winner-center {
+  position: absolute; inset: 0; z-index: 30;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 4px; padding: 0 24px; text-align: center; pointer-events: none;
+  animation: winnerPop 0.35s ease-out;
+}
+@keyframes winnerPop {
+  from { opacity: 0; transform: scale(0.85); }
+  to { opacity: 1; transform: scale(1); }
+}
+.winner-avatar {
+  width: 92px; height: 92px; border-radius: 50%;
+  background: #1c1c1e; color: #ffffff;
+  display: grid; place-items: center;
+  font-size: 2.6rem; font-weight: 600; line-height: 1;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  margin-bottom: 10px;
+}
+.winner-name {
+  color: #ffe414; font-size: 2rem; font-weight: 900; line-height: 1.1;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.65);
+  overflow-wrap: anywhere;
+}
+.winner-sub {
+  color: #ffffff; font-size: 1.35rem; font-weight: 800; line-height: 1.2;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.65);
+}
+
 /* ==================================================================
    Categories page (dark, like the Whatnot app's Categories tab).
    The app shell gets .cat-dark while this page is open.
