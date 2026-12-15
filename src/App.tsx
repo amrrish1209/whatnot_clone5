@@ -561,6 +561,16 @@ export default function App() {
     if (token || !FIREBASE_CONFIGURED || firebaseRestoreSuppressedRef.current) return;
     let cancelled = false;
     (async () => {
+      // Create-only Google sign-up via redirect: account was created,
+      // now sign straight back out instead of restoring a session.
+      try {
+        if (sessionStorage.getItem('bidlive-fb-create-only') === '1') {
+          sessionStorage.removeItem('bidlive-fb-create-only');
+          await firebaseRedirectIdToken().catch(() => null);
+          await firebaseSignOutUser().catch(() => { /* ignore */ });
+          return;
+        }
+      } catch { /* ignore */ }
       const idToken =
         (await firebaseRedirectIdToken().catch(() => null)) ||
         (await firebaseCurrentIdToken().catch(() => null));
@@ -5119,9 +5129,19 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
         // Firebase owns the credential check; backend exchanges the
         // verified Firebase ID token for our session JWT.
         try {
-          const idToken = mode === 'signup'
-            ? await firebaseEmailSignup(cleanEmail, password)
-            : await firebaseEmailLogin(cleanEmail, password);
+          if (mode === 'signup') {
+            // Create-only sign-up: create the Firebase account, then
+            // immediately sign back out — the user logs in themselves
+            // from the Log in tab (no auto-login on sign-up).
+            await firebaseEmailSignup(cleanEmail, password);
+            await firebaseSignOutUser().catch(() => { /* ignore */ });
+            setEmail(cleanEmail);
+            setPassword('');
+            setNotice('Account created — please log in with your email and password.');
+            setMode('login');
+            return;
+          }
+          const idToken = await firebaseEmailLogin(cleanEmail, password);
           const data = await exchangeFirebaseToken(idToken, role, {
             full_name: name.trim(), country, phone: phone.trim(),
           });
@@ -5162,6 +5182,15 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
           ? { email: cleanEmail, username, full_name: name.trim(), password, role, country, phone: phone.trim() }
           : { email: cleanEmail, password },
       });
+      if (mode === 'signup') {
+        // Create-only sign-up (backend path): account now exists, but do
+        // not log in — send them to the Log in tab to sign in themselves.
+        setEmail(cleanEmail);
+        setPassword('');
+        setNotice('Account created — please log in.');
+        setMode('login');
+        return;
+      }
       onSuccess(
         { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, phone: data.user.phone || '', role: data.user.role, is_admin: !!data.user.is_admin },
         data.access_token,
@@ -5200,6 +5229,16 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
         method: 'POST',
         body: { credential: response.credential, role: roleRef.current },
       });
+      if (mode === 'signup') {
+        // Create-only sign-up: backend account now exists; do not log in.
+        try {
+          const g = (window as unknown as { google?: { accounts?: { id?: { disableAutoSelect?: () => void } } } }).google;
+          g?.accounts?.id?.disableAutoSelect?.();
+        } catch { /* ignore */ }
+        setNotice('Account created — please log in with Google.');
+        setMode('login');
+        return;
+      }
       onSuccess(
         { id: data.user.id, name: data.user.full_name || data.user.username, email: data.user.email, country: data.user.country, phone: data.user.phone || '', role: data.user.role, is_admin: !!data.user.is_admin },
         data.access_token,
@@ -5223,6 +5262,14 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
     setNotice('');
     try {
       const idToken = await firebaseGoogleLogin();
+      if (mode === 'signup') {
+        // Create-only sign-up: Firebase account now exists; sign straight
+        // back out and send them to Log in (profile syncs at real login).
+        await firebaseSignOutUser().catch(() => { /* ignore */ });
+        setNotice('Account created — please log in with Google.');
+        setMode('login');
+        return;
+      }
       const data = await exchangeFirebaseToken(idToken, roleRef.current, {
         full_name: name.trim(), country, phone: phone.trim(),
       });
@@ -5231,6 +5278,11 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
       if (err instanceof ApiError) {
         setError(err.message);
       } else if (err instanceof Error && err.message === '__redirecting__') {
+        // If this redirect began from Sign up, the restore effect will
+        // sign the new Firebase session straight back out (create-only).
+        if (mode === 'signup') {
+          try { sessionStorage.setItem('bidlive-fb-create-only', '1'); } catch { /* ignore */ }
+        }
         setError('Redirecting to Google to finish sign-in…');
       } else {
         setError(firebaseErrorMessage(err));
