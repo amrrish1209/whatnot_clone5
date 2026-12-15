@@ -28,7 +28,11 @@ RUN MIX_ENV=prod \
     JWT_SECRET_KEY=build-time-placeholder \
     mix release
 
-FROM alpine:3.20
+# Runner MUST use the same base image as the builder: the Erlang crypto
+# NIF links OpenSSL symbols from the builder's libcrypto, and a different
+# (older) Alpine in the runner crashes at boot with
+# "EVP_MD_CTX_get_size_ex: symbol not found".
+FROM elixir:1.17-alpine
 
 RUN apk add --no-cache openssl ncurses-libs libstdc++
 

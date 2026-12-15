@@ -14,9 +14,8 @@ defmodule ChatServiceWeb.FastApiWsClient do
     WebSockex.start_link(url, __MODULE__, owner, [])
   end
 
-  @impl true
-  def init(owner), do: {:ok, owner}
-
+  # No init/1 callback in WebSockex: the start_link state (owner pid)
+  # is carried through handle_connect/handle_frame directly.
   @impl true
   def handle_connect(_conn, owner), do: {:ok, owner}
 

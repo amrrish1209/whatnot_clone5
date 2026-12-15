@@ -55,7 +55,7 @@ defmodule ChatServiceWeb.UserSocket do
     if secret == "" do
       {:error, :not_configured}
     else
-      jwk = JOSE.JWK.create(%{"kty" => "oct", "k" => Base.url_encode64(secret, padding: false)})
+      jwk = JOSE.JWK.from_oct(secret)
 
       case JOSE.JWT.verify_strict(jwk, token, ["HS256"]) do
         {true, %JOSE.JWT{fields: claims}, _jwk} ->

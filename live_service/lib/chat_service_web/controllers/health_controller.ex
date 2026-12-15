@@ -1,5 +1,5 @@
 defmodule ChatServiceWeb.HealthController do
-  import Plug.Conn
+  use Phoenix.Controller
 
   def index(conn, _params) do
     conn
