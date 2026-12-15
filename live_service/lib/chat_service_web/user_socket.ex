@@ -16,7 +16,7 @@ defmodule ChatServiceWeb.UserSocket do
   channel "live:*", ChatServiceWeb.LiveChannel
 
   @impl true
-  def connect(params, socket, _connect_info) do
+  def connect(params, socket, connect_info) do
     case verify_token(params["token"]) do
       {:ok, claims} ->
         username =
@@ -33,7 +33,14 @@ defmodule ChatServiceWeb.UserSocket do
          |> assign(:current_user, current_user)
          |> assign(:backend_token, params["token"])}
 
-      _ ->
+      {:error, reason} ->
+        origin =
+          connect_info[:x_headers]
+          |> Kernel.||([])
+          |> Enum.find_value(fn {k, v} -> if to_string(k) == "origin", do: v end)
+
+        require Logger
+        Logger.warning("socket connect rejected: #{inspect(reason)} origin=#{inspect(origin)}")
         :error
     end
   end
