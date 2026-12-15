@@ -19,6 +19,8 @@ services:
         value: auto
       - key: PAYMENTS_CURRENCY
         value: gbp
+      - key: FIREBASE_PROJECT_ID
+        value: whatnot-clone5
       # Replace with your deployed frontend URL after first deploy, e.g.
       # https://whatnot-clone.pages.dev,http://localhost:5174
       - key: CORS_ORIGINS
