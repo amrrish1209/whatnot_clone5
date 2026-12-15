@@ -187,10 +187,16 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Firebase sign-in is not configured on the server",
         )
-    except ValueError:
+    except ValueError as exc:
+        reason = str(exc)
+        detail = (
+            "Could not verify Firebase sign-in (signing keys unreachable) — try again"
+            if reason == "signing-key-unavailable"
+            else f"Invalid or expired Firebase credential: {reason}"
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired Firebase credential",
+            detail=detail,
             headers={"WWW-Authenticate": "Bearer"},
         )
     firebase_uid = str(claims["sub"])
