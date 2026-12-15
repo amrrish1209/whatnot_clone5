@@ -96,6 +96,12 @@ class User(Base):
     phone: Mapped[str] = mapped_column(
         String(30), nullable=False, default="", server_default=""
     )
+    # Firebase Auth user id ("sub" of Firebase ID tokens); null for
+    # password/GIS-only accounts. Set on first Firebase sign-in (linked
+    # by verified email when the account already exists here).
+    firebase_uid: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, unique=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

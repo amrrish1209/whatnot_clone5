@@ -6,9 +6,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.firebase_auth import FirebaseNotConfiguredError, verify_firebase_id_token
 from app.google_auth import verify_google_credential
 from app.models import Role, User
 from app.schemas import (
+    FirebaseLogin,
     GoogleLogin,
     PasswordChange,
     TokenOut,
@@ -84,6 +86,52 @@ def _unique_google_username(db: Session, email: str, full_name: str) -> str:
     return candidate[:80]
 
 
+def _find_or_create_social_user(
+    db: Session,
+    *,
+    uid_column: str,
+    uid: str,
+    email: str,
+    full_name: str,
+    role: Role,
+    conflict_detail: str,
+    country: str = "",
+    phone: str = "",
+) -> User:
+    """Find-or-create the local account for a verified external identity.
+
+    Matches by provider subject id first (``google_sub``/``firebase_uid``),
+    then by email (linking the subject), else creates a new account with
+    a random unknowable password (provider-only sign-in from then on).
+    """
+    column = getattr(User, uid_column)
+    user = db.scalar(select(User).where(column == uid))
+    if user is None:
+        user = db.scalar(select(User).where(func.lower(User.email) == email))
+        if user is not None:
+            if getattr(user, uid_column) and getattr(user, uid_column) != uid:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict_detail)
+            setattr(user, uid_column, uid)
+            db.commit()
+            db.refresh(user)
+    if user is None:
+        full_name = (full_name or email.split("@")[0])[:120]
+        user = User(
+            email=email,
+            username=_unique_google_username(db, email, full_name),
+            full_name=full_name,
+            hashed_password=hash_password(secrets.token_urlsafe(48)),
+            role=role if role in (Role.BUYER, Role.SELLER) else Role.BUYER,
+            country=(country or "")[:80],
+            phone=(phone or "").strip()[:30],
+        )
+        setattr(user, uid_column, uid)
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    return user
+
+
 @router.post("/google", response_model=TokenOut)
 def google_login(payload: GoogleLogin, db: Session = Depends(get_db)):
     """Sign in (or sign up) with a verified Google ID token.
@@ -103,41 +151,62 @@ def google_login(payload: GoogleLogin, db: Session = Depends(get_db)):
         )
     google_sub = str(claims["sub"])
     email = str(claims["email"]).strip().lower()
+    full_name = (
+        str(claims.get("name") or "").strip()
+        or f"{claims.get('given_name') or ''} {claims.get('family_name') or ''}".strip()
+    )
+    user = _find_or_create_social_user(
+        db,
+        uid_column="google_sub",
+        uid=google_sub,
+        email=email,
+        full_name=full_name,
+        role=payload.role,
+        conflict_detail="This email is linked to a different Google account",
+    )
 
-    user = db.scalar(select(User).where(User.google_sub == google_sub))
-    if user is None:
-        user = db.scalar(select(User).where(func.lower(User.email) == email))
-        if user is not None:
-            if user.google_sub and user.google_sub != google_sub:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="This email is linked to a different Google account",
-                )
-            user.google_sub = google_sub
-            db.commit()
-            db.refresh(user)
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
+    return TokenOut(access_token=create_access_token(user), user=UserOut.model_validate(user))
 
-    if user is None:
-        full_name = (
-            str(claims.get("name") or "").strip()
-            or f"{claims.get('given_name') or ''} {claims.get('family_name') or ''}".strip()
-            or email.split("@")[0]
-        )[:120]
-        role = payload.role if payload.role in (Role.BUYER, Role.SELLER) else Role.BUYER
-        user = User(
-            email=email,
-            username=_unique_google_username(db, email, full_name),
-            full_name=full_name,
-            # Random unknowable password: Google-only account.
-            hashed_password=hash_password(secrets.token_urlsafe(48)),
-            role=role,
-            country="",
-            google_sub=google_sub,
+
+@router.post("/firebase", response_model=TokenOut)
+def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
+    """Exchange a Firebase Auth ID token for our session JWT.
+
+    Firebase owns the credential check (email/password or Google
+    provider); we verify the token signature/audience here, sync the
+    local profile (matched by firebase_uid, then email), and issue the
+    same session JWT as every other login — so roles, seller gating and
+    admin suspend stay authoritative in this database.
+    """
+    try:
+        claims = verify_firebase_id_token(payload.id_token)
+    except FirebaseNotConfiguredError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Firebase sign-in is not configured on the server",
         )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Firebase credential",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    firebase_uid = str(claims["sub"])
+    email = str(claims.get("email") or "").strip().lower() or f"{firebase_uid}@firebase.local"
+    full_name = payload.full_name.strip() or str(claims.get("name") or "").strip()
+    user = _find_or_create_social_user(
+        db,
+        uid_column="firebase_uid",
+        uid=firebase_uid,
+        email=email,
+        full_name=full_name,
+        role=payload.role,
+        conflict_detail="This email is linked to a different Firebase account",
+        country=payload.country,
+        phone=payload.phone,
+    )
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
     return TokenOut(access_token=create_access_token(user), user=UserOut.model_validate(user))
