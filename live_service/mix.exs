@@ -34,6 +34,7 @@ defmodule ChatService.MixProject do
   defp deps do
     [
       {:phoenix, "~> 1.7.14"},
+      {:phoenix_html, "~> 4.1"},
       {:bandit, "~> 1.5"},
       {:jason, "~> 1.4"},
       {:jose, "~> 1.11"},
