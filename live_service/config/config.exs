@@ -5,7 +5,11 @@ config :chat_service, ChatServiceWeb.Endpoint,
   adapter: Bandit.PhoenixAdapter,
   http: [ip: {127, 0, 0, 1}, port: 4001],
   secret_key_base: "dev-only-secret-key-base-change-me-in-production-0123456789abcdef",
-  pubsub_server: ChatService.PubSub
+  pubsub_server: ChatService.PubSub,
+  render_errors: [
+    formats: [html: ChatServiceWeb.ErrorHTML, json: ChatServiceWeb.ErrorJSON],
+    layout: false
+  ]
 
 # Shared secret with the FastAPI backend: Phoenix verifies the backend's
 # session JWT (HS256) on socket connect. Dev default matches the
