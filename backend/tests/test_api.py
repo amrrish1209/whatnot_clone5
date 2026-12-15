@@ -242,6 +242,124 @@ def test_google_login_rejects_bad_and_unverified(client, monkeypatch):
     assert r.status_code == 401
 
 
+def _install_fake_admin(admin_id=999999):
+    """Temporarily override require_admin with an in-memory admin user.
+
+    The suite's DB is private to the client fixture, so instead of flipping
+    is_admin on a stored row we substitute the dependency; the real
+    non-admin gating is covered separately without the override.
+    """
+    from app.models import Role, User
+    from app.routers.admin import require_admin
+
+    fake = User(
+        id=admin_id,
+        email="boss@example.com",
+        username="bossadmin",
+        full_name="Boss Admin",
+        hashed_password="unused",
+        role=Role.SELLER,
+        is_admin=True,
+    )
+    app.dependency_overrides[require_admin] = lambda: fake
+    return fake
+
+
+def _remove_fake_admin():
+    from app.routers.admin import require_admin
+
+    app.dependency_overrides.pop(require_admin, None)
+
+
+def test_admin_endpoints_reject_non_admin(client, accounts):
+    buyer_token, _ = accounts["buyer"]
+    seller_token, seller = accounts["seller"]
+    assert client.get("/admin/stats", headers=auth(buyer_token)).status_code == 403
+    assert client.get("/admin/users", headers=auth(seller_token)).status_code == 403
+    r = client.post(f"/admin/users/{seller['id']}/suspend", json={"suspended": True}, headers=auth(buyer_token))
+    assert r.status_code == 403
+    r = client.post(f"/admin/users/{seller['id']}/kyc", json={"status_value": "verified"}, headers=auth(buyer_token))
+    assert r.status_code == 403
+
+
+def test_admin_stats_users_suspend_and_kyc(client):
+    _install_fake_admin()
+    try:
+        # Fresh accounts for deterministic assertions.
+        _, victim = register(client, "victim@example.com", "victim1", "buyer")
+        _, kseller = register(client, "kseller@example.com", "kseller1", "seller")
+
+        # --- stats include the fields the Admin UI cards render ---
+        r = client.get("/admin/stats")
+        assert r.status_code == 200, r.text
+        stats = r.json()
+        for field in ("users", "buyers", "sellers", "admins", "sellers_live",
+                      "buyers_today", "pending_kyc", "streams", "streams_live",
+                      "products", "orders", "gross_sales"):
+            assert field in stats, field
+        assert stats["buyers_today"] >= 1  # victim + suite buyers signed up today
+        assert stats["pending_kyc"] >= 1  # kseller (and suite sellers) start pending
+
+        # --- user summaries carry kyc_status / has_card ---
+        r = client.get("/admin/users?role=seller&status=all")
+        assert r.status_code == 200
+        rows = {u["id"]: u for u in r.json()}
+        assert kseller["id"] in rows
+        assert rows[kseller["id"]]["kyc_status"] == "pending"
+        assert rows[kseller["id"]]["has_card"] is False
+
+        # Pending filter (sellers): only KYC-pending sellers.
+        r = client.get("/admin/users?role=seller&status=pending")
+        assert all(u["kyc_status"] == "pending" for u in r.json())
+        assert kseller["id"] in {u["id"] for u in r.json()}
+
+        # --- Approve KYC ---
+        r = client.post(f"/admin/users/{kseller['id']}/kyc", json={"status_value": "verified"})
+        assert r.status_code == 200, r.text
+        assert r.json()["kyc_status"] == "verified"
+        # KYC on a buyer is rejected; bogus status rejected; unknown user 404.
+        assert client.post(f"/admin/users/{victim['id']}/kyc", json={"status_value": "verified"}).status_code == 400
+        assert client.post(f"/admin/users/{kseller['id']}/kyc", json={"status_value": "maybe"}).status_code == 400
+        assert client.post("/admin/users/99999999/kyc", json={"status_value": "verified"}).status_code == 404
+
+        # Detail endpoint shows the updated KYC status too.
+        r = client.get(f"/admin/users/{kseller['id']}")
+        assert r.status_code == 200 and r.json()["kyc_status"] == "verified"
+
+        # --- Suspend blocks login; Activate restores it ---
+        r = client.post(f"/admin/users/{victim['id']}/suspend", json={"suspended": True})
+        assert r.status_code == 200, r.text
+        assert r.json()["is_active"] is False
+        login = client.post("/auth/login", json={"email": "victim@example.com", "password": "password123"})
+        assert login.status_code == 403
+
+        # Status filters reflect the suspension.
+        r = client.get("/admin/users?role=buyer&status=suspended")
+        assert victim["id"] in {u["id"] for u in r.json()}
+        r = client.get("/admin/users?role=buyer&status=active")
+        assert victim["id"] not in {u["id"] for u in r.json()}
+
+        r = client.post(f"/admin/users/{victim['id']}/suspend", json={"suspended": False})
+        assert r.status_code == 200 and r.json()["is_active"] is True
+        login = client.post("/auth/login", json={"email": "victim@example.com", "password": "password123"})
+        assert login.status_code == 200
+
+        # Unknown user 404.
+        assert client.post("/admin/users/99999999/suspend", json={"suspended": True}).status_code == 404
+    finally:
+        _remove_fake_admin()
+
+
+def test_admin_cannot_suspend_own_account(client):
+    _, victim = register(client, "selfvictim@example.com", "selfvictim", "buyer")
+    _install_fake_admin(admin_id=victim["id"])
+    try:
+        r = client.post(f"/admin/users/{victim['id']}/suspend", json={"suspended": True})
+        assert r.status_code == 400
+    finally:
+        _remove_fake_admin()
+
+
 def test_buyer_cannot_create_stream(client, accounts):
     buyer_token, _ = accounts["buyer"]
     r = client.post(

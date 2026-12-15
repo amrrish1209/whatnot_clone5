@@ -58,6 +58,16 @@ class TokenOut(BaseModel):
     user: UserOut
 
 
+# ---------------------------------------------------------------- admin
+
+class AdminSuspendRequest(BaseModel):
+    suspended: bool
+
+
+class AdminKycRequest(BaseModel):
+    status_value: str = Field(min_length=1, max_length=20)
+
+
 # ---------------------------------------------------------------- streams
 
 
