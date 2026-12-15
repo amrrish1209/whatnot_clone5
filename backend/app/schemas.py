@@ -22,6 +22,11 @@ class UserLogin(BaseModel):
     password: str
 
 
+class GoogleLogin(BaseModel):
+    credential: str  # Google ID token (JWT) from Identity Services
+    role: Role = Role.BUYER  # only used when creating a new account
+
+
 class UserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=120)
     country: str | None = Field(default=None, max_length=80)
