@@ -148,7 +148,7 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 26px 20px; }
 .card { background: #fff; display: grid; gap: 10px; }
 .card-cover {
-  position: relative; width: 100%; aspect-ratio: 16/9.5;
+  position: relative; width: 100%; aspect-ratio: 4/5;
   border: 0; border-radius: 20px; display: block; color: #fff; overflow: hidden;
 }
 .cover-emoji { font-size: 4.4rem; position: absolute; inset: 0; display: grid; place-items: center; filter: drop-shadow(0 12px 20px rgba(0,0,0,.35)); }
@@ -461,7 +461,7 @@ button.avatar { border: 0; padding: 0; }
   .chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
   .chips::-webkit-scrollbar { display: none; }
   .chip { flex: none; }
-  .card-cover { aspect-ratio: 16/10; }
+  .card-cover { aspect-ratio: 4/5; }
   .stage { min-height: 330px; border-radius: 18px; }
   .stage-emoji { font-size: 4.6rem; }
   .chat { height: 190px; }
