@@ -497,11 +497,24 @@ def place_bid(
 @router.get("/products/{product_id}/bids", response_model=list[BidOut])
 def list_bids(product_id: int, db: Session = Depends(get_db)):
     get_product_or_404(db, product_id)
-    return db.scalars(
-        select(Bid)
+    rows = db.execute(
+        select(Bid, User.username)
+        .join(User, Bid.user_id == User.id)
         .where(Bid.product_id == product_id)
         .order_by(Bid.amount.desc(), Bid.created_at.desc())
     ).all()
+    return [
+        BidOut(
+            id=b.id,
+            product_id=b.product_id,
+            stream_id=b.stream_id,
+            user_id=b.user_id,
+            username=uname,
+            amount=b.amount,
+            created_at=b.created_at,
+        )
+        for b, uname in rows
+    ]
 
 
 @router.post("/products/{product_id}/close", response_model=CloseOut)
