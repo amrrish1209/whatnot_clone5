@@ -451,6 +451,31 @@ def test_follows_and_go_live_push(client, monkeypatch):
     assert client.get("/push/status", headers=auth(btok)).json()["registered_devices"] == 0
 
 
+def test_admin_push_diagnostics(client):
+    btok, buyer = register(client, "diag.buyer@example.com", "diagbuyer", "buyer")
+    stok, seller = register(client, "diag.seller@example.com", "diagseller", "seller")
+    assert client.post(f"/follows/{seller['id']}", headers=auth(btok)).status_code == 201
+    assert client.post("/push/tokens", json={"token": "diag-device-token-1"}, headers=auth(btok)).status_code == 201
+
+    # Non-admin cannot read diagnostics.
+    assert client.get(f"/admin/push-diagnostics?user_id={buyer['id']}", headers=auth(btok)).status_code == 403
+
+    _install_fake_admin()
+    try:
+        r = client.get(f"/admin/push-diagnostics?user_id={buyer['id']}")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["user"]["username"] == "diagbuyer"
+        assert [f["seller_id"] for f in body["following"]] == [seller["id"]]
+        assert len(body["push_devices"]) == 1 and body["push_devices"][0]["token_prefix"] == "diag-device-"
+        assert body["follower_count"] == 0
+        r = client.get(f"/admin/push-diagnostics?user_id={seller['id']}")
+        assert r.json()["follower_count"] == 1
+        assert client.get("/admin/push-diagnostics?user_id=99999999").status_code == 404
+    finally:
+        _remove_fake_admin()
+
+
 def test_admin_endpoints_reject_non_admin(client, accounts):
     buyer_token, _ = accounts["buyer"]
     seller_token, seller = accounts["seller"]
