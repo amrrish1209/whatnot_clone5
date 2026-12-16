@@ -18,6 +18,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import {
   AUCTION_SECONDS,
   C,
+  PHOENIX_URL,
   OfferRaw,
   ProductRaw,
   StreamRaw,
@@ -38,6 +39,8 @@ import {
   wsBase,
 } from '../../lib/api';
 import { registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
+import { PhoenixLiveClient } from '../../lib/phoenix';
+import LiveCamera from '../../lib/LiveKitStage';
 
 type ChatMsg = { user: string; text: string; sys?: boolean };
 type BidRow = { user: string; amount: string };
@@ -110,6 +113,11 @@ export default function RoomScreen() {
   const wsRef = useRef<WebSocket | null>(null);
   const userRef = useRef<User | null>(null);
   userRef.current = user;
+  const phoenixClientRef = useRef<PhoenixLiveClient | null>(null);
+  const chatJoinedRef = useRef(false);
+  const liveJoinedRef = useRef(false);
+  const [cameraOn, setCameraOn] = useState(false);
+  const [remoteCamera, setRemoteCamera] = useState(true);
 
   const lot = products[lotIndex] ?? products[0];
   const isOwner = !!user && !!stream && user.role === 'seller' && stream.seller_id === user.id;
@@ -269,6 +277,89 @@ export default function RoomScreen() {
     return () => clearInterval(iv);
   }, [endsAtMs]);
 
+  // Shared room-event handler for BOTH transports (direct FastAPI WS
+  // below and the Phoenix relay): identical payloads, one code path.
+  const handleWsPayload = useCallback((msg: {
+    type?: string;
+    product_id?: number;
+    amount?: string;
+    current_price?: string;
+    remaining_seconds?: number;
+    username?: string;
+    user_id?: number;
+    text?: string;
+    status?: string;
+    mode?: string;
+    messages?: { username?: string; user?: string; text?: string }[];
+    detail?: string;
+  }) => {
+    if (msg.type === 'stage:mode' || msg.type === 'stage_mode') {
+      setRemoteCamera(msg.mode === 'camera');
+      return;
+    }
+    if (msg.type === 'chat_history' && Array.isArray(msg.messages)) {
+      setChat(
+        msg.messages
+          .map((m) => ({ user: m.username || m.user || 'anon', text: m.text || '' }))
+          .filter((m) => m.text && !blockedRef.current.includes(m.user))
+          .slice(-60),
+      );
+      return;
+    }
+    if (msg.type === 'chat') {
+      if (msg.username && blockedRef.current.includes(msg.username)) return;
+      setChat((prev) => [...prev.slice(-60), { user: msg.username || `user-${msg.user_id}`, text: msg.text ?? '' }]);
+      return;
+    }
+    if (typeof msg.remaining_seconds === 'number') {
+      setEndsAtMs(Date.now() + msg.remaining_seconds * 1000);
+    }
+    if (msg.type === 'item:pinned' || msg.type === 'item_pinned') {
+      const pid = msg.product_id;
+      if (pid !== undefined) {
+        setProducts((prev) => {
+          const idx = prev.findIndex((p) => p.id === pid);
+          if (idx >= 0) setLotIndex(idx);
+          return prev;
+        });
+      }
+      void loadProductsOnly();
+    }
+    if (msg.type === 'store:updated') {
+      void loadProductsOnly();
+    }
+    if (msg.type === 'auction_started' || msg.type === 'auction:started' || msg.type === 'bid_placed' || msg.type === 'bid:placed') {
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === msg.product_id
+            ? { ...p, status: 'live', current_price: msg.current_price ?? msg.amount ?? p.current_price }
+            : p,
+        ),
+      );
+      if (msg.type === 'bid_placed' || msg.type === 'bid:placed') {
+        setBids((prev) => [
+          { user: msg.username || `user-${msg.user_id}`, amount: msg.amount ?? '0' },
+          ...prev,
+        ]);
+      }
+    }
+    if (msg.type === 'auction_ended' || msg.type === 'auction:ended') {
+      setEndsAtMs(null);
+      setRemaining(0);
+      setProducts((prev) => {
+        const next = prev.map((p) =>
+          p.id === msg.product_id
+            ? { ...p, status: msg.status ?? p.status, current_price: msg.amount ?? p.current_price }
+            : p,
+        );
+        const soldIdx = next.findIndex((p) => p.id === msg.product_id);
+        const upcoming = next.findIndex((p, i) => i > soldIdx && p.status !== 'sold' && p.status !== 'unsold');
+        if (upcoming >= 0) setLotIndex(upcoming);
+        return next;
+      });
+    }
+  }, [loadProductsOnly]);
+
   // Live WebSocket: chat, bids, pin countdown, anti-sniping, settlement.
   useEffect(() => {
     if (!token) return;
@@ -295,6 +386,12 @@ export default function RoomScreen() {
             detail?: string;
             messages?: { username?: string; user?: string; text?: string }[];
           };
+          // Phoenix relay already delivered this frame — don't double-process.
+          if (liveJoinedRef.current) return;
+          if (msg.type === 'stage:mode' || msg.type === 'stage_mode') {
+            setRemoteCamera((msg as { mode?: string }).mode === 'camera');
+            return;
+          }
           if (msg.type === 'error') {
             setNotice(msg.detail || 'Something went wrong');
             return;
@@ -377,7 +474,64 @@ export default function RoomScreen() {
     };
   }, [streamId, token, loadProductsOnly]);
 
+  // Phoenix Live Service: one socket for chat (native Phoenix topic)
+  // and the auction relay (live topic <-> FastAPI engine). When both
+  // topics join, sends go via Phoenix first and direct-socket copies
+  // are ignored above; otherwise everything falls back to the direct
+  // FastAPI socket exactly as before.
+  useEffect(() => {
+    if (!token) return;
+    const chatTopic = `chat:${streamId}`;
+    const liveTopic = `live:${streamId}`;
+    const client = new PhoenixLiveClient(PHOENIX_URL, token, {
+      onEvent: (topic, event, payload) => {
+        if (topic === chatTopic && event === 'new_msg') {
+          const text = ((payload.body as string) || '').trim();
+          if (!text) return;
+          const from = (payload.username as string) || 'Guest';
+          if (blockedRef.current.includes(from)) return;
+          setChat((prev) => [...prev.slice(-60), { user: from, text }]);
+        } else if (topic === liveTopic) {
+          handleWsPayload({
+            ...(payload as Record<string, unknown>),
+            type: ((payload as { type?: string }).type as string) || event,
+          } as never);
+        }
+      },
+      onJoinStatus: (topic, joined) => {
+        if (topic === chatTopic) chatJoinedRef.current = joined;
+        else if (topic === liveTopic) liveJoinedRef.current = joined;
+      },
+      onError: (topic, reason) => {
+        if (topic === chatTopic && reason === 'slow_down') {
+          setNotice('Slow down — chat again in a second.');
+        }
+      },
+    });
+    client.join(chatTopic, { display_name: userRef.current?.full_name || userRef.current?.username || 'Guest' });
+    client.join(liveTopic, {});
+    phoenixClientRef.current = client;
+    client.connect();
+    return () => {
+      chatJoinedRef.current = false;
+      liveJoinedRef.current = false;
+      if (phoenixClientRef.current === client) phoenixClientRef.current = null;
+      client.close();
+    };
+  }, [streamId, token, handleWsPayload]);
+
   const sendWs = (payload: unknown): boolean => {
+    // Phoenix live relay first when joined (same FastAPI message,
+    // forwarded by Phoenix over its per-viewer FastAPI socket);
+    // otherwise the direct FastAPI socket, exactly as before.
+    if (
+      liveJoinedRef.current &&
+      phoenixClientRef.current?.sendTo(`live:${streamId}`, 'cmd', {
+        payload: payload as Record<string, unknown>,
+      })
+    ) {
+      return true;
+    }
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
       return true;
@@ -612,6 +766,13 @@ export default function RoomScreen() {
       router.push('/account' as Href);
       return;
     }
+    if (
+      chatJoinedRef.current &&
+      phoenixClientRef.current?.sendTo(`chat:${streamId}`, 'new_msg', { body: text })
+    ) {
+      setChatText('');
+      return;
+    }
     if (!sendWs({ type: 'chat', text })) {
       setChat((prev) => [...prev.slice(-60), { user: user.full_name || user.username, text }]);
     }
@@ -666,13 +827,20 @@ export default function RoomScreen() {
     <View style={styles.flex}>
       {/* Fullscreen stage */}
       <View style={styles.stageFill}>
-        {lot ? (
-          <LotVisual key={lot.id} product={lot} />
-        ) : (
-          <View style={[styles.stageEmojiWrap, { backgroundColor: colorFor(stream.id) }]}>
-            <Text style={styles.stageEmoji}>{emojiFor(stream.category)}</Text>
-          </View>
-        )}
+        <LiveCamera
+          streamId={streamId}
+          apiToken={token}
+          isPublisher={isOwner}
+          enabled={isOwner ? cameraOn : stream.status === 'live' && remoteCamera}
+        >
+          {lot ? (
+            <LotVisual key={lot.id} product={lot} />
+          ) : (
+            <View style={[styles.stageEmojiWrap, { backgroundColor: colorFor(stream.id) }]}>
+              <Text style={styles.stageEmoji}>{emojiFor(stream.category)}</Text>
+            </View>
+          )}
+        </LiveCamera>
         <View style={styles.stageShade} pointerEvents="none" />
       </View>
 
@@ -793,6 +961,16 @@ export default function RoomScreen() {
               <View style={{ flex: 1 }} />
               <Text style={styles.dockTimer}>{lotIsLive && remaining !== null ? fmtTime(Math.ceil(remaining)) : (lot?.status || '').toUpperCase()}</Text>
             </View>
+            <Pressable
+              style={styles.camToggle}
+              onPress={() => {
+                const next = !cameraOn;
+                setCameraOn(next);
+                sendWs({ type: 'stage_mode', mode: next ? 'camera' : 'product' });
+              }}
+            >
+              <Text style={styles.camToggleText}>{cameraOn ? '🎥 Camera ON — tap to show product' : '🎥 Camera OFF — tap to show yourself'}</Text>
+            </Pressable>
             {lot ? (
               <Text style={styles.dockTitle} numberOfLines={1}>
                 {lot.title} · {money(lot.current_price)}
@@ -1316,6 +1494,8 @@ const styles = StyleSheet.create({
   flashStartText: { color: '#111111', fontWeight: '900', fontSize: 14 },
   simRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   simLabel: { color: '#ffffff', fontWeight: '700', flex: 1 },
+  camToggle: { borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)', borderRadius: 999, paddingVertical: 10, alignItems: 'center' },
+  camToggleText: { color: '#ffffff', fontWeight: '700', fontSize: 13 },
   offerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 12, padding: 10 },
   offerText: { color: '#ffffff', fontWeight: '700', flex: 1 },
   offerAccept: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },

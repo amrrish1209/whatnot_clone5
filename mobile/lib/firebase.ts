@@ -1,0 +1,139 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  initializeAuth,
+  signInWithEmailAndPassword,
+  signOut,
+  type Auth,
+} from 'firebase/auth';
+import * as AuthSession from 'expo-auth-session';
+
+import { User, apiJson } from './api';
+
+/**
+ * Firebase Auth for the Expo app (email/password + Google), mirroring
+ * the web app: Firebase checks the credential, the backend verifies
+ * the ID token at POST /auth/firebase and issues our session JWT, so
+ * roles/admin/suspend stay authoritative in our database.
+ *
+ * Config comes from EXPO_PUBLIC_FIREBASE_* (set in eas.json build
+ * profiles; the values are the project's public web config). When not
+ * configured, FIREBASE_CONFIGURED is false and the app uses the
+ * backend email login exactly as before.
+ */
+const config = {
+  apiKey: (process.env.EXPO_PUBLIC_FIREBASE_API_KEY || '').trim(),
+  authDomain: (process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || '').trim(),
+  projectId: (process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID || '').trim(),
+  appId: (process.env.EXPO_PUBLIC_FIREBASE_APP_ID || '').trim(),
+};
+
+export const FIREBASE_CONFIGURED = Boolean(config.apiKey && config.projectId && config.appId);
+
+/** Google Web OAuth client ID (EXPO_PUBLIC_GOOGLE_CLIENT_ID). The
+ *  Google button only appears when this is set (EAS env). */
+export const GOOGLE_WEB_CLIENT_ID = (process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || '').trim();
+
+let app: FirebaseApp | null = null;
+let auth: Auth | null = null;
+
+function ensureAuth(): Auth {
+  if (!FIREBASE_CONFIGURED) throw new Error('Firebase is not configured');
+  if (!app) app = getApps()[0] ?? initializeApp(config);
+  if (!auth) {
+    try {
+      // The RN entry of firebase/auth exports getReactNativePersistence
+      // at runtime (the web types used by tsc don't declare it).
+      let persistence: unknown;
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const rnAuth = require('firebase/auth') as { getReactNativePersistence?: (s: typeof AsyncStorage) => unknown };
+        persistence = rnAuth.getReactNativePersistence?.(AsyncStorage);
+      } catch {
+        persistence = undefined;
+      }
+      auth = initializeAuth(app, persistence ? { persistence: persistence as never } : undefined);
+    } catch {
+      auth = getAuth(app);
+    }
+  }
+  return auth;
+}
+
+export async function firebaseEmailLogin(email: string, password: string): Promise<string> {
+  const cred = await signInWithEmailAndPassword(ensureAuth(), email.trim().toLowerCase(), password);
+  return cred.user.getIdToken();
+}
+
+export async function firebaseEmailSignup(email: string, password: string): Promise<string> {
+  const cred = await createUserWithEmailAndPassword(ensureAuth(), email.trim().toLowerCase(), password);
+  return cred.user.getIdToken();
+}
+
+export async function firebaseSignOut(): Promise<void> {
+  if (!FIREBASE_CONFIGURED || !auth) return;
+  await signOut(auth).catch(() => {});
+}
+
+/** Exchange a verified Firebase ID token for our backend session JWT. */
+export async function exchangeFirebaseToken(
+  idToken: string,
+  profile?: { role?: 'buyer' | 'seller'; full_name?: string; country?: string },
+): Promise<{ access_token: string; user: User }> {
+  return apiJson<{ access_token: string; user: User }>('/auth/firebase', {
+    method: 'POST',
+    body: {
+      id_token: idToken,
+      role: profile?.role || 'buyer',
+      full_name: profile?.full_name || '',
+      country: profile?.country || '',
+    },
+  });
+}
+
+/**
+ * Google sign-in via the OAuth implicit flow: returns a Google ID
+ * token to exchange at /auth/firebase (which links by uid/email).
+ * Requires EXPO_PUBLIC_GOOGLE_CLIENT_ID (Web OAuth client).
+ */
+export async function googleIdToken(): Promise<string> {
+  if (!GOOGLE_WEB_CLIENT_ID) throw new Error('Google sign-in is not configured yet.');
+  const redirectUri = AuthSession.makeRedirectUri({ scheme: 'whatnotclone' });
+  const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const request = new AuthSession.AuthRequest({
+    clientId: GOOGLE_WEB_CLIENT_ID,
+    redirectUri,
+    responseType: AuthSession.ResponseType.IdToken,
+    scopes: ['openid', 'email', 'profile'],
+    extraParams: { prompt: 'select_account', nonce },
+  });
+  const result = await request.promptAsync({
+    authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+  });
+  if (result.type !== 'success') throw new Error('Google sign-in was cancelled.');
+  const idToken = (result.params as Record<string, string> | undefined)?.id_token;
+  if (!idToken) throw new Error('Google did not return an ID token — try again.');
+  return idToken;
+}
+
+/** Friendly message for Firebase auth errors (mirrors the web app). */
+export function firebaseErrorMessage(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/invalid-email': return 'Please enter a valid email address.';
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+      return 'Invalid email or password.';
+    case 'auth/email-already-in-use': return 'An account with that email already exists — try Log in.';
+    case 'auth/weak-password': return 'Password should be at least 8 characters.';
+    case 'auth/network-request-failed': return 'Network problem reaching Firebase — check your connection and try again.';
+    case 'auth/too-many-requests': return 'Too many attempts — please wait a minute and try again.';
+    case 'auth/operation-not-allowed': return 'This sign-in method is not enabled yet (enable it in Firebase Authentication).';
+    default:
+      if (err instanceof Error && err.message) return err.message;
+      return 'Sign-in failed — please try again.';
+  }
+}
