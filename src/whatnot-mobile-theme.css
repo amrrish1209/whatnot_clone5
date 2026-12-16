@@ -421,6 +421,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
   padding: 10px 18px; font-weight: 800; flex: none;
 }
 .dm-send:disabled { opacity: 0.45; }
+.btn:disabled { opacity: 0.55; }
 
 /* Inbox (top-bar chat icon) — dark full screen like the real app */
 .inbox-screen {
