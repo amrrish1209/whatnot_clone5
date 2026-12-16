@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
   C,
@@ -55,6 +56,17 @@ export default function HomeScreen() {
 
   const load = useCallback(async () => {
     try {
+      // Category hand-off from the Categories tab: land on Home with
+      // that category already selected.
+      try {
+        const pending = await AsyncStorage.getItem('expo-home-category');
+        if (pending) {
+          setCategory(pending);
+          await AsyncStorage.removeItem('expo-home-category');
+        }
+      } catch {
+        // no pending category
+      }
       setRooms(await fetchFeed());
       setError('');
     } catch {
