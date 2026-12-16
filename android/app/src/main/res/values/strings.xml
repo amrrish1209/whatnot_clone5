@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Whatnot Clone</string>
+    <string name="title_activity_main">Whatnot Clone</string>
+    <string name="package_name">com.whatnotclone.app</string>
+    <string name="custom_url_scheme">com.whatnotclone.app</string>
+</resources>
