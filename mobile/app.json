@@ -7,7 +7,7 @@
     "icon": "./assets/icon.png",
     "scheme": "whatnotclone",
     "updates": {
-      "url": "https://u.expo.dev/b77cf8cb-40d0-4cdc-81e8-f859fed24ffd",
+      "url": "https://u.expo.dev/9fc5f378-a93f-49b8-babd-084db3fe0ce5",
       "fallbackToCacheTimeout": 0
     },
     "runtimeVersion": {
@@ -56,9 +56,9 @@
         }
       },
       "eas": {
-        "projectId": "b77cf8cb-40d0-4cdc-81e8-f859fed24ffd"
+        "projectId": "9fc5f378-a93f-49b8-babd-084db3fe0ce5"
       }
     },
-    "owner": "amrrish"
+    "owner": "amrrishroshans-team"
   }
 }
