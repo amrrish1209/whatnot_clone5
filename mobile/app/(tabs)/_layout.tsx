@@ -4,21 +4,10 @@ import { Alert, Text, View } from 'react-native';
 import { loadSession } from '../../lib/api';
 
 function icon(emoji: string) {
-  return function TabIcon({ color, size, focused }: any) {
-    // Active tab turns yellow (yellow circle behind the icon), like the
-    // selected state in the real app.
-    return (
-      <View
-        style={{
-          backgroundColor: focused ? '#ffe414' : 'transparent',
-          borderRadius: (size + 10) / 2,
-          paddingHorizontal: focused ? 10 : 2,
-          paddingVertical: focused ? 3 : 1,
-        }}
-      >
-        <Text style={{ fontSize: size, color }}>{emoji}</Text>
-      </View>
-    );
+  return function TabIcon({ color, size }: any) {
+    // No yellow highlight on the active tab — tapping a tab just opens
+    // its page (active state is shown by the normal tint colour only).
+    return <Text style={{ fontSize: size, color }}>{emoji}</Text>;
   };
 }
 
