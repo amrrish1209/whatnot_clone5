@@ -268,6 +268,7 @@ class BidOut(BaseModel):
     product_id: int
     stream_id: int
     user_id: int
+    username: str | None = None
     amount: Decimal
     created_at: datetime
 

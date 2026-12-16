@@ -43,7 +43,7 @@ import { PhoenixLiveClient } from '../../lib/phoenix';
 import LiveCamera from '../../lib/LiveKitStage';
 
 type ChatMsg = { user: string; text: string; sys?: boolean };
-type BidRow = { user: string; amount: string };
+type BidRow = { user: string; amount: string; userId?: number };
 
 /** Auto-playing product video, fullscreen. */
 function LotVideo({ source }: { source: string }) {
@@ -77,6 +77,14 @@ export default function RoomScreen() {
   const [products, setProducts] = useState<ProductRaw[]>([]);
   const [lotIndex, setLotIndex] = useState(0);
   const [bids, setBids] = useState<BidRow[]>([]);
+  // Transient winner announcement shown to BOTH sides when a lot ends:
+  // seller sees the buyer name, the winning buyer sees "You won!".
+  const [winBanner, setWinBanner] = useState<{
+    productId: number;
+    winnerId: number | null;
+    winnerName: string | null;
+    amount: string;
+  } | null>(null);
   const [chat, setChat] = useState<ChatMsg[]>([]);
   const [chatText, setChatText] = useState('');
   const [customBid, setCustomBid] = useState('');
@@ -131,11 +139,12 @@ export default function RoomScreen() {
 
   const loadBids = useCallback(async (productId: number, me: User | null) => {
     try {
-      const rows = await apiJson<{ user_id: number; amount: string }[]>(`/products/${productId}/bids`);
+      const rows = await apiJson<{ user_id: number; amount: string; username?: string | null }[]>(`/products/${productId}/bids`);
       setBids(
         rows.map((b) => ({
-          user: me && b.user_id === me.id ? me.full_name || me.username : `user-${b.user_id}`,
+          user: me && b.user_id === me.id ? me.full_name || me.username : b.username || `user-${b.user_id}`,
           amount: b.amount,
+          userId: b.user_id,
         })),
       );
     } catch {
@@ -275,6 +284,13 @@ export default function RoomScreen() {
     return () => clearInterval(iv);
   }, [simOn]);
 
+  // Winner banner auto-dismisses after a few seconds.
+  useEffect(() => {
+    if (!winBanner) return;
+    const t = setTimeout(() => setWinBanner(null), 9000);
+    return () => clearTimeout(t);
+  }, [winBanner]);
+
   // Countdown ticker driven by server remaining_seconds values.
   useEffect(() => {
     if (endsAtMs === null) return;
@@ -296,6 +312,8 @@ export default function RoomScreen() {
     user_id?: number;
     text?: string;
     status?: string;
+    winner_id?: number | null;
+    winner_username?: string | null;
     mode?: string;
     messages?: { username?: string; user?: string; text?: string }[];
     detail?: string;
@@ -345,7 +363,7 @@ export default function RoomScreen() {
       );
       if (msg.type === 'bid_placed' || msg.type === 'bid:placed') {
         setBids((prev) => [
-          { user: msg.username || `user-${msg.user_id}`, amount: msg.amount ?? '0' },
+          { user: msg.username || `user-${msg.user_id}`, amount: msg.amount ?? '0', userId: msg.user_id },
           ...prev,
         ]);
       }
@@ -353,6 +371,14 @@ export default function RoomScreen() {
     if (msg.type === 'auction_ended' || msg.type === 'auction:ended') {
       setEndsAtMs(null);
       setRemaining(0);
+      if (msg.product_id != null && (msg.winner_id != null || msg.status === 'sold')) {
+        setWinBanner({
+          productId: msg.product_id,
+          winnerId: msg.winner_id ?? null,
+          winnerName: msg.winner_username ?? null,
+          amount: String(msg.amount ?? ''),
+        });
+      }
       setProducts((prev) => {
         const next = prev.map((p) =>
           p.id === msg.product_id
@@ -390,6 +416,7 @@ export default function RoomScreen() {
             text?: string;
             status?: string;
             winner_id?: number | null;
+            winner_username?: string | null;
             detail?: string;
             messages?: { username?: string; user?: string; text?: string }[];
           };
@@ -444,7 +471,7 @@ export default function RoomScreen() {
             );
             if (msg.type === 'bid_placed' || msg.type === 'bid:placed') {
               setBids((prev) => [
-                { user: msg.username || `user-${msg.user_id}`, amount: msg.amount ?? '0' },
+                { user: msg.username || `user-${msg.user_id}`, amount: msg.amount ?? '0', userId: msg.user_id },
                 ...prev,
               ]);
             }
@@ -452,6 +479,14 @@ export default function RoomScreen() {
           if (msg.type === 'auction_ended' || msg.type === 'auction:ended') {
             setEndsAtMs(null);
             setRemaining(0);
+            if (msg.product_id != null && (msg.winner_id != null || msg.status === 'sold')) {
+              setWinBanner({
+                productId: msg.product_id,
+                winnerId: msg.winner_id ?? null,
+                winnerName: msg.winner_username ?? null,
+                amount: String(msg.amount ?? ''),
+              });
+            }
             setProducts((prev) => {
               const next = prev.map((p) =>
                 p.id === msg.product_id
@@ -758,6 +793,23 @@ export default function RoomScreen() {
       router.push('/account' as Href);
       return;
     }
+    // Sellers can never bid on their own items (backend also rejects
+    // with 403) — even while a buyer is leading.
+    if (isOwner) {
+      setNotice('Sellers cannot bid on their own items');
+      return;
+    }
+    // Already leading: bidding again would only raise your own price.
+    // (UI buttons are also disabled in this state — this is the backstop
+    // for the custom-bid input submit.)
+    const top = bids[0];
+    const topIsMe =
+      !!top &&
+      (top.userId != null ? top.userId === user.id : top.user === (user.full_name || user.username));
+    if (topIsMe) {
+      setNotice("You're already the highest bidder");
+      return;
+    }
     const custom = Number(customBid);
     if (customBid && (!custom || custom < minBid)) {
       setNotice(`Minimum bid is ${money(minBid)}`);
@@ -818,6 +870,20 @@ export default function RoomScreen() {
 
   const sold = lot ? lot.status === 'sold' || lot.status === 'unsold' : false;
   const lotIsLive = lot?.status === 'live';
+  const topIsMe =
+    !!user &&
+    !!bids[0] &&
+    (bids[0].userId != null ? bids[0].userId === user.id : bids[0].user === (user.full_name || user.username));
+  const iWon = sold && lot?.status === 'sold' && topIsMe;
+  const iAmWinning = !sold && !!lotIsLive && topIsMe;
+  const winBannerText = (() => {
+    if (!winBanner) return '';
+    const amt = winBanner.amount || products.find((p) => p.id === winBanner.productId)?.current_price || '';
+    if (!isOwner && user && winBanner.winnerId != null && winBanner.winnerId === user.id) {
+      return `🎉 You won for ${money(amt)}!`;
+    }
+    return `🎉 Sold to ${winBanner.winnerName ?? 'the high bidder'} for ${money(amt)}`;
+  })();
   const waitingHost = !lot || lot.status === 'queued';
   const sName = sellerNameOf(stream);
   const showStartLabel = stream.started_at
@@ -918,6 +984,13 @@ export default function RoomScreen() {
         </View>
       ) : null}
 
+      {/* Winner announcement: seller sees buyer name, winning buyer sees "You won!" */}
+      {winBanner ? (
+        <View style={styles.winBanner} pointerEvents="none">
+          <Text style={styles.winBannerText} numberOfLines={2}>{winBannerText}</Text>
+        </View>
+      ) : null}
+
       {/* Right rail */}
       <View style={styles.rail}>
         <Pressable style={styles.railBtn} onPress={shareShow}>
@@ -997,6 +1070,11 @@ export default function RoomScreen() {
             {lot ? (
               <Text style={styles.dockTitle} numberOfLines={1}>
                 {lot.title} · {money(lot.current_price)}
+              </Text>
+            ) : null}
+            {sold && lot?.status === 'sold' ? (
+              <Text style={styles.dockSold}>
+                🎉 Sold to {bids[0]?.user ?? 'the high bidder'} for {money(lot.current_price)}
               </Text>
             ) : null}
             <View style={styles.dockRow}>
@@ -1148,17 +1226,25 @@ export default function RoomScreen() {
                 ) : sold ? (
                   <Text style={styles.dockSold}>
                     {lot.status === 'sold'
-                      ? `🎉 Sold to ${bids[0]?.user ?? 'the high bidder'} for ${money(lot.current_price)}`
+                      ? iWon
+                        ? `🎉 You won this item for ${money(lot.current_price)}!`
+                        : `🎉 Sold to ${bids[0]?.user ?? 'the high bidder'} for ${money(lot.current_price)}`
                       : 'Auction ended — no winning bid.'}
                   </Text>
                 ) : lotIsLive ? (
                   <>
+                    {iAmWinning ? <Text style={styles.dockSold}>🏆 You're the high bidder!</Text> : null}
                     <View style={styles.dockRow}>
-                      <Pressable style={styles.bidBtn} onPress={handleBid}>
-                        <Text style={styles.bidBtnText}>Bid {money(minBid)}</Text>
+                      <Pressable
+                        style={[styles.bidBtn, iAmWinning && styles.bidBtnDisabled]}
+                        disabled={iAmWinning}
+                        onPress={handleBid}
+                      >
+                        <Text style={styles.bidBtnText}>{iAmWinning ? '🏆 Winning' : `Bid ${money(minBid)}`}</Text>
                       </Pressable>
                       <TextInput
-                        style={styles.dockInput}
+                        style={[styles.dockInput, iAmWinning && styles.bidBtnDisabled]}
+                        editable={!iAmWinning}
                         keyboardType="numeric"
                         placeholder={`£${minBid}+`}
                         placeholderTextColor="#aaaaaa"
@@ -1167,7 +1253,11 @@ export default function RoomScreen() {
                         returnKeyType="go"
                         onSubmitEditing={handleBid}
                       />
-                      <Pressable style={styles.ghostBtnDark} onPress={handleBid}>
+                      <Pressable
+                        style={[styles.ghostBtnDark, iAmWinning && styles.bidBtnDisabled]}
+                        disabled={iAmWinning}
+                        onPress={handleBid}
+                      >
                         <Text style={styles.ghostBtnDarkText}>Place bid</Text>
                       </Pressable>
                     </View>
@@ -1508,10 +1598,13 @@ const styles = StyleSheet.create({
   dockTimer: { color: '#ffffff', backgroundColor: 'rgba(255,255,255,0.16)', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, fontWeight: '900', fontSize: 14, overflow: 'hidden' },
   dockTimerUrgent: { color: '#ff5c5c' },
   dockSold: { color: '#ffe414', fontWeight: '800' },
+  winBanner: { position: 'absolute', top: 88, left: 16, right: 16, alignItems: 'center' },
+  winBannerText: { backgroundColor: '#ffe414', color: '#111111', borderWidth: 1.5, borderColor: '#111111', borderRadius: 999, paddingHorizontal: 18, paddingVertical: 10, fontWeight: '900', fontSize: 15, textAlign: 'center', overflow: 'hidden' },
   dockWaiting: { color: '#dddddd', fontWeight: '600' },
   dockRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
   bidBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 22, justifyContent: 'center', paddingVertical: 12 },
   bidBtnText: { color: '#111111', fontWeight: '900', fontSize: 15 },
+  bidBtnDisabled: { opacity: 0.45 },
   buyBtn: { backgroundColor: '#111111', borderWidth: 1.5, borderColor: C.yellow, borderRadius: 999, paddingVertical: 11, alignItems: 'center' },
   buyBtnText: { color: '#ffe414', fontWeight: '800' },
   dockInput: { flex: 1, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 11, color: '#ffffff' },
