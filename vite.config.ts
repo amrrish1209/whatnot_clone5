@@ -3,6 +3,11 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  server: {
+    // Capacitor copies build output into android/ on sync; watching it
+    // crashes the dev server on Windows (EBUSY file locks).
+    watch: { ignored: ['**/android/**'] },
+  },
   plugins: [
     react(),
     VitePWA({
