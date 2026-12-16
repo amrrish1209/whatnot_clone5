@@ -41,6 +41,8 @@ export default function RootLayout() {
         <Stack.Screen name="seller/prelive" options={{ title: 'Pre-live check' }} />
         <Stack.Screen name="seller/shipping" options={{ title: 'Shipping profiles' }} />
         <Stack.Screen name="seller/rehearsal" options={{ title: 'Rehearsal' }} />
+        <Stack.Screen name="seller/listing-success" options={{ title: 'Listing created' }} />
+        <Stack.Screen name="seller/show-success" options={{ title: 'Show scheduled' }} />
         <Stack.Screen name="shop/[sellerId]" options={{ title: 'Seller shop' }} />
         <Stack.Screen name="admin" options={{ title: 'Admin Console' }} />
         <Stack.Screen name="sell-menu" options={{ presentation: 'modal', headerShown: false, animation: 'slide_from_bottom' }} />
