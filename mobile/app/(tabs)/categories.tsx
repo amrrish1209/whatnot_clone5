@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
   C,
@@ -66,6 +67,23 @@ export default function CategoriesScreen() {
     ),
   );
 
+  // Tapping a category card goes to Home with that category selected,
+  // showing its live shows there (like the PWA Categories flow).
+  const openCategory = async (c: string) => {
+    try {
+      await AsyncStorage.setItem('expo-home-category', c);
+    } catch {
+      // fall back to local filter below
+    }
+    setCategory(c);
+    router.replace('/' as Href);
+  };
+
+  const trending = [...rooms]
+    .filter((r) => r.stream.status === 'live')
+    .sort((a, b) => (b.stream.viewer_count || 0) - (a.stream.viewer_count || 0))
+    .slice(0, 6);
+
   if (loading) {
     return (
       <View style={styles.center}>
@@ -94,6 +112,34 @@ export default function CategoriesScreen() {
           </Pressable>
         ))}
       </View>
+
+      {trending.length > 0 ? (
+        <>
+          <Text style={styles.h2}>🔥 Trending now</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.trendRow}>
+            {trending.map(({ stream, products }) => {
+              const lot = products[0];
+              return (
+                <Pressable key={stream.id} style={styles.trendCard} onPress={() => router.push(`/room/${stream.id}` as Href)}>
+                  <View style={[styles.trendCover, { backgroundColor: colorFor(stream.id) }]}>
+                    {lot?.image_url ? (
+                      <Image source={{ uri: mediaSrc(lot.image_url) }} style={styles.thumbImg} resizeMode="cover" />
+                    ) : (
+                      <Text style={styles.thumbEmoji}>{emojiFor(stream.category, lot?.title)}</Text>
+                    )}
+                    <View style={styles.livePill}>
+                      <Text style={styles.livePillText}>● LIVE · {stream.viewer_count || 0}</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.roomTitle} numberOfLines={1}>{stream.title}</Text>
+                  <Text style={styles.roomSub} numberOfLines={1}>{sellerNameOf(stream)}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </>
+      ) : null}
+
       <View style={styles.grid}>
         {sortedCats.map((c) => {
           const n = countFor(c);
@@ -101,7 +147,7 @@ export default function CategoriesScreen() {
             <Pressable
               key={c}
               style={[styles.tile, category === c && styles.tileActive]}
-              onPress={() => setCategory(category === c ? 'All' : c)}
+              onPress={() => void openCategory(c)}
             >
               <Text style={styles.tileEmoji}>{emojiFor(c)}</Text>
               <Text style={styles.tileLabel} numberOfLines={1}>{c}</Text>
@@ -167,6 +213,9 @@ const styles = StyleSheet.create({
   sortChipActive: { backgroundColor: '#111111' },
   sortChipText: { color: '#333333', fontWeight: '700', fontSize: 13 },
   sortChipTextActive: { color: '#fff' },
+  trendRow: { gap: 12, paddingBottom: 4 },
+  trendCard: { width: 150 },
+  trendCover: { height: 96, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   rooms: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   roomCard: { width: '47%', marginBottom: 16 },
   thumb: { aspectRatio: 4 / 4.6, borderRadius: 16, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
