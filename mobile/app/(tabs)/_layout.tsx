@@ -44,8 +44,10 @@ export default function TabsLayout() {
         headerTitleStyle: { fontWeight: '800' },
       }}
     >
-      <Tabs.Screen name="index" options={{ title: 'Home', headerTitle: 'whatnot', tabBarIcon: icon('🏠') }} />
-      <Tabs.Screen name="categories" options={{ title: 'Categories', headerTitle: 'Categories', tabBarIcon: icon('🔍') }} />
+      {/* No wordmark/title header on Home/Categories — those pages start
+          directly with their search + chat row, like the real app. */}
+      <Tabs.Screen name="index" options={{ title: 'Home', headerShown: false, tabBarIcon: icon('🏠') }} />
+      <Tabs.Screen name="categories" options={{ title: 'Categories', headerShown: false, tabBarIcon: icon('🔍') }} />
       <Tabs.Screen
         name="sell"
         options={{ title: 'Sell', tabBarIcon: sellIcon }}

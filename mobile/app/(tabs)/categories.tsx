@@ -6,19 +6,24 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   C,
   CATEGORIES,
+  Conversation,
   FeedRoom,
+  apiJson,
   categoryMatches,
   colorFor,
   emojiFor,
   fetchFeed,
+  loadSession,
   mediaSrc,
   money,
   sellerNameOf,
@@ -26,10 +31,14 @@ import {
 
 export default function CategoriesScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [rooms, setRooms] = useState<FeedRoom[]>([]);
   const [category, setCategory] = useState('All');
   const [sortTab, setSortTab] = useState<'recommended' | 'popular' | 'az'>('recommended');
   const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState('');
+  const [unread, setUnread] = useState(0);
+  const [giftMsg, setGiftMsg] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -38,6 +47,16 @@ export default function CategoriesScreen() {
       setRooms([]);
     } finally {
       setLoading(false);
+    }
+    // Inbox badge for the chat icon (best-effort, needs login).
+    try {
+      const { token } = await loadSession();
+      if (token) {
+        const convos = await apiJson<Conversation[]>('/messages/conversations', { token }).catch(() => []);
+        setUnread(Array.isArray(convos) ? convos.reduce((s, c) => s + (c.unread_count || 0), 0) : 0);
+      }
+    } catch {
+      // optional chrome
     }
   }, []);
 
@@ -56,6 +75,9 @@ export default function CategoriesScreen() {
     if (sortTab === 'az') return a.localeCompare(b);
     return 0;
   });
+
+  const q = query.trim().toLowerCase();
+  const filteredCats = q ? sortedCats.filter((c) => c.toLowerCase().includes(q)) : sortedCats;
 
   const visible = rooms.filter((r) =>
     categoryMatches(
@@ -93,8 +115,42 @@ export default function CategoriesScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
-      <Text style={styles.h}>Categories</Text>
+    <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 16 }]}>
+      {/* Same top row as Home: search + chat/bell/gift, no page title. */}
+      <View style={styles.searchRow}>
+        <View style={styles.searchBox}>
+          <Text style={{ fontSize: 16 }}>🔎</Text>
+          <TextInput
+            style={styles.searchInput}
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search categories"
+            placeholderTextColor={C.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+          />
+        </View>
+        <Pressable style={styles.iconBtn} onPress={() => router.push('/inbox' as Href)} accessibilityLabel="Messages">
+          <Text style={{ fontSize: 20 }}>💬</Text>
+          {unread > 0 ? (
+            <View style={styles.iconBadge}>
+              <Text style={styles.iconBadgeText}>{unread > 9 ? '9+' : unread}</Text>
+            </View>
+          ) : null}
+        </Pressable>
+        <Pressable style={styles.iconBtn} onPress={() => router.push('/orders' as Href)} accessibilityLabel="Activity">
+          <Text style={{ fontSize: 20 }}>🔔</Text>
+        </Pressable>
+        <Pressable
+          style={styles.iconBtnYellow}
+          onPress={() => setGiftMsg('🎁 Daily gift drops happen inside live shows — tap a LIVE card to join!')}
+          accessibilityLabel="Gifts"
+        >
+          <Text style={{ fontSize: 20 }}>🎁</Text>
+        </Pressable>
+      </View>
+      {giftMsg ? <Text style={styles.giftMsg}>{giftMsg}</Text> : null}
       <View style={styles.sortRow}>
         {(
           [
@@ -140,8 +196,11 @@ export default function CategoriesScreen() {
         </>
       ) : null}
 
+      {q && filteredCats.length === 0 ? (
+        <Text style={styles.muted}>No categories match “{query.trim()}”.</Text>
+      ) : null}
       <View style={styles.grid}>
-        {sortedCats.map((c) => {
+        {filteredCats.map((c) => {
           const n = countFor(c);
           return (
             <Pressable
@@ -197,6 +256,17 @@ const styles = StyleSheet.create({
   center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
   content: { padding: 16, backgroundColor: C.bg, flexGrow: 1 },
   h: { color: C.text, fontSize: 22, fontWeight: '800', marginBottom: 12 },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
+  searchBox: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8,
+    backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 2,
+  },
+  searchInput: { flex: 1, color: C.text, fontSize: 15, paddingVertical: 10 },
+  iconBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  iconBtnYellow: { width: 40, height: 40, borderRadius: 20, backgroundColor: C.yellow, alignItems: 'center', justifyContent: 'center' },
+  iconBadge: { position: 'absolute', top: 0, right: 0, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: C.yellow, borderWidth: 1.5, borderColor: '#111111', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  iconBadgeText: { color: '#111111', fontSize: 10, fontWeight: '800' },
+  giftMsg: { color: '#555555', fontSize: 13, marginBottom: 10 },
   h2: { color: C.text, fontSize: 17, fontWeight: '800', marginTop: 18, marginBottom: 10 },
   muted: { color: C.muted },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
