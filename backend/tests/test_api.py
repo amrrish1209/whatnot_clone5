@@ -335,6 +335,40 @@ def test_firebase_login_rejects_bad_unconfigured_and_suspended(client, monkeypat
     assert client.post("/auth/firebase", json={"id_token": "fb-good"}).status_code == 403
 
 
+def test_direct_messages_thread_isolation_and_validation(client):
+    atok, alice = register(client, "alice.dm@example.com", "alicedm", "buyer")
+    btok, bob = register(client, "bob.dm@example.com", "bobdm", "seller")
+    ctok, carol = register(client, "carol.dm@example.com", "caroldm", "buyer")
+
+    # Unauthenticated cannot send or read.
+    assert client.post("/messages", json={"recipient_id": bob["id"], "body": "hi"}).status_code == 401
+    assert client.get(f"/messages/thread/{bob['id']}").status_code == 401
+
+    # Send alice -> bob (twice) and bob -> alice (once, after).
+    r = client.post("/messages", json={"recipient_id": bob["id"], "body": " Is this available? "}, headers=auth(atok))
+    assert r.status_code == 201, r.text
+    assert r.json()["body"] == "Is this available?"
+    assert r.json()["sender_username"] == "alicedm"
+    assert client.post("/messages", json={"recipient_id": bob["id"], "body": "photo: /media/abc.jpg"}, headers=auth(atok)).status_code == 201
+    assert client.post("/messages", json={"recipient_id": alice["id"], "body": "Yes — £10 starts!"}, headers=auth(btok)).status_code == 201
+
+    # Both participants see the same ordered thread.
+    for tok, other in ((atok, bob), (btok, alice)):
+        r = client.get(f"/messages/thread/{other['id']}", headers=auth(tok))
+        assert r.status_code == 200, r.text
+        bodies = [m["body"] for m in r.json()]
+        assert bodies == ["Is this available?", "photo: /media/abc.jpg", "Yes — £10 starts!"], bodies
+
+    # A third user sees an empty thread with either party.
+    r = client.get(f"/messages/thread/{alice['id']}", headers=auth(ctok))
+    assert r.status_code == 200 and r.json() == []
+
+    # Validation: whitespace-only 400, self-message 400, unknown recipient 404.
+    assert client.post("/messages", json={"recipient_id": bob["id"], "body": "   "}, headers=auth(atok)).status_code == 400
+    assert client.post("/messages", json={"recipient_id": alice["id"], "body": "note to self"}, headers=auth(atok)).status_code == 400
+    assert client.post("/messages", json={"recipient_id": 99999999, "body": "hi"}, headers=auth(atok)).status_code == 404
+
+
 def test_admin_endpoints_reject_non_admin(client, accounts):
     buyer_token, _ = accounts["buyer"]
     seller_token, seller = accounts["seller"]
