@@ -375,6 +375,27 @@ def test_direct_messages_thread_isolation_and_validation(client):
     r = client.get("/messages/conversations", headers=auth(ctok))
     assert r.status_code == 200 and r.json() == []
 
+    # Unread counts + roles on the inbox summaries (alice sent 2, bob sent 1).
+    r = client.get("/messages/conversations", headers=auth(btok))
+    bob_conv = [c for c in r.json() if c["user_id"] == alice["id"]][0]
+    assert bob_conv["unread_count"] == 2 and bob_conv["role"] == "buyer"
+    r = client.get("/messages/conversations", headers=auth(atok))
+    alice_conv = [c for c in r.json() if c["user_id"] == bob["id"]][0]
+    assert alice_conv["unread_count"] == 1 and alice_conv["role"] == "seller"
+
+    # Opening a thread marks its incoming messages read.
+    r = client.post(f"/messages/read/{alice['id']}", headers=auth(btok))
+    assert r.status_code == 200 and r.json()["updated"] == 2
+    r = client.get("/messages/conversations", headers=auth(btok))
+    assert [c for c in r.json() if c["user_id"] == alice["id"]][0]["unread_count"] == 0
+    assert client.post("/messages/read/99999999", headers=auth(btok)).status_code == 404
+
+    # Compose user search finds people by username; empty query finds none.
+    r = client.get("/messages/search-users?q=alice", headers=auth(btok))
+    assert r.status_code == 200 and any(u["id"] == alice["id"] for u in r.json())
+    assert client.get("/messages/search-users", headers=auth(btok)).json() == []
+    assert client.get("/messages/search-users?q=alice").status_code == 401
+
     # Validation: whitespace-only 400, self-message 400, unknown recipient 404.
     assert client.post("/messages", json={"recipient_id": bob["id"], "body": "   "}, headers=auth(atok)).status_code == 400
     assert client.post("/messages", json={"recipient_id": alice["id"], "body": "note to self"}, headers=auth(atok)).status_code == 400

@@ -211,7 +211,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
   width: 26px; height: 26px; border-radius: 50%;
   display: grid; place-items: center; font-size: 1.05rem; line-height: 1;
 }
-.toast { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); border-color: #ffe414; }
+.toast { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); border-color: #ffe414; z-index: 200; }
 
 /* phone behaviours */
 @media (min-width: 641px) {
@@ -258,9 +258,15 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .topbar .searchbox:focus-within { border-color: #111111; }
 .header-icons { display: flex; align-items: center; gap: 4px; flex: none; }
 .icon-head-btn {
+  position: relative;
   background: none; border: 0; width: 38px; height: 38px; border-radius: 50%;
   display: grid; place-items: center; font-size: 1.2rem; line-height: 1;
   filter: grayscale(1);
+}
+.msgs-badge {
+  position: absolute; top: 0; right: -2px; min-width: 19px; height: 19px;
+  padding: 0 5px; border-radius: 999px; background: #ffe414; color: #111111;
+  display: grid; place-items: center; font-size: 0.62rem; font-weight: 800; line-height: 1;
 }
 .gift-btn {
   background: #111111; border: 0; width: 40px; height: 40px; border-radius: 50%;
@@ -347,7 +353,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 
 /* DM conversation screen (seller Message action) — dark, like the real app */
 .dm-screen {
-  position: fixed; inset: 0; z-index: 45;
+  position: fixed; inset: 0; z-index: 75;
   background: #111111; color: #ffffff;
   display: flex; flex-direction: column;
 }
@@ -415,6 +421,120 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
   padding: 10px 18px; font-weight: 800; flex: none;
 }
 .dm-send:disabled { opacity: 0.45; }
+
+/* Inbox (top-bar chat icon) — dark full screen like the real app */
+.inbox-screen {
+  position: fixed; inset: 0; z-index: 70;
+  background: #111111; color: #ffffff;
+  display: flex; flex-direction: column;
+}
+.inbox-head {
+  position: relative; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 56px 14px;
+}
+.inbox-back {
+  position: absolute; left: 8px; top: calc(10px + env(safe-area-inset-top, 0px));
+  background: none; border: 0; color: #ffffff;
+  font-size: 2.1rem; line-height: 1; padding: 6px 12px; cursor: pointer;
+}
+.inbox-title { font-size: 1.25rem; font-weight: 800; }
+.inbox-menu-btn {
+  position: absolute; right: 12px; top: calc(12px + env(safe-area-inset-top, 0px));
+  background: none; border: 0; color: #ffffff; font-size: 1.3rem; padding: 8px 10px; cursor: pointer;
+}
+.inbox-menu {
+  position: absolute; right: 12px; top: calc(56px + env(safe-area-inset-top, 0px)); z-index: 5;
+  background: #262626; border-radius: 14px; padding: 6px; min-width: 196px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); display: grid;
+}
+.inbox-menu button {
+  background: none; border: 0; color: #ffffff; text-align: left;
+  padding: 11px 12px; font-size: 0.95rem; border-radius: 9px; cursor: pointer;
+}
+.inbox-menu button:hover { background: #333333; }
+.inbox-banner {
+  margin: 0; flex: none; background: #2c2c2e; color: #d8d8d8;
+  font-size: 0.82rem; line-height: 1.35; padding: 10px 16px;
+}
+.inbox-chips { display: flex; gap: 10px; padding: 14px 16px 10px; flex: none; flex-wrap: wrap; }
+.inbox-sort-wrap { position: relative; }
+.inbox-chip {
+  background: #2c2c2e; color: #ffffff; border: 0; border-radius: 12px;
+  padding: 11px 16px; font-weight: 700; font-size: 0.92rem;
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+}
+.inbox-chip.active { background: #ffe414; color: #111111; }
+.inbox-sort-menu {
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 5;
+  background: #262626; border-radius: 12px; padding: 6px; min-width: 178px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); display: grid;
+}
+.inbox-sort-menu button {
+  background: none; border: 0; color: #ffffff; text-align: left;
+  padding: 11px 12px; font-size: 0.92rem; border-radius: 9px; cursor: pointer;
+}
+.inbox-sort-menu button:hover { background: #333333; }
+.inbox-list { flex: 1; overflow-y: auto; padding: 4px 16px 110px; }
+.inbox-loading { color: #9a9a9a; text-align: center; padding-top: 32px; font-size: 0.92rem; }
+.inbox-row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  background: none; border: 0; border-bottom: 1px solid #262626;
+  color: #ffffff; padding: 13px 2px; text-align: left; cursor: pointer;
+}
+.inbox-avatar {
+  width: 46px; height: 46px; flex: none; border-radius: 50%;
+  background: #2c2c2e; color: #ffe414; display: grid; place-items: center;
+  font-weight: 800; font-size: 1.05rem;
+}
+.inbox-meta { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.inbox-meta strong {
+  font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.inbox-row-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
+.inbox-row-top small { color: #8a8a8a; font-size: 0.75rem; flex: none; }
+.inbox-preview {
+  color: #9a9a9a; font-size: 0.86rem;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.inbox-preview.unread { color: #ffffff; font-weight: 700; }
+.inbox-unread-badge {
+  flex: none; min-width: 24px; height: 24px; padding: 0 7px; border-radius: 999px;
+  background: #ffe414; color: #111111; display: grid; place-items: center;
+  font-size: 0.78rem; font-weight: 800;
+}
+.inbox-empty {
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  padding-top: 16vh; gap: 8px; padding-left: 24px; padding-right: 24px;
+}
+.inbox-empty-logo {
+  width: 118px; height: 118px; border-radius: 30px; background: #3a3a3c; color: #111111;
+  display: grid; place-items: center; font-size: 3.4rem; font-weight: 900; font-style: italic;
+  margin-bottom: 14px;
+}
+.inbox-empty strong { font-size: 1.25rem; }
+.inbox-empty span { color: #9a9a9a; font-size: 0.95rem; }
+.inbox-compose-fab {
+  position: absolute; right: 18px; bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  background: #ffe414; color: #111111; border: 0; border-radius: 999px;
+  padding: 15px 26px; font-size: 1.02rem; font-weight: 800;
+  display: inline-flex; align-items: center; gap: 9px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); cursor: pointer;
+}
+.compose-screen {
+  position: fixed; inset: 0; z-index: 80;
+  background: #111111; color: #ffffff;
+  display: flex; flex-direction: column;
+  padding: calc(66px + env(safe-area-inset-top, 0px)) 16px 16px;
+}
+.compose-title { font-size: 1.25rem; font-weight: 800; text-align: center; margin-bottom: 14px; }
+.compose-search {
+  background: #1a1a1a; border: 1px solid #444444; border-radius: 999px;
+  padding: 13px 18px; color: #ffffff; font-size: 0.98rem; margin-bottom: 10px;
+}
+.compose-search::placeholder { color: #888888; }
+.compose-list { flex: 1; overflow-y: auto; }
+.compose-hint { color: #8a8a8a; font-size: 0.88rem; padding: 10px 2px; }
 
 /* ==================================================================
    Categories page (dark, like the Whatnot app's Categories tab).
