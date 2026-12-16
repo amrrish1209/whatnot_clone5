@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   C,
@@ -43,6 +44,7 @@ function fmtViewers(n: number): string {
 
 export default function HomeScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [rooms, setRooms] = useState<FeedRoom[]>([]);
   const [category, setCategory] = useState('All');
   const [query, setQuery] = useState('');
@@ -141,7 +143,7 @@ export default function HomeScreen() {
       keyExtractor={(r) => String(r.stream.id)}
       numColumns={2}
       columnWrapperStyle={styles.row}
-      contentContainerStyle={styles.list}
+      contentContainerStyle={[styles.list, { paddingTop: insets.top + 12 }]}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={C.pink} />}
       ListHeaderComponent={
         <View>
