@@ -99,12 +99,27 @@ export default function LiveKitStage(props: {
         if (cancelled) return;
         const tokenData = data as LiveKitToken;
 
-        room = new Room({ adaptiveStream: true, dynacast: true });
+        // NOTE: dynacast/adaptiveStream stay OFF. With dynacast on, the
+        // server pauses the publisher's layers until subscribers signal
+        // visible dimensions — with our PiP/overlay stage layout that
+        // signalling can stall, leaving buyers with no video frames
+        // while the seller's local preview looks fine. Demo bandwidth
+        // is fine without it; viewers always receive the track.
+        room = new Room({ adaptiveStream: false, dynacast: false });
         roomRef.current = room;
 
         room.on(RoomEvent.TrackSubscribed, (track) => {
           if (track.kind === Track.Kind.Video) {
-            if (videoRef.current) track.attach(videoRef.current);
+            const attach = (attempts: number) => {
+              if (videoRef.current) {
+                track.attach(videoRef.current);
+                setHasVideo(true);
+              } else if (attempts > 0) {
+                // Video element not mounted yet — retry briefly.
+                window.setTimeout(() => attach(attempts - 1), 250);
+              }
+            };
+            attach(4);
             setHasVideo(true);
           } else if (audioRef.current) {
             track.attach(audioRef.current);
