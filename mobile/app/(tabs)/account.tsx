@@ -10,8 +10,11 @@ import {
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
 import PaymentMethods from '../../lib/PaymentMethods';
 import { C, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
+import { pushPermissionStatus, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 
 export default function AccountScreen() {
   const [user, setUser] = useState<User | null>(null);
@@ -41,6 +44,49 @@ export default function AccountScreen() {
   const [pwMsg, setPwMsg] = useState('');
   const [pwErr, setPwErr] = useState('');
 
+  // Expo push opt-in ("seller you follow is LIVE")
+  const [pushState, setPushState] = useState<string>('');
+  const [pushMsg, setPushMsg] = useState('');
+  const [pushBusy, setPushBusy] = useState(false);
+
+  const enablePush = async () => {
+    if (!token) return;
+    setPushBusy(true);
+    setPushMsg('');
+    try {
+      const t = await registerExpoPushToken();
+      if (t) {
+        try { await AsyncStorage.setItem('expo-push-token', t); } catch { /* ignore */ }
+        await apiJson('/push/tokens', { method: 'POST', body: { token: t, platform: 'expo' }, token }).catch(() => {});
+        setPushState('granted');
+        setPushMsg('🔴 On — you will get a notification when a seller you follow goes live.');
+      } else {
+        const s = await pushPermissionStatus();
+        setPushState(s);
+        setPushMsg(s === 'denied'
+          ? 'Notifications are blocked in your device settings — allow them for this app to turn alerts on.'
+          : 'Push needs the installed app build (EAS development/preview/production) on a real device.');
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const disablePush = async () => {
+    setPushBusy(true);
+    try {
+      const t = await AsyncStorage.getItem('expo-push-token').catch(() => null);
+      if (t && token) {
+        await apiJson('/push/tokens', { method: 'DELETE', body: { token: t }, token }).catch(() => {});
+      }
+      await AsyncStorage.removeItem('expo-push-token').catch(() => {});
+      setPushState(await pushPermissionStatus());
+      setPushMsg('Push notifications turned off on this device.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
   useFocusEffect(
     useCallback(() => {
       loadSession().then(async ({ user: u, token: t }) => {
@@ -53,6 +99,8 @@ export default function AccountScreen() {
             setUser(me);
             setFullName(me.full_name || me.username);
             setCountry(me.country || 'United Kingdom');
+            setPushState(await pushPermissionStatus());
+            void syncExpoPushToken(t);
           } catch {
             // keep cached session user
           }
@@ -226,6 +274,27 @@ export default function AccountScreen() {
       </View>
 
       <PaymentMethods token={token} />
+
+      <View style={styles.card}>
+        <Text style={styles.cardH}>🔴 Live notifications</Text>
+        <Text style={styles.muted}>Get a push notification when a seller you follow goes live — even with the app closed.</Text>
+        {pushState === 'unsupported' ? (
+          <Text style={styles.muted}>Push works in the installed app build (EAS development/preview/production) on a real device — not in Expo Go or a simulator.</Text>
+        ) : null}
+        {pushState === 'denied' ? (
+          <Text style={styles.muted}>Notifications are blocked in your device settings — allow them for this app to turn alerts on.</Text>
+        ) : null}
+        {pushState === 'granted' ? (
+          <Pressable style={styles.primaryBtn} onPress={disablePush} disabled={pushBusy}>
+            <Text style={styles.primaryText}>{pushBusy ? 'Turning off…' : 'Turn off on this device'}</Text>
+          </Pressable>
+        ) : pushState !== 'unsupported' ? (
+          <Pressable style={styles.primaryBtn} onPress={enablePush} disabled={pushBusy}>
+            <Text style={styles.primaryText}>{pushBusy ? 'Turning on…' : 'Turn on notifications'}</Text>
+          </Pressable>
+        ) : null}
+        {pushMsg ? <Text style={styles.ok}>{pushMsg}</Text> : null}
+      </View>
 
       <View style={styles.card}>
         <Text style={styles.cardH}>Change password</Text>

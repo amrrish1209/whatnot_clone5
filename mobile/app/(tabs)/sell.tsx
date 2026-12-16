@@ -16,15 +16,70 @@ export default function SellScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [token, setToken] = useState<string | null>(null);
+  const [myShows, setMyShows] = useState<StreamRaw[]>([]);
+  const [selectedShowId, setSelectedShowId] = useState<number | null>(null);
+  const [prodTitle, setProdTitle] = useState('');
+  const [prodPrice, setProdPrice] = useState('10');
+  const [prodBuyNow, setProdBuyNow] = useState('');
+  const [prodBusy, setProdBusy] = useState(false);
+  const [prodMsg, setProdMsg] = useState('');
+
+  const loadMyShows = useCallback(async (tok: string | null, uid?: number) => {
+    try {
+      const all = await apiJson<StreamRaw[]>('/streams', { token: tok });
+      const mine = all.filter((s) => s.seller_id === (uid ?? user?.id));
+      setMyShows(mine);
+      setSelectedShowId((prev) => prev ?? mine[0]?.id ?? null);
+    } catch {
+      setMyShows([]);
+    }
+  }, [user?.id]);
 
   useFocusEffect(
     useCallback(() => {
       loadSession().then(({ user: u, token: t }) => {
         setUser(u);
         setToken(t);
+        if (u?.role === 'seller') void loadMyShows(t, u.id);
       });
-    }, []),
+    }, [loadMyShows]),
   );
+
+  const setShowStatus = async (showId: number, status: string) => {
+    if (!token) return;
+    try {
+      await apiJson(`/streams/${showId}/status`, { method: 'PATCH', body: { status }, token });
+      await loadMyShows(token);
+    } catch {
+      // status refresh is best-effort; the room shows the true state
+    }
+  };
+
+  const addProduct = async () => {
+    if (!token || !selectedShowId || !prodTitle.trim()) return;
+    setProdBusy(true);
+    setProdMsg('');
+    try {
+      const show = myShows.find((s) => s.id === selectedShowId);
+      await apiJson(`/streams/${selectedShowId}/products`, {
+        method: 'POST',
+        body: {
+          title: prodTitle.trim(),
+          description: '',
+          category: show?.category || category,
+          starting_price: String(Math.max(1, Number(prodPrice) || 1)),
+          buy_now_price: prodBuyNow ? String(Number(prodBuyNow)) : null,
+        },
+        token,
+      });
+      setProdTitle('');
+      setProdMsg('Lot added — open the show to pin it when you are live.');
+    } catch (e) {
+      setProdMsg(e instanceof Error ? e.message : 'Could not add lot');
+    } finally {
+      setProdBusy(false);
+    }
+  };
 
   if (!user) {
     return (
@@ -126,6 +181,67 @@ export default function SellScreen() {
           {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>🔴 Go live</Text>}
         </Pressable>
       </View>
+
+      <View style={styles.card}>
+        <Text style={styles.label}>My shows</Text>
+        {myShows.length === 0 ? (
+          <Text style={styles.muted}>No shows yet — create your first one above.</Text>
+        ) : (
+          myShows.map((s) => (
+            <View key={s.id} style={styles.showRow}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.showTitle} numberOfLines={1}>{s.title}</Text>
+                <Text style={styles.muted}>{s.status} · {s.category || 'Collectibles'}</Text>
+              </View>
+              <Pressable style={styles.smallBtn} onPress={() => router.push(`/room/${s.id}` as Href)}>
+                <Text style={styles.smallBtnText}>Open</Text>
+              </Pressable>
+              {s.status === 'live' ? (
+                <Pressable style={[styles.smallBtn, styles.smallBtnDark]} onPress={() => void setShowStatus(s.id, 'ended')}>
+                  <Text style={styles.smallBtnTextDark}>End</Text>
+                </Pressable>
+              ) : (
+                <Pressable style={[styles.smallBtn, styles.smallBtnYellow]} onPress={() => void setShowStatus(s.id, 'live')}>
+                  <Text style={styles.smallBtnText}>Go Live</Text>
+                </Pressable>
+              )}
+            </View>
+          ))
+        )}
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.label}>Add a lot to a show</Text>
+        {myShows.length === 0 ? (
+          <Text style={styles.muted}>Create a show first, then add lots to it here.</Text>
+        ) : (
+          <>
+            <View style={styles.chips}>
+              {myShows.map((s) => (
+                <Pressable
+                  key={s.id}
+                  onPress={() => setSelectedShowId(s.id)}
+                  style={[styles.chip, selectedShowId === s.id && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, selectedShowId === s.id && styles.chipTextActive]} numberOfLines={1}>
+                    {s.title}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <Text style={styles.label}>Lot title</Text>
+            <TextInput style={styles.input} value={prodTitle} onChangeText={setProdTitle} placeholder="What are you selling?" placeholderTextColor={C.muted} />
+            <Text style={styles.label}>Starting price (£)</Text>
+            <TextInput style={styles.input} keyboardType="numeric" value={prodPrice} onChangeText={setProdPrice} />
+            <Text style={styles.label}>Buy Now price (£, optional)</Text>
+            <TextInput style={styles.input} keyboardType="numeric" value={prodBuyNow} onChangeText={setProdBuyNow} placeholder="Leave blank for auction only" placeholderTextColor={C.muted} />
+            {prodMsg ? <Text style={styles.muted}>{prodMsg}</Text> : null}
+            <Pressable style={styles.btn} onPress={addProduct} disabled={prodBusy || !selectedShowId}>
+              {prodBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>＋ Add lot</Text>}
+            </Pressable>
+          </>
+        )}
+      </View>
     </ScrollView>
   );
 }
@@ -152,4 +268,11 @@ const styles = StyleSheet.create({
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9 },
   btn: { backgroundColor: C.pink, borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 8 },
   btnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  showRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
+  showTitle: { color: '#111111', fontWeight: '800', fontSize: 15 },
+  smallBtn: { borderWidth: 1.5, borderColor: '#d9d9d9', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  smallBtnYellow: { backgroundColor: C.yellow, borderColor: '#111111' },
+  smallBtnDark: { backgroundColor: '#111111', borderColor: '#111111' },
+  smallBtnText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+  smallBtnTextDark: { color: '#ffe414', fontWeight: '800', fontSize: 13 },
 });

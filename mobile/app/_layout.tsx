@@ -1,7 +1,26 @@
-import { Stack } from 'expo-router';
+import { useEffect } from 'react';
+import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
+import { addPushListeners } from '../lib/push';
+
 export default function RootLayout() {
+  const router = useRouter();
+
+  // Live-push taps deep-link straight into the seller's live room.
+  useEffect(() => {
+    const unsub = addPushListeners({
+      onTapRoom: (streamId) => {
+        try {
+          router.push(`/room/${streamId}` as never);
+        } catch {
+          // navigation not ready yet — ignore
+        }
+      },
+    });
+    return unsub;
+  }, [router]);
+
   return (
     <>
       <StatusBar style="dark" />
@@ -15,6 +34,8 @@ export default function RootLayout() {
       >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="room/[id]" options={{ title: 'Live room' }} />
+        <Stack.Screen name="inbox" options={{ title: 'Inbox' }} />
+        <Stack.Screen name="chat/[userId]" options={{ title: 'Messages' }} />
       </Stack>
     </>
   );

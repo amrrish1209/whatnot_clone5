@@ -21,12 +21,19 @@ import {
   apiJson,
   colorFor,
   emojiFor,
+  fetchMyFollowSellerIds,
+  followSeller,
   fmtTime,
+  loadFollowingHandles,
   loadSession,
   mediaSrc,
   money,
+  saveFollowingHandles,
+  sellerNameOf,
+  unfollowSeller,
   wsBase,
 } from '../../lib/api';
+import { registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 
 type ChatMsg = { user: string; text: string; sys?: boolean };
 type BidRow = { user: string; amount: string };
@@ -59,9 +66,7 @@ export default function RoomScreen() {
   const [products, setProducts] = useState<ProductRaw[]>([]);
   const [lotIndex, setLotIndex] = useState(0);
   const [bids, setBids] = useState<BidRow[]>([]);
-  const [chat, setChat] = useState<ChatMsg[]>([
-    { user: 'System', text: 'Connected to the live room.', sys: true },
-  ]);
+  const [chat, setChat] = useState<ChatMsg[]>([]);
   const [chatText, setChatText] = useState('');
   const [customBid, setCustomBid] = useState('');
   const [user, setUser] = useState<User | null>(null);
@@ -70,6 +75,10 @@ export default function RoomScreen() {
   const [endsAtMs, setEndsAtMs] = useState<number | null>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [followingSeller, setFollowingSeller] = useState(false);
+  const [durationSel, setDurationSel] = useState(30);
+  const [newLotTitle, setNewLotTitle] = useState('');
+  const [newLotPrice, setNewLotPrice] = useState('10');
 
   const wsRef = useRef<WebSocket | null>(null);
   const userRef = useRef<User | null>(null);
@@ -119,6 +128,82 @@ export default function RoomScreen() {
   useEffect(() => {
     loadRoom();
   }, [loadRoom]);
+
+  // Follow state from the backend (drives go-live push eligibility).
+  useEffect(() => {
+    if (!stream || !token || !user) return;
+    let live = true;
+    fetchMyFollowSellerIds(token).then((ids) => {
+      if (live) setFollowingSeller(ids.includes(stream.seller_id));
+    });
+    return () => {
+      live = false;
+    };
+  }, [stream?.seller_id, token, user?.id]);
+
+  const toggleFollowSeller = async () => {
+    if (!stream || isOwner) return;
+    if (!user) {
+      router.push('/account' as Href);
+      return;
+    }
+    const was = followingSeller;
+    setFollowingSeller(!was);
+    const handle = `seller-${stream.seller_id}`;
+    const handles = await loadFollowingHandles();
+    await saveFollowingHandles(
+      was ? handles.filter((h) => h !== handle) : [...handles, handle],
+    );
+    if (was) {
+      await unfollowSeller(token, stream.seller_id);
+    } else {
+      await followSeller(token, stream.seller_id);
+      // Following is the natural moment to ask for push permission.
+      const expoTok = await registerExpoPushToken().catch(() => null);
+      if (expoTok) await syncExpoPushToken(token).catch(() => false);
+    }
+  };
+
+  const buyNowLot = async () => {
+    if (!lot || !user || !token) return;
+    try {
+      await apiJson(`/products/${lot.id}/buy-now`, { method: 'POST', token });
+      setNotice('🎉 You bought this item — see Activity for your order.');
+      await loadRoom();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Buy Now failed');
+    }
+  };
+
+  const endShow = async () => {
+    if (!token) return;
+    try {
+      await apiJson(`/streams/${streamId}/status`, { method: 'PATCH', body: { status: 'ended' }, token });
+      router.replace('/' as Href);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not end show');
+    }
+  };
+
+  const addLot = async () => {
+    if (!token || !newLotTitle.trim()) return;
+    try {
+      await apiJson(`/streams/${streamId}/products`, {
+        method: 'POST',
+        body: {
+          title: newLotTitle.trim(),
+          description: '',
+          category: stream?.category || 'Collectibles',
+          starting_price: String(Math.max(1, Number(newLotPrice) || 1)),
+        },
+        token,
+      });
+      setNewLotTitle('');
+      await loadRoom();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not add lot');
+    }
+  };
 
   useEffect(() => {
     if (lot) loadBids(lot.id, user);
@@ -303,6 +388,42 @@ export default function RoomScreen() {
   return (
     <View style={styles.flex}>
       <ScrollView contentContainerStyle={styles.content}>
+        <View style={styles.sellerRow}>
+          <View style={[styles.sellerAvatar, { backgroundColor: colorFor(stream.seller_id) }]}>
+            <Text style={styles.sellerAvatarText}>{sellerNameOf(stream).slice(0, 1)}</Text>
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.sellerName} numberOfLines={1}>{sellerNameOf(stream)}</Text>
+            <Text style={styles.sellerSub} numberOfLines={1}>
+              {stream.seller_username ? `@${stream.seller_username}` : 'Seller'} · {stream.category || 'Collectibles'}
+            </Text>
+          </View>
+          {!isOwner ? (
+            <>
+              <Pressable
+                style={[styles.followBtn, followingSeller && styles.followBtnActive]}
+                onPress={toggleFollowSeller}
+              >
+                <Text style={[styles.followBtnText, followingSeller && { color: '#ffe414' }]}>{followingSeller ? 'Following' : 'Follow'}</Text>
+              </Pressable>
+              <Pressable
+                style={styles.msgBtn}
+                onPress={() =>
+                  router.push({
+                    pathname: '/chat/[userId]',
+                    params: {
+                      userId: String(stream.seller_id),
+                      username: stream.seller_username || '',
+                      name: sellerNameOf(stream),
+                    },
+                  } as Href)
+                }
+              >
+                <Text style={styles.msgBtnText}>💬</Text>
+              </Pressable>
+            </>
+          ) : null}
+        </View>
         <View style={[styles.stage, { backgroundColor: colorFor(stream.id) }]}>
           <View style={styles.livePill}>
             <Text style={styles.livePillText}>{lot.status === 'live' ? '● LIVE' : lot.status.toUpperCase()}</Text>
@@ -351,18 +472,34 @@ export default function RoomScreen() {
           ) : null}
 
           {isOwner && (
-            <Pressable
-              style={styles.pinBtn}
-              onPress={() => {
-                if (!sendWs({ type: 'pin_product', product_id: lot.id, duration_seconds: AUCTION_SECONDS })) {
-                  setNotice('Live connection closed — reconnecting…');
-                }
-              }}
-            >
-              <Text style={styles.pinBtnText}>
-                {lot.status === 'live' ? `↻ Restart countdown · ${AUCTION_SECONDS}s` : `▶ Start auction · ${AUCTION_SECONDS}s`}
-              </Text>
-            </Pressable>
+            <>
+              <View style={styles.durationRow}>
+                {[10, 15, 30, 60].map((s) => (
+                  <Pressable
+                    key={s}
+                    style={[styles.durationChip, durationSel === s && styles.durationChipActive]}
+                    onPress={() => setDurationSel(s)}
+                  >
+                    <Text style={[styles.durationChipText, durationSel === s && styles.durationChipTextActive]}>{s}s</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Pressable
+                style={styles.pinBtn}
+                onPress={() => {
+                  if (!sendWs({ type: 'pin_product', product_id: lot.id, duration_seconds: durationSel })) {
+                    setNotice('Live connection closed — reconnecting…');
+                  }
+                }}
+              >
+                <Text style={styles.pinBtnText}>
+                  {lot.status === 'live' ? `↻ Restart countdown · ${durationSel}s` : `▶ Start auction · ${durationSel}s`}
+                </Text>
+              </Pressable>
+              <Pressable style={styles.endBtn} onPress={endShow}>
+                <Text style={styles.endBtnText}>⏹ End Show</Text>
+              </Pressable>
+            </>
           )}
 
           {!sold && lot.status !== 'live' ? (
@@ -388,7 +525,7 @@ export default function RoomScreen() {
                 </Pressable>
               </View>
               {lot.buy_now_price ? (
-                <Pressable style={styles.buyBtn} onPress={() => placeBid(Number(lot.buy_now_price))}>
+                <Pressable style={styles.buyBtn} onPress={buyNowLot}>
                   <Text style={styles.buyBtnText}>Buy Now · {money(lot.buy_now_price)}</Text>
                 </Pressable>
               ) : null}
@@ -410,6 +547,32 @@ export default function RoomScreen() {
             <Text style={styles.mutedSmall}>No bids yet — be the first.</Text>
           )}
         </View>
+
+        {isOwner ? (
+          <View style={styles.card}>
+            <Text style={styles.sectionH}>Add a lot</Text>
+            <TextInput
+              style={styles.addLotInput}
+              value={newLotTitle}
+              onChangeText={setNewLotTitle}
+              placeholder="Lot title"
+              placeholderTextColor={C.muted}
+            />
+            <View style={styles.customRow}>
+              <TextInput
+                style={styles.customInput}
+                keyboardType="numeric"
+                value={newLotPrice}
+                onChangeText={setNewLotPrice}
+                placeholder="£ starting price"
+                placeholderTextColor={C.muted}
+              />
+              <Pressable style={styles.ghostBtn} onPress={addLot}>
+                <Text style={styles.ghostBtnText}>＋ Add</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
 
         <View style={styles.card}>
           <Text style={styles.sectionH}>Chat</Text>
@@ -516,4 +679,25 @@ const styles = StyleSheet.create({
   },
   sendBtn: { backgroundColor: C.pink, borderRadius: 999, paddingHorizontal: 18, justifyContent: 'center' },
   sendText: { color: '#fff', fontWeight: '800' },
+  sellerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  sellerAvatar: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  sellerAvatarText: { color: '#fff', fontWeight: '900', fontSize: 17 },
+  sellerName: { color: C.text, fontWeight: '800', fontSize: 16 },
+  sellerSub: { color: C.muted, fontSize: 12 },
+  followBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 8 },
+  followBtnActive: { backgroundColor: '#111111' },
+  followBtnText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+  msgBtn: { borderWidth: 1.5, borderColor: C.border, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
+  msgBtnText: { fontSize: 15 },
+  durationRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  durationChip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
+  durationChipActive: { backgroundColor: '#111111' },
+  durationChipText: { color: C.text, fontWeight: '700', fontSize: 13 },
+  durationChipTextActive: { color: '#fff' },
+  endBtn: { borderWidth: 1.5, borderColor: '#d9d9d9', borderRadius: 999, paddingVertical: 10, alignItems: 'center', marginTop: 8 },
+  endBtnText: { color: C.text, fontWeight: '700' },
+  addLotInput: {
+    backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5,
+    borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111', marginBottom: 8,
+  },
 });

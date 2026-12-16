@@ -1,0 +1,142 @@
+import { useCallback, useState } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
+
+import {
+  C,
+  CATEGORIES,
+  FeedRoom,
+  categoryMatches,
+  colorFor,
+  emojiFor,
+  fetchFeed,
+  mediaSrc,
+  money,
+  sellerNameOf,
+} from '../../lib/api';
+
+export default function CategoriesScreen() {
+  const router = useRouter();
+  const [rooms, setRooms] = useState<FeedRoom[]>([]);
+  const [category, setCategory] = useState('All');
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    try {
+      setRooms(await fetchFeed());
+    } catch {
+      setRooms([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load]),
+  );
+
+  const visible = rooms.filter((r) =>
+    categoryMatches(
+      r.stream.category,
+      category,
+      r.products.map((p) => p.category),
+      r.products.map((p) => p.title),
+      r.stream.title,
+    ),
+  );
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator color={C.pink} size="large" />
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView contentContainerStyle={styles.content}>
+      <Text style={styles.h}>Categories</Text>
+      <View style={styles.grid}>
+        {CATEGORIES.filter((c) => c !== 'All').map((c) => (
+          <Pressable
+            key={c}
+            style={[styles.tile, category === c && styles.tileActive]}
+            onPress={() => setCategory(category === c ? 'All' : c)}
+          >
+            <Text style={styles.tileEmoji}>{emojiFor(c)}</Text>
+            <Text style={styles.tileLabel} numberOfLines={1}>{c}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={styles.h2}>{category === 'All' ? 'All live shows' : category} · {visible.length}</Text>
+      {visible.length === 0 ? (
+        <Text style={styles.muted}>No live shows in this category right now.</Text>
+      ) : (
+        <View style={styles.rooms}>
+          {visible.map(({ stream, products }) => {
+            const lot = products[0];
+            const live = stream.status === 'live';
+            return (
+              <Pressable
+                key={stream.id}
+                style={styles.roomCard}
+                onPress={() => router.push(`/room/${stream.id}` as Href)}
+              >
+                <View style={[styles.thumb, { backgroundColor: colorFor(stream.id) }]}>
+                  {lot?.image_url ? (
+                    <Image source={{ uri: mediaSrc(lot.image_url) }} style={styles.thumbImg} resizeMode="cover" />
+                  ) : (
+                    <Text style={styles.thumbEmoji}>{emojiFor(stream.category, lot?.title)}</Text>
+                  )}
+                  <View style={[styles.livePill, !live && styles.livePillOff]}>
+                    <Text style={styles.livePillText}>{live ? '● LIVE' : stream.status.toUpperCase()}</Text>
+                  </View>
+                </View>
+                <Text style={styles.roomTitle} numberOfLines={1}>{stream.title}</Text>
+                <Text style={styles.roomSub} numberOfLines={1}>
+                  {sellerNameOf(stream)} · {lot ? money(lot.current_price) : '—'}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
+  content: { padding: 16, backgroundColor: C.bg, flexGrow: 1 },
+  h: { color: C.text, fontSize: 22, fontWeight: '800', marginBottom: 12 },
+  h2: { color: C.text, fontSize: 17, fontWeight: '800', marginTop: 18, marginBottom: 10 },
+  muted: { color: C.muted },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  tile: {
+    width: '31%', backgroundColor: '#f1f1f1', borderRadius: 14, paddingVertical: 12, paddingHorizontal: 6,
+    alignItems: 'center', gap: 4,
+  },
+  tileActive: { backgroundColor: C.yellow },
+  tileEmoji: { fontSize: 22 },
+  tileLabel: { color: C.text, fontWeight: '700', fontSize: 12, textAlign: 'center' },
+  rooms: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  roomCard: { width: '47%', marginBottom: 16 },
+  thumb: { aspectRatio: 4 / 4.6, borderRadius: 16, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  thumbImg: { position: 'absolute', inset: 0, width: '100%', height: '100%' },
+  thumbEmoji: { fontSize: 44 },
+  livePill: { position: 'absolute', top: 8, left: 8, backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  livePillOff: { backgroundColor: '#555555' },
+  livePillText: { color: '#fff', fontSize: 10, fontWeight: '800' },
+  roomTitle: { color: C.text, fontWeight: '800', fontSize: 14, marginTop: 8 },
+  roomSub: { color: C.muted, fontSize: 12, marginTop: 2 },
+});
