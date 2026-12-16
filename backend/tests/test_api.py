@@ -451,6 +451,37 @@ def test_follows_and_go_live_push(client, monkeypatch):
     assert client.get("/push/status", headers=auth(btok)).json()["registered_devices"] == 0
 
 
+def test_expo_push_tokens_routed_via_expo_service(monkeypatch):
+    import app.push as pushmod
+
+    calls = []
+
+    class Resp:
+        status_code = 200
+        text = "{}"
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, json=None, headers=None, timeout=None, data=None):
+        calls.append({"url": url, "json": json})
+        return Resp({"data": [{"status": "ok"}, {"status": "error", "details": {"error": "DeviceNotRegistered"}}]})
+
+    monkeypatch.setattr(pushmod.httpx, "post", fake_post)
+    # FCM unconfigured must not block Expo delivery.
+    monkeypatch.setattr(pushmod.settings, "FIREBASE_SERVICE_ACCOUNT_EMAIL", "")
+    monkeypatch.setattr(pushmod.settings, "FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY", "")
+    result = pushmod.send_push_to_tokens(
+        ["ExponentPushToken[abc]", "ExpoPushToken[def]"], "T", "B", data={"stream_id": 7}
+    )
+    assert calls and calls[0]["url"].endswith("/push/send")
+    assert [m["to"] for m in calls[0]["json"]] == ["ExponentPushToken[abc]", "ExpoPushToken[def]"]
+    assert result == {"sent": 1, "dead": ["ExpoPushToken[def]"], "configured": True}
+
+
 def test_admin_push_diagnostics(client):
     btok, buyer = register(client, "diag.buyer@example.com", "diagbuyer", "buyer")
     stok, seller = register(client, "diag.seller@example.com", "diagseller", "seller")

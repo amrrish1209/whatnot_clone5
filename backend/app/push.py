@@ -53,28 +53,79 @@ def _access_token() -> str:
     return _token_cache["value"]
 
 
-def send_push_to_tokens(tokens, title, body, link="", data=None) -> dict:
-    """Send one notification to each device token via FCM HTTP v1.
+def _is_expo_token(token: str) -> bool:
+    return token.startswith("ExponentPushToken") or token.startswith("ExpoPushToken")
 
-    Returns {"sent": n, "dead": [tokens FCM reports unregistered/invalid],
-    "configured": bool}. Never raises.
+
+def _send_expo(tokens, title, body, data=None) -> tuple[int, list[str]]:
+    """Send via Expo's push service (no service-account key needed)."""
+    payload = [
+        {
+            "to": t,
+            "title": title,
+            "body": body,
+            "data": {k: str(v) for k, v in (data or {}).items()},
+            "sound": "default",
+            "channelId": "default",
+        }
+        for t in tokens
+    ]
+    try:
+        resp = httpx.post(
+            "https://exp.host/--/api/v2/push/send",
+            json=payload,
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            logger.warning("Expo push send failed (%s): %s", resp.status_code, (resp.text or "")[:300])
+            return 0, []
+        tickets = resp.json().get("data") or []
+    except Exception:
+        logger.warning("Expo push send error", exc_info=True)
+        return 0, []
+    sent = 0
+    dead: list[str] = []
+    for tok, ticket in zip(tokens, tickets):
+        if isinstance(ticket, dict) and ticket.get("status") == "ok":
+            sent += 1
+        elif isinstance(ticket, dict) and (ticket.get("details") or {}).get("error") == "DeviceNotRegistered":
+            dead.append(tok)
+    return sent, dead
+
+
+def send_push_to_tokens(tokens, title, body, link="", data=None) -> dict:
+    """Send one notification to each device token.
+
+    Web/Android tokens go via FCM HTTP v1; Expo Go/dev-build tokens
+    (ExponentPushToken...) go via Expo's push service. Returns
+    {"sent": n, "dead": [...], "configured": bool}. Never raises.
     """
     tokens = [t for t in tokens if t]
     if not tokens:
         return {"sent": 0, "dead": [], "configured": settings.firebase_push_configured}
+    expo_tokens = [t for t in tokens if _is_expo_token(t)]
+    fcm_tokens = [t for t in tokens if not _is_expo_token(t)]
+    sent = 0
+    dead: list[str] = []
+    if expo_tokens:
+        e_sent, e_dead = _send_expo(expo_tokens, title, body, data=data)
+        sent += e_sent
+        dead += e_dead
+    tokens = fcm_tokens
+    if not tokens:
+        return {"sent": sent, "dead": dead, "configured": True}
     if not settings.firebase_push_configured:
         logger.info("push skipped (FCM service account not configured) for %d tokens", len(tokens))
-        return {"sent": 0, "dead": [], "configured": False}
+        return {"sent": sent, "dead": dead, "configured": False}
     try:
         access = _access_token()
     except Exception:
         logger.warning("FCM access token exchange failed", exc_info=True)
-        return {"sent": 0, "dead": [], "configured": True}
+        return {"sent": sent, "dead": dead, "configured": True}
     project = settings.FIREBASE_PROJECT_ID.strip()
     url = f"https://fcm.googleapis.com/v1/projects/{project}/messages:send"
     headers = {"Authorization": f"Bearer {access}", "Content-Type": "application/json"}
-    sent = 0
-    dead: list[str] = []
     for dev in tokens:
         msg = {
             "token": dev,

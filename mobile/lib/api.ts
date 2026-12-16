@@ -27,10 +27,33 @@ export type User = {
 export type StreamRaw = {
   id: number;
   seller_id: number;
+  seller_name?: string;
+  seller_username?: string;
   title: string;
   category: string;
   status: string;
   viewer_count: number;
+  started_at?: string | null;
+};
+
+export type DmMsg = {
+  id: number;
+  sender_id: number;
+  recipient_id: number;
+  sender_username: string;
+  body: string;
+  created_at: string;
+  read_at?: string | null;
+};
+
+export type Conversation = {
+  user_id: number;
+  username: string;
+  full_name: string;
+  role?: string;
+  last_body: string;
+  last_at: string;
+  unread_count?: number;
 };
 
 export type ProductRaw = {
@@ -143,14 +166,62 @@ export async function apiJson<T>(
 
 export async function fetchFeed(): Promise<FeedRoom[]> {
   const streams = await apiJson<StreamRaw[]>('/streams');
-  const rooms: FeedRoom[] = [];
-  for (const s of streams) {
-    const products = await apiJson<ProductRaw[]>(`/streams/${s.id}/products`).catch(
-      () => [] as ProductRaw[],
-    );
-    rooms.push({ stream: s, products });
+  // Products for every stream in parallel (was sequential — one round
+  // trip per extra show before first paint).
+  return Promise.all(
+    streams.map(async (s) => ({
+      stream: s,
+      products: await apiJson<ProductRaw[]>(`/streams/${s.id}/products`).catch(
+        () => [] as ProductRaw[],
+      ),
+    })),
+  );
+}
+
+/* -------------------------------- follows --------------------------------- */
+
+export async function loadFollowingHandles(): Promise<string[]> {
+  try {
+    const v = await AsyncStorage.getItem('following-handles');
+    const parsed = v ? JSON.parse(v) : [];
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
   }
-  return rooms;
+}
+
+export async function saveFollowingHandles(handles: string[]): Promise<void> {
+  try {
+    await AsyncStorage.setItem('following-handles', JSON.stringify(handles));
+  } catch {
+    // storage is best-effort
+  }
+}
+
+/** Seller ids this account follows on the backend (for go-live alerts). */
+export async function fetchMyFollowSellerIds(token: string | null): Promise<number[]> {
+  if (!token) return [];
+  try {
+    const rows = await apiJson<{ seller_id: number }[]>('/follows', { token });
+    return rows.map((r) => r.seller_id);
+  } catch {
+    return [];
+  }
+}
+
+export async function followSeller(token: string | null, sellerId: number): Promise<void> {
+  if (!token) return;
+  await apiJson(`/follows/${sellerId}`, { method: 'POST', token }).catch(() => {});
+}
+
+export async function unfollowSeller(token: string | null, sellerId: number): Promise<void> {
+  if (!token) return;
+  await apiJson(`/follows/${sellerId}`, { method: 'DELETE', token }).catch(() => {});
+}
+
+/** Seller display name for a stream (backend hybrids, then fallback). */
+export function sellerNameOf(stream: StreamRaw): string {
+  return stream.seller_name || stream.seller_username || `Seller #${stream.seller_id}`;
 }
 
 // Per-install session (this device/app copy = one account at a time).
