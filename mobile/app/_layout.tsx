@@ -39,6 +39,8 @@ export default function RootLayout() {
         <Stack.Screen name="seller/create" options={{ title: 'Create listing' }} />
         <Stack.Screen name="seller/schedule" options={{ title: 'Schedule a show' }} />
         <Stack.Screen name="seller/prelive" options={{ title: 'Pre-live check' }} />
+        <Stack.Screen name="seller/shipping" options={{ title: 'Shipping profiles' }} />
+        <Stack.Screen name="seller/rehearsal" options={{ title: 'Rehearsal' }} />
         <Stack.Screen name="shop/[sellerId]" options={{ title: 'Seller shop' }} />
       </Stack>
     </>

@@ -7,6 +7,7 @@ import {
   ScrollView,
   Share,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -17,6 +18,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import {
   AUCTION_SECONDS,
   C,
+  OfferRaw,
   ProductRaw,
   StreamRaw,
   User,
@@ -95,6 +97,15 @@ export default function RoomScreen() {
   const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
   const blockedRef = useRef<string[]>([]);
   blockedRef.current = blockedUsers;
+  const [nowTick, setNowTick] = useState(Date.now());
+  const [simOn, setSimOn] = useState(false);
+  const [simViewers, setSimViewers] = useState<number | null>(null);
+  const [flashPriceInput, setFlashPriceInput] = useState('');
+  const [flashDurSel, setFlashDurSel] = useState(300);
+  const [offerAmt, setOfferAmt] = useState('');
+  const [offers, setOffers] = useState<OfferRaw[]>([]);
+  const [enteredGiveaways, setEnteredGiveaways] = useState<string[]>([]);
+  const [giveawayRunning, setGiveawayRunning] = useState<number | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const userRef = useRef<User | null>(null);
@@ -209,6 +220,45 @@ export default function RoomScreen() {
       clearInterval(iv);
     };
   }, [streamId, token, loadProductsOnly]);
+
+  // Always-on clock for flash-sale countdowns.
+  useEffect(() => {
+    const iv = setInterval(() => setNowTick(Date.now()), 500);
+    return () => clearInterval(iv);
+  }, []);
+
+  // Owner: poll incoming offers so Accept/Decline stay current.
+  useEffect(() => {
+    if (!isOwner || !token) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const os = await apiJson<OfferRaw[]>(`/streams/${streamId}/offers`, { token });
+        if (!cancelled && Array.isArray(os)) setOffers(os);
+      } catch {
+        // next poll retries
+      }
+    };
+    void poll();
+    const iv = setInterval(poll, 8000);
+    return () => {
+      cancelled = true;
+      clearInterval(iv);
+    };
+  }, [isOwner, token, streamId]);
+
+  // Simulated viewers (local test mode): fake chat lines + viewer drift.
+  useEffect(() => {
+    if (!simOn) return;
+    const names = ['collector_k', 'maya.j', 'retro_fan88', 'sneaker_mia', 'watchguy_uk'];
+    const lines = ['this is clean 🔥', 'last one?', 'shipping to UK?', '£1 starts are wild', 'host this is my grail'];
+    const iv = setInterval(() => {
+      setSimViewers((v) => Math.max(1, (v ?? 128) + Math.floor(Math.random() * 21) - 8));
+      const name = names[Math.floor(Math.random() * names.length)];
+      setChat((prev) => [...prev.slice(-60), { user: name, text: lines[Math.floor(Math.random() * lines.length)] }]);
+    }, 4000);
+    return () => clearInterval(iv);
+  }, [simOn]);
 
   // Countdown ticker driven by server remaining_seconds values.
   useEffect(() => {
@@ -460,6 +510,83 @@ export default function RoomScreen() {
     setNotice('🚀 Boost sent!');
   };
 
+  const flashActiveFor = (p?: ProductRaw | null) =>
+    !!p?.flash_price && !!p.flash_ends_at && Date.parse(p.flash_ends_at) > nowTick;
+  const buyPriceFor = (p: ProductRaw) =>
+    flashActiveFor(p) ? Number(p.flash_price) : p.buy_now_price ? Number(p.buy_now_price) : Number(p.current_price);
+
+  const startFlash = () => {
+    if (!lot) return;
+    const price = Number(flashPriceInput);
+    if (!price || price <= 0 || price >= buyPriceFor(lot)) {
+      setNotice('Enter a flash price below the Buy It Now price.');
+      return;
+    }
+    if (!sendWs({ type: 'flash_sale', product_id: lot.id, price: String(price), duration_seconds: flashDurSel })) {
+      setNotice('Live connection closed — reconnecting, try again in a moment.');
+    }
+  };
+
+  const stopFlash = () => {
+    if (!lot) return;
+    if (!sendWs({ type: 'flash_sale_stop', product_id: lot.id })) {
+      setNotice('Live connection closed — reconnecting, try again in a moment.');
+    }
+  };
+
+  const makeOffer = () => {
+    if (!lot) return;
+    if (!user) {
+      router.push('/account' as Href);
+      return;
+    }
+    const amount = Number(offerAmt);
+    if (!amount || amount <= 0) {
+      setNotice('Enter an offer amount.');
+      return;
+    }
+    if (!sendWs({ type: 'make_offer', product_id: lot.id, amount: String(amount) })) {
+      setNotice('Live connection closed — reconnecting, try again in a moment.');
+      return;
+    }
+    setOfferAmt('');
+    setNotice(`Offer of ${money(amount)} sent — the seller accepts or declines here in the room.`);
+  };
+
+  const decideOffer = (offerId: number, accept: boolean) => {
+    if (!sendWs({ type: accept ? 'accept_offer' : 'decline_offer', offer_id: offerId })) {
+      setNotice('Live connection closed — reconnecting, try again in a moment.');
+      return;
+    }
+    setOffers((prev) => prev.filter((o) => o.id !== offerId));
+  };
+
+  const startGiveaway = (productId: number) => {
+    if (!sendWs({ type: 'giveaway_start', product_id: productId, duration_seconds: 60 })) {
+      setNotice('Live connection closed — reconnecting, try again in a moment.');
+      return;
+    }
+    setGiveawayRunning(productId);
+  };
+
+  const cancelGiveaway = (productId: number) => {
+    sendWs({ type: 'giveaway_cancel', product_id: productId });
+    setGiveawayRunning(null);
+  };
+
+  const enterGiveaway = (productId: number) => {
+    if (!user) {
+      router.push('/account' as Href);
+      return;
+    }
+    if (enteredGiveaways.includes(String(productId))) return;
+    if (!sendWs({ type: 'giveaway_enter', product_id: productId })) {
+      setNotice('Live connection closed — reconnecting, try again in a moment.');
+      return;
+    }
+    setEnteredGiveaways((prev) => [...prev, String(productId)]);
+  };
+
   const minBid = lot
     ? Number(lot.current_price) +
       (Number(lot.current_price) < 10 ? 1 : Number(lot.current_price) < 50 ? 2 : Number(lot.current_price) < 100 ? 5 : 10)
@@ -580,7 +707,7 @@ export default function RoomScreen() {
         ) : null}
         <View style={{ flex: 1 }} />
         <View style={styles.viewersPill}>
-          <Text style={styles.viewersText}>👁 {stream.viewer_count || 128}</Text>
+          <Text style={styles.viewersText}>👁 {simOn && simViewers ? simViewers : stream.viewer_count || 128}</Text>
         </View>
         <Pressable style={styles.circleBtn} onPress={() => router.back()} accessibilityLabel="Close room">
           <Text style={styles.circleBtnText}>⌄</Text>
@@ -704,6 +831,82 @@ export default function RoomScreen() {
                 <Text style={styles.ghostBtnDarkText}>＋ Add</Text>
               </Pressable>
             </View>
+
+            <View style={styles.simRow}>
+              <Text style={styles.simLabel}>🎭 Simulate viewers/bids (local test mode)</Text>
+              <Switch
+                value={simOn}
+                onValueChange={(v) => {
+                  setSimOn(v);
+                  if (v && simViewers === null) setSimViewers(stream.viewer_count || 128);
+                }}
+                trackColor={{ true: '#ffe414' }}
+              />
+            </View>
+
+            {lot?.buy_now_price ? (
+              flashActiveFor(lot) ? (
+                <View style={styles.flashBox}>
+                  <Text style={styles.flashText}>
+                    ⚡ Flash {money(lot.flash_price!)} · ends in {Math.max(0, Math.ceil((Date.parse(lot.flash_ends_at!) - nowTick) / 1000))}s
+                  </Text>
+                  <Pressable style={styles.ghostBtnDark} onPress={stopFlash}>
+                    <Text style={styles.ghostBtnDarkText}>Stop flash sale</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={styles.flashBox}>
+                  <TextInput
+                    style={styles.dockInput}
+                    keyboardType="numeric"
+                    placeholder={`Flash £ (now ${money(lot.buy_now_price)})`}
+                    placeholderTextColor="#aaaaaa"
+                    value={flashPriceInput}
+                    onChangeText={setFlashPriceInput}
+                  />
+                  <View style={styles.durationRow}>
+                    {[60, 300, 600].map((s) => (
+                      <Pressable
+                        key={s}
+                        style={[styles.durationChip, flashDurSel === s && styles.durationChipActive]}
+                        onPress={() => setFlashDurSel(s)}
+                      >
+                        <Text style={[styles.durationChipText, flashDurSel === s && styles.durationChipTextActive]}>{s / 60}m</Text>
+                      </Pressable>
+                    ))}
+                    <Pressable style={styles.flashStartBtn} onPress={startFlash}>
+                      <Text style={styles.flashStartText}>Start flash</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              )
+            ) : null}
+
+            {lot?.listing_type === 'giveaway' ? (
+              giveawayRunning === lot.id ? (
+                <Pressable style={styles.endBtn} onPress={() => cancelGiveaway(lot.id)}>
+                  <Text style={styles.endBtnText}>🎁 Giveaway running — tap to cancel</Text>
+                </Pressable>
+              ) : (
+                <Pressable style={styles.flashStartBtn} onPress={() => startGiveaway(lot.id)}>
+                  <Text style={styles.flashStartText}>🎁 Start giveaway · 60s</Text>
+                </Pressable>
+              )
+            ) : null}
+
+            {offers.filter((o) => o.product_id === lot?.id && o.status === 'pending').map((o) => (
+              <View key={o.id} style={styles.offerRow}>
+                <Text style={styles.offerText} numberOfLines={1}>
+                  💬 {o.buyer_username || o.username || `user-${o.buyer_id}`} offers {money(o.amount)}
+                </Text>
+                <Pressable style={styles.offerAccept} onPress={() => decideOffer(o.id, true)}>
+                  <Text style={styles.offerAcceptText}>Accept</Text>
+                </Pressable>
+                <Pressable style={styles.offerDecline} onPress={() => decideOffer(o.id, false)}>
+                  <Text style={styles.offerDeclineText}>Decline</Text>
+                </Pressable>
+              </View>
+            ))}
           </View>
         ) : (
           <View style={styles.dock}>
@@ -718,12 +921,25 @@ export default function RoomScreen() {
                         {bids[0] ? ` · ${bids[0].user}` : ''} ▾
                       </Text>
                     </Pressable>
+                    {flashActiveFor(lot) ? (
+                      <Text style={styles.flashLine}>
+                        ⚡ Flash {money(lot.flash_price!)} (was {money(lot.buy_now_price || lot.current_price)}) · {Math.max(0, Math.ceil((Date.parse(lot.flash_ends_at!) - nowTick) / 1000))}s left
+                      </Text>
+                    ) : null}
                   </View>
                   <Text style={[styles.dockTimer, !sold && remaining !== null && remaining <= 10 && styles.dockTimerUrgent]}>
                     {sold ? (lot.status === 'sold' ? 'SOLD' : 'ENDED') : remaining !== null ? fmtTime(Math.ceil(remaining)) : lot.status.toUpperCase()}
                   </Text>
                 </View>
-                {sold ? (
+                {!sold && lot.listing_type === 'giveaway' ? (
+                  enteredGiveaways.includes(String(lot.id)) ? (
+                    <Text style={styles.dockSold}>🎁 Entered ✓ — good luck!</Text>
+                  ) : (
+                    <Pressable style={styles.flashStartBtn} onPress={() => enterGiveaway(lot.id)}>
+                      <Text style={styles.flashStartText}>🎁 Enter giveaway — free entry</Text>
+                    </Pressable>
+                  )
+                ) : sold ? (
                   <Text style={styles.dockSold}>
                     {lot.status === 'sold'
                       ? `🎉 Sold to ${bids[0]?.user ?? 'the high bidder'} for ${money(lot.current_price)}`
@@ -751,8 +967,25 @@ export default function RoomScreen() {
                     </View>
                     {lot.buy_now_price ? (
                       <Pressable style={styles.buyBtn} onPress={() => void buyProduct(lot)}>
-                        <Text style={styles.buyBtnText}>Buy Now · {money(lot.buy_now_price)}</Text>
+                        <Text style={styles.buyBtnText}>Buy Now · {money(buyPriceFor(lot))}</Text>
                       </Pressable>
+                    ) : null}
+                    {lot.accept_offers && lot.buy_now_price ? (
+                      <View style={styles.customRow}>
+                        <TextInput
+                          style={styles.dockInput}
+                          keyboardType="numeric"
+                          placeholder={`Offer under ${money(buyPriceFor(lot))}`}
+                          placeholderTextColor="#aaaaaa"
+                          value={offerAmt}
+                          onChangeText={setOfferAmt}
+                          returnKeyType="go"
+                          onSubmitEditing={makeOffer}
+                        />
+                        <Pressable style={styles.ghostBtnDark} onPress={makeOffer}>
+                          <Text style={styles.ghostBtnDarkText}>Make Offer</Text>
+                        </Pressable>
+                      </View>
                     ) : null}
                   </>
                 ) : (
@@ -1076,4 +1309,17 @@ const styles = StyleSheet.create({
   bidAmt: { color: '#111111', fontWeight: '800' },
   backBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 11 },
   backBtnText: { color: '#111111', fontWeight: '800' },
+  flashLine: { color: '#ffe414', fontWeight: '800', fontSize: 13, marginTop: 3 },
+  flashBox: { gap: 8 },
+  flashText: { color: '#ffe414', fontWeight: '800' },
+  flashStartBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 11, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
+  flashStartText: { color: '#111111', fontWeight: '900', fontSize: 14 },
+  simRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  simLabel: { color: '#ffffff', fontWeight: '700', flex: 1 },
+  offerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 12, padding: 10 },
+  offerText: { color: '#ffffff', fontWeight: '700', flex: 1 },
+  offerAccept: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  offerAcceptText: { color: '#111111', fontWeight: '800', fontSize: 12 },
+  offerDecline: { borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  offerDeclineText: { color: '#ffffff', fontWeight: '700', fontSize: 12 },
 });

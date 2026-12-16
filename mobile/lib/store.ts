@@ -31,6 +31,7 @@ export interface Listing {
   allowPreBids: boolean;
   acceptOffers: boolean;
   media: MediaItem[];
+  shippingProfileId?: string;
   showIds: string[];
   productId?: number;
   productIds?: number[];

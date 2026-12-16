@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -11,16 +11,20 @@ import {
   View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { C, CATEGORIES, apiBase, loadSession, mediaSrc } from '../../lib/api';
-import { Listing, ListingFormat, MediaItem, loadStore, saveStore, uid } from '../../lib/store';
+import { Listing, ListingFormat, MediaItem, ShippingProfile, loadStore, saveStore, uid } from '../../lib/store';
 
 const CONDITIONS = ['New', 'Used — like new', 'Used — good', 'As described'];
 const DURATIONS = [10, 15, 30, 60];
 
 export default function CreateListingScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ editId?: string }>();
+  const editId = params.editId as string | undefined;
+  const [profiles, setProfiles] = useState<ShippingProfile[]>([]);
+  const [shippingId, setShippingId] = useState('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('Collectibles');
@@ -37,6 +41,33 @@ export default function CreateListingScreen() {
   const [media, setMedia] = useState<MediaItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+
+  // Load shipping profiles + prefill when editing an existing listing.
+  useEffect(() => {
+    (async () => {
+      const s = await loadStore();
+      setProfiles(s.shippingProfiles);
+      if (!editId) return;
+      const l = s.listings.find((x) => x.id === editId);
+      if (!l) return;
+      setTitle(l.title);
+      setDescription(l.description || '');
+      setCategory(l.category || 'Collectibles');
+      setCondition(l.condition || 'Used — like new');
+      setFormat(l.format);
+      setPrice(l.format === 'buy_now' ? l.fixedPrice : l.startingBid);
+      setQuantity(String(l.quantity || 1));
+      setDuration(l.auctionDuration || 30);
+      setSequential(l.sequentialLots !== false);
+      setPreBids(!!l.allowPreBids);
+      setOffers(!!l.acceptOffers);
+      setSuddenDeath(!!l.suddenDeath);
+      setShippingId(l.shippingProfileId || '');
+      setMedia(l.media.filter((m) => m.kind === 'photo'));
+      const vid = l.media.find((m) => m.kind === 'video');
+      if (vid) setVideoUrl(vid.url);
+    })();
+  }, [editId]);
 
   const addPhoto = async () => {
     setErr('');
@@ -109,11 +140,20 @@ export default function CreateListingScreen() {
         allowPreBids: format === 'auction' ? preBids : false,
         acceptOffers: offers,
         media: allMedia,
+        shippingProfileId: shippingId || undefined,
         showIds: [],
         createdAt: now,
         updatedAt: now,
       };
-      store.listings = [listing, ...store.listings];
+      if (editId) {
+        store.listings = store.listings.map((x) =>
+          x.id === editId
+            ? { ...x, ...listing, id: x.id, productId: x.productId, productIds: x.productIds, streamId: x.streamId, showIds: x.showIds, createdAt: x.createdAt }
+            : x,
+        );
+      } else {
+        store.listings = [listing, ...store.listings];
+      }
       await saveStore(store);
       router.back();
     } catch (e) {
@@ -125,7 +165,7 @@ export default function CreateListingScreen() {
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <Text style={styles.h}>Create listing</Text>
+      <Text style={styles.h}>{editId ? 'Edit listing' : 'Create listing'}</Text>
 
       <Text style={styles.label}>Photos</Text>
       <View style={styles.mediaRow}>
@@ -217,12 +257,26 @@ export default function CreateListingScreen() {
         <Switch value={suddenDeath} onValueChange={setSuddenDeath} trackColor={{ true: '#111111' }} />
       </View>
 
+      <Text style={styles.label}>Shipping profile</Text>
+      <View style={styles.chips}>
+        <Pressable onPress={() => setShippingId('')} style={[styles.chip, shippingId === '' && styles.chipActive]}>
+          <Text style={[styles.chipText, shippingId === '' && styles.chipTextActive]}>Default profile</Text>
+        </Pressable>
+        {profiles.map((p) => (
+          <Pressable key={p.id} onPress={() => setShippingId(p.id)} style={[styles.chip, shippingId === p.id && styles.chipActive]}>
+            <Text style={[styles.chipText, shippingId === p.id && styles.chipTextActive]}>
+              {p.name}{p.costType === 'flat' && p.cost ? ` · £${p.cost}` : p.costType === 'free' ? ' · Free' : ''}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+
       <Text style={styles.label}>Product video link (optional)</Text>
       <TextInput style={styles.input} value={videoUrl} onChangeText={setVideoUrl} placeholder="https://…/product-video.mp4" placeholderTextColor={C.muted} autoCapitalize="none" autoCorrect={false} />
 
       {err ? <Text style={styles.error}>{err}</Text> : null}
       <Pressable style={styles.btn} onPress={save} disabled={busy}>
-        {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Save listing</Text>}
+        {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>{editId ? 'Save changes' : 'Save listing'}</Text>}
       </Pressable>
     </ScrollView>
   );
