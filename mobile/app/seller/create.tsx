@@ -77,10 +77,14 @@ export default function CreateListingScreen() {
         setErr('Log in as a seller first (Account tab).');
         return;
       }
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        setErr('Photo permission denied — allow it to add photos.');
-        return;
+      // Don't hard-block on the pre-request: on modern Android the system
+      // photo picker opens without the broad media permission, and the
+      // request itself can report denied when the permission isn't
+      // declared. Launch directly and let the picker prompt decide.
+      try {
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
+      } catch {
+        // fall through to the picker
       }
       const picked = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
