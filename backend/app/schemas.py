@@ -86,14 +86,24 @@ class DirectMessageOut(BaseModel):
     sender_username: str = ""
     body: str
     created_at: datetime
+    read_at: datetime | None = None
 
 
 class ConversationOut(BaseModel):
     user_id: int
     username: str = ""
     full_name: str = ""
+    role: str = ""
     last_body: str = ""
     last_at: datetime
+    unread_count: int = 0
+
+
+class UserSearchOut(BaseModel):
+    id: int
+    username: str = ""
+    full_name: str = ""
+    role: str = ""
 
 
 # ---------------------------------------------------------------- admin

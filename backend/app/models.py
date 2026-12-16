@@ -498,6 +498,9 @@ class DirectMessage(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False, index=True
     )
+    read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
 
     sender: Mapped[User] = relationship("User", foreign_keys=[sender_id], back_populates="messages_sent")
     recipient: Mapped[User] = relationship("User", foreign_keys=[recipient_id], back_populates="messages_received")
