@@ -2258,6 +2258,11 @@ function LiveRoom(props: {
   const giveawaysRef = useRef(0);
   const peakRef = useRef(room.viewers || 0);
   const endedRef = useRef(false);
+  // True ONLY when the show itself has ended (End Show tapped / server
+  // show:ended) — unlike `showEnded` below (last lot sold), which must
+  // NOT stop the seller's camera: the seller stays live to thank the
+  // buyer, talk, or add the next item.
+  const [showReallyEnded, setShowReallyEnded] = useState(false);
   const roomRef = useRef(room);
   roomRef.current = room;
   const bumpSale = (amount: number) => { salesRef.current += amount; setSalesTotal(salesRef.current); };
@@ -2594,6 +2599,7 @@ function LiveRoom(props: {
   const handleShowEndedLocal = () => {
     if (endedRef.current) return;
     endedRef.current = true;
+    setShowReallyEnded(true);
     props.onShowEnded?.(buildSummary(), roomRef.current.chat);
   };
   // Simulated viewers/bids/chat (seller-enabled test mode, local only).
@@ -2919,13 +2925,13 @@ function LiveRoom(props: {
               isPublisher={isOwner}
               cameraFirst={camPublish}
               facingMode={(() => { try { return sessionStorage.getItem('bidlive-camera-facing') === 'environment' ? 'environment' : 'user'; } catch { return 'user'; } })()}
-              enabled={!showEnded && (!isOwner || camPublish)}
+              enabled={!showReallyEnded && (!isOwner || camPublish)}
               apiUrl={API_URL}
               title={lot.title}
               fallback={null}
             />
           </Suspense>
-          {isOwner && stageMode === 'image' && !showEnded && (
+          {isOwner && stageMode === 'image' && !showReallyEnded && (
             camPublish ? (
               <button type="button" className="btn ghost camera-on-cta" onClick={() => setStageMode('camera')}>
                 ⛶ Camera fullscreen
