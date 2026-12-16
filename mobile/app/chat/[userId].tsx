@@ -90,10 +90,12 @@ export default function ChatScreen() {
     if (!token || busy) return;
     setErr('');
     try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        setErr('Photo permission denied — allow it to send photos.');
-        return;
+      // Don't hard-block on the pre-request (see listing photo flow):
+      // launch the system picker directly and let it prompt.
+      try {
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
+      } catch {
+        // fall through to the picker
       }
       const picked = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],

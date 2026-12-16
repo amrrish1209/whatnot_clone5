@@ -46,7 +46,8 @@
     "plugins": [
       "expo-router",
       "expo-video",
-      "expo-notifications"
+      "expo-notifications",
+      "expo-image-picker"
     ],
     "extra": {
       "router": {
