@@ -27,6 +27,7 @@ export default function CategoriesScreen() {
   const router = useRouter();
   const [rooms, setRooms] = useState<FeedRoom[]>([]);
   const [category, setCategory] = useState('All');
+  const [sortTab, setSortTab] = useState<'recommended' | 'popular' | 'az'>('recommended');
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -44,6 +45,16 @@ export default function CategoriesScreen() {
       load();
     }, [load]),
   );
+
+  const countFor = (c: string) =>
+    rooms.filter((r) =>
+      categoryMatches(r.stream.category, c, r.products.map((p) => p.category), r.products.map((p) => p.title), r.stream.title),
+    ).length;
+  const sortedCats = [...CATEGORIES.filter((c) => c !== 'All')].sort((a, b) => {
+    if (sortTab === 'popular') return countFor(b) - countFor(a);
+    if (sortTab === 'az') return a.localeCompare(b);
+    return 0;
+  });
 
   const visible = rooms.filter((r) =>
     categoryMatches(
@@ -66,17 +77,38 @@ export default function CategoriesScreen() {
   return (
     <ScrollView contentContainerStyle={styles.content}>
       <Text style={styles.h}>Categories</Text>
-      <View style={styles.grid}>
-        {CATEGORIES.filter((c) => c !== 'All').map((c) => (
+      <View style={styles.sortRow}>
+        {(
+          [
+            ['recommended', 'Recommended'],
+            ['popular', 'Popular'],
+            ['az', 'A–Z'],
+          ] as ['recommended' | 'popular' | 'az', string][]
+        ).map(([key, label]) => (
           <Pressable
-            key={c}
-            style={[styles.tile, category === c && styles.tileActive]}
-            onPress={() => setCategory(category === c ? 'All' : c)}
+            key={key}
+            style={[styles.sortChip, sortTab === key && styles.sortChipActive]}
+            onPress={() => setSortTab(key)}
           >
-            <Text style={styles.tileEmoji}>{emojiFor(c)}</Text>
-            <Text style={styles.tileLabel} numberOfLines={1}>{c}</Text>
+            <Text style={[styles.sortChipText, sortTab === key && styles.sortChipTextActive]}>{label}</Text>
           </Pressable>
         ))}
+      </View>
+      <View style={styles.grid}>
+        {sortedCats.map((c) => {
+          const n = countFor(c);
+          return (
+            <Pressable
+              key={c}
+              style={[styles.tile, category === c && styles.tileActive]}
+              onPress={() => setCategory(category === c ? 'All' : c)}
+            >
+              <Text style={styles.tileEmoji}>{emojiFor(c)}</Text>
+              <Text style={styles.tileLabel} numberOfLines={1}>{c}</Text>
+              {n > 0 ? <Text style={styles.tileCount}>{n} live</Text> : null}
+            </Pressable>
+          );
+        })}
       </View>
       <Text style={styles.h2}>{category === 'All' ? 'All live shows' : category} · {visible.length}</Text>
       {visible.length === 0 ? (
@@ -129,6 +161,12 @@ const styles = StyleSheet.create({
   tileActive: { backgroundColor: C.yellow },
   tileEmoji: { fontSize: 22 },
   tileLabel: { color: C.text, fontWeight: '700', fontSize: 12, textAlign: 'center' },
+  tileCount: { color: '#b91c1c', fontWeight: '800', fontSize: 10 },
+  sortRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  sortChip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  sortChipActive: { backgroundColor: '#111111' },
+  sortChipText: { color: '#333333', fontWeight: '700', fontSize: 13 },
+  sortChipTextActive: { color: '#fff' },
   rooms: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   roomCard: { width: '47%', marginBottom: 16 },
   thumb: { aspectRatio: 4 / 4.6, borderRadius: 16, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
