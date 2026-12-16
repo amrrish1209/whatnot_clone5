@@ -19,6 +19,9 @@
     "production": {
       "android": {
         "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://whatnot-clone5.onrender.com"
       }
     }
   }

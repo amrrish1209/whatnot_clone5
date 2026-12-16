@@ -6,6 +6,13 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "whatnotclone",
+    "updates": {
+      "url": "https://u.expo.dev/b9e61a19-5728-4874-ba43-64555acf4e3a",
+      "fallbackToCacheTimeout": 0
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": false,
