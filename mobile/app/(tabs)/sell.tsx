@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 
 import { AUCTION_SECONDS, C, CATEGORIES, StreamRaw, User, apiJson, clearSession, loadSession } from '../../lib/api';
-import { SellerStore, listingPrice, loadStore, saveStore, showBucket } from '../../lib/store';
+import { SellerStore, listingPrice, loadStore, saveStore, showBucket, uid } from '../../lib/store';
 
 export default function SellScreen() {
   const router = useRouter();
@@ -146,7 +146,7 @@ export default function SellScreen() {
         body: { title: title.trim() || 'My live show', category },
         token,
       });
-      await apiJson(`/streams/${stream.id}/products`, {
+      const prod = await apiJson<{ id: number }>(`/streams/${stream.id}/products`, {
         method: 'POST',
         body: {
           title: lotTitle.trim() || 'Opening lot',
@@ -158,6 +158,42 @@ export default function SellScreen() {
         },
         token,
       });
+      // Persist the lot as a store listing too, so it stays available in
+      // My Listings and inside Schedule Show afterwards (previously the
+      // quick form created only a backend product and the lot vanished
+      // from the scheduling flow).
+      try {
+        const s = await loadStore();
+        const now = new Date().toISOString();
+        s.listings = [
+          {
+            id: uid('listing'),
+            title: lotTitle.trim() || 'Opening lot',
+            description: '',
+            category,
+            condition: 'As described',
+            format: buyNow ? 'buy_now' : 'auction',
+            startingBid: startPrice,
+            fixedPrice: buyNow || '',
+            quantity: 1,
+            sequentialLots: false,
+            suddenDeath: false,
+            allowPreBids: true,
+            acceptOffers: false,
+            media: videoUrl.trim() ? [{ kind: 'video', url: videoUrl.trim(), name: 'Product video' }] : [],
+            showIds: [],
+            productId: prod.id,
+            streamId: stream.id,
+            createdAt: now,
+            updatedAt: now,
+          },
+          ...s.listings,
+        ];
+        await saveStore(s);
+        setSellerStore(s);
+      } catch {
+        // store persistence is best-effort; the live product already exists
+      }
       await apiJson(`/streams/${stream.id}/status`, {
         method: 'PATCH',
         body: { status: 'live' },
