@@ -64,6 +64,7 @@ type Order = {
   status: 'Awaiting payment' | 'Paid' | 'Shipped' | 'Delivered' | 'Cancelled' | 'Refunded';
 };
 type View = 'home' | 'categories' | 'seller' | 'orders' | 'dashboard' | 'settings' | 'adPanel' | 'createlisting' | 'inventory' | 'scheduleshow' | 'profileshop' | 'showdetail' | 'prelive' | 'rehearsal' | 'showsummary';
+type DmMsg = { id: number; sender_id: number; recipient_id: number; sender_username: string; body: string; created_at: string };
 type WsEventMsg = {
   type?: string; product_id?: number; amount?: string; current_price?: string;
   remaining_seconds?: number; username?: string; user_id?: number; text?: string; status?: string; detail?: string;
@@ -2219,7 +2220,12 @@ function LiveRoom(props: {
   // Seller profile bottom sheet (tap seller header in the live room).
   const [sellerSheetOpen, setSellerSheetOpen] = useState(false);
   const [sheetAction, setSheetAction] = useState<'tip' | 'message' | 'block' | 'report' | null>(null);
-  const [sellerMsgText, setSellerMsgText] = useState('');
+  // DM conversation with the seller (full-screen, like the real app).
+  const [dmOpen, setDmOpen] = useState(false);
+  const [dmMessages, setDmMessages] = useState<DmMsg[]>([]);
+  const [dmText, setDmText] = useState('');
+  const [dmBusy, setDmBusy] = useState(false);
+  const [dmErr, setDmErr] = useState('');
   const [sheetReportText, setSheetReportText] = useState('');
   const [sheetMsg, setSheetMsg] = useState('');
   const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
@@ -2469,6 +2475,74 @@ function LiveRoom(props: {
     // props.user?.name only seeds join params; reconnect on token/room change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room.backendId, props.token]);
+
+  // DM thread with the seller: load on open, poll for new messages
+  // while the DM screen is open.
+  useEffect(() => {
+    if (!dmOpen || room.backendSellerId === undefined || !props.token) return;
+    let cancelled = false;
+    const loadThread = () => {
+      apiJson<DmMsg[]>(`/messages/thread/${room.backendSellerId}`, { token: props.token })
+        .then((msgs) => { if (!cancelled && Array.isArray(msgs)) setDmMessages(msgs); })
+        .catch(() => { /* transient — next poll retries */ });
+    };
+    loadThread();
+    const iv = setInterval(loadThread, 3000);
+    return () => { cancelled = true; clearInterval(iv); };
+  }, [dmOpen, room.backendSellerId, props.token]);
+
+  const sendDmBody = async (body: string) => {
+    if (room.backendSellerId === undefined || !props.token) {
+      setDmErr('Messaging is unavailable in this room.');
+      return;
+    }
+    setDmBusy(true);
+    setDmErr('');
+    try {
+      const msg = await apiJson<DmMsg>('/messages', {
+        method: 'POST',
+        body: { recipient_id: room.backendSellerId, body },
+        token: props.token,
+      });
+      setDmMessages((prev) => [...prev, msg]);
+    } catch (err) {
+      setDmErr(err instanceof ApiError ? err.message : 'Could not send — try again.');
+    } finally {
+      setDmBusy(false);
+    }
+  };
+
+  const sendDm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const t = dmText.trim();
+    if (!t || dmBusy) return;
+    setDmText('');
+    await sendDmBody(t);
+  };
+
+  const sendDmPhoto = async (file: File | undefined) => {
+    if (!file || !props.token) return;
+    setDmBusy(true);
+    setDmErr('');
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await fetch(`${API_URL}/media/image`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${props.token}` },
+        body: form,
+      });
+      const data = (await res.json().catch(() => null)) as { url?: string; detail?: string } | null;
+      if (!res.ok || !data?.url) {
+        throw new ApiError(res.status, typeof data?.detail === 'string' ? data.detail : `Photo upload failed (${res.status})`);
+      }
+      await sendDmBody(data.url);
+    } catch (err) {
+      setDmErr(err instanceof ApiError ? err.message : 'Could not send photo — try again.');
+    } finally {
+      setDmBusy(false);
+    }
+  };
 
   // In-room resync: poll product states every 5s (and on tab-visible) so a
   // missed WS event (socket hiccup, backgrounded tab) self-heals within
@@ -3143,15 +3217,15 @@ function LiveRoom(props: {
                 <button type="button" className="seller-sheet-row" onClick={() => { setSellerSheetOpen(false); props.onViewShop?.(); }}>
                   <span className="acct-icon" aria-hidden>👤</span><span>View Profile</span><span className="acct-chev" aria-hidden>›</span>
                 </button>
-                <button type="button" className="seller-sheet-row" onClick={() => setSheetAction(sheetAction === 'message' ? null : 'message')}>
+                <button type="button" className="seller-sheet-row" onClick={() => {
+                  if (isOwner) { setSheetMsg('This is your own shop — buyers can message you from their side.'); return; }
+                  if (!props.user) { setSellerSheetOpen(false); props.notify('Log in to message the seller.'); return; }
+                  setSellerSheetOpen(false);
+                  setDmErr('');
+                  setDmOpen(true);
+                }}>
                   <span className="acct-icon" aria-hidden>💬</span><span>Message</span><span className="acct-chev" aria-hidden>›</span>
                 </button>
-                {sheetAction === 'message' && (
-                  <form className="seller-sheet-form" onSubmit={(e) => { e.preventDefault(); const t = sellerMsgText.trim(); if (!t) return; handleChat(t); setSellerMsgText(''); setSheetMsg('Message sent to the seller in chat.'); }}>
-                    <input value={sellerMsgText} onChange={(e) => setSellerMsgText(e.target.value)} placeholder={`Message ${room.seller}…`} aria-label="Message to seller" />
-                    <button className="btn yellow small" type="submit">Send</button>
-                  </form>
-                )}
                 <button type="button" className="seller-sheet-row" onClick={() => { setSellerSheetOpen(false); setChatText(`@${room.seller} `); window.setTimeout(() => document.querySelector<HTMLTextAreaElement | HTMLInputElement>('.chat-form input')?.focus(), 60); }}>
                   <span className="acct-icon" aria-hidden>💭</span><span>Mention in Chat</span><span className="acct-chev" aria-hidden>›</span>
                 </button>
@@ -3189,6 +3263,36 @@ function LiveRoom(props: {
                 )}
                 {sheetMsg && <p className="acct-ok seller-sheet-msg">{sheetMsg}</p>}
               </div>
+            </div>
+          )}
+          {dmOpen && (
+            <div className="dm-screen" role="dialog" aria-modal="true" aria-label={`Messages with ${room.seller}`}>
+              <button type="button" className="dm-back" onClick={() => setDmOpen(false)} aria-label="Back">‹</button>
+              <div className="dm-head">
+                <span className="dm-avatar" aria-hidden>{room.seller.slice(0, 1)}</span>
+                <strong className="dm-username">{room.handle.replace(/^@/, '')}</strong>
+                <span className="dm-displayname">{room.seller}</span>
+                <button type="button" className="dm-view-profile" onClick={() => { setDmOpen(false); setSellerSheetOpen(true); }}>View Profile</button>
+              </div>
+              <div className="dm-list">
+                {dmMessages.map((m) => (
+                  <div key={m.id} className={'dm-bubble-row' + (m.sender_id === props.user?.id ? ' me' : '')}>
+                    <div className="dm-bubble">
+                      {m.body.startsWith('/media/') ? <img src={mediaSrc(m.body)} alt="" /> : m.body}
+                    </div>
+                  </div>
+                ))}
+                {dmMessages.length === 0 && <p className="dm-empty">No messages yet — say hi to {room.seller}!</p>}
+              </div>
+              {dmErr && <p className="dm-err" role="alert">{dmErr}</p>}
+              <form className="dm-inputbar" onSubmit={sendDm}>
+                <label className="dm-camera" aria-label="Send a photo">
+                  📷
+                  <input type="file" accept="image/*" hidden onChange={(e) => { void sendDmPhoto(e.target.files?.[0]); e.target.value = ''; }} />
+                </label>
+                <input className="dm-text" value={dmText} onChange={(e) => setDmText(e.target.value)} placeholder="Send Message..." aria-label="Message" />
+                <button type="submit" className="dm-send" disabled={dmBusy || !dmText.trim()}>Send</button>
+              </form>
             </div>
           )}
           <div className="right-rail">

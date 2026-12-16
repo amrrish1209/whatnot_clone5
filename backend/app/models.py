@@ -128,6 +128,14 @@ class User(Base):
         back_populates="user", cascade="all, delete-orphan",
         order_by="PaymentMethod.created_at.desc()",
     )
+    messages_sent: Mapped[list["DirectMessage"]] = relationship(
+        "DirectMessage", foreign_keys="DirectMessage.sender_id",
+        back_populates="sender", cascade="all, delete-orphan",
+    )
+    messages_received: Mapped[list["DirectMessage"]] = relationship(
+        "DirectMessage", foreign_keys="DirectMessage.recipient_id",
+        back_populates="recipient", cascade="all, delete-orphan",
+    )
 
 
 class Stream(Base):
@@ -470,3 +478,26 @@ class GiveawayEntry(Base):
 
     product: Mapped[Product] = relationship(back_populates="giveaway_entries")
     user: Mapped[User] = relationship("User", foreign_keys=[user_id])
+
+
+class DirectMessage(Base):
+    """One direct (1:1) message between two users (e.g. buyer -> seller
+    from the seller profile sheet). Body is text, or a "/media/..." path
+    for photo messages sent via the DM camera button."""
+
+    __tablename__ = "direct_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sender_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    recipient_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    body: Mapped[str] = mapped_column(String(2000), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False, index=True
+    )
+
+    sender: Mapped[User] = relationship("User", foreign_keys=[sender_id], back_populates="messages_sent")
+    recipient: Mapped[User] = relationship("User", foreign_keys=[recipient_id], back_populates="messages_received")

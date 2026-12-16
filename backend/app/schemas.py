@@ -70,6 +70,24 @@ class TokenOut(BaseModel):
     user: UserOut
 
 
+# ---------------------------------------------------------------- direct messages
+
+class DirectMessageCreate(BaseModel):
+    recipient_id: int = Field(gt=0)
+    body: str = Field(min_length=1, max_length=2000)
+
+
+class DirectMessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    sender_id: int
+    recipient_id: int
+    sender_username: str = ""
+    body: str
+    created_at: datetime
+
+
 # ---------------------------------------------------------------- admin
 
 class AdminSuspendRequest(BaseModel):
