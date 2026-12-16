@@ -93,6 +93,10 @@ export default function RoomScreen() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [lotsOpen, setLotsOpen] = useState(false);
   const [bidsOpen, setBidsOpen] = useState(false);
+  const [bidsTitle, setBidsTitle] = useState<'Bid history' | 'Top supporters'>('Bid history');
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [noteText, setNoteText] = useState('');
+  const [noteOverride, setNoteOverride] = useState('');
   const [reportOpen, setReportOpen] = useState(false);
   const [reportText, setReportText] = useState('');
   const [tips, setTips] = useState(0);
@@ -779,13 +783,13 @@ export default function RoomScreen() {
     setChatText('');
   };
 
-  const sendReaction = () => {
+  const sendReaction = (emoji: string = '🔥') => {
     if (!user) {
       router.push('/account' as Href);
       return;
     }
-    if (!sendWs({ type: 'chat', text: '🔥' })) {
-      setChat((prev) => [...prev.slice(-60), { user: user.full_name || user.username, text: '🔥' }]);
+    if (!sendWs({ type: 'chat', text: emoji })) {
+      setChat((prev) => [...prev.slice(-60), { user: user.full_name || user.username, text: emoji }]);
     }
   };
 
@@ -816,6 +820,14 @@ export default function RoomScreen() {
   const showStartLabel = stream.started_at
     ? new Date(stream.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : null;
+  const topSupporters = (() => {
+    const m = new Map<string, number>();
+    for (const b of bids) {
+      const a = Number(b.amount) || 0;
+      m.set(b.user, Math.max(m.get(b.user) || 0, a));
+    }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  })();
 
   const openShopSelf = () =>
     router.push({
@@ -877,6 +889,16 @@ export default function RoomScreen() {
         <View style={styles.viewersPill}>
           <Text style={styles.viewersText}>👁 {simOn && simViewers ? simViewers : stream.viewer_count || 128}</Text>
         </View>
+        <Pressable
+          style={styles.circleBtn}
+          onPress={() => {
+            setBidsTitle('Top supporters');
+            setBidsOpen(true);
+          }}
+          accessibilityLabel="Top supporters"
+        >
+          <Text style={{ fontSize: 16 }}>👑</Text>
+        </Pressable>
         <Pressable style={styles.circleBtn} onPress={() => router.back()} accessibilityLabel="Close room">
           <Text style={styles.circleBtnText}>⌄</Text>
         </Pressable>
@@ -895,29 +917,19 @@ export default function RoomScreen() {
 
       {/* Right rail */}
       <View style={styles.rail}>
-        <Pressable style={styles.railBtn} onPress={() => setLotsOpen(true)}>
-          <Text style={styles.railIcon}>•••</Text>
-          <Text style={styles.railLabel}>More</Text>
+        <Pressable style={styles.railBtn} onPress={shareShow}>
+          <Text style={styles.railIcon}>↗</Text>
+          <Text style={styles.railLabel}>Share</Text>
         </Pressable>
         <Pressable
           style={styles.railBtn}
           onPress={() => {
-            void Share.share({
-              message: `Clip: ${lot?.title || stream.title} — ${money(lot?.current_price || 0)} in "${stream.title}"`,
-              title: 'Clip this moment',
-            }).catch(() => {});
+            setNoteText(noteOverride || lot?.description || lot?.condition || '');
+            setNotesOpen(true);
           }}
         >
-          <Text style={styles.railIcon}>🎬</Text>
-          <Text style={styles.railLabel}>Clip</Text>
-        </Pressable>
-        <Pressable style={styles.railBtn} onPress={boostRoom}>
-          <Text style={styles.railIcon}>🚀</Text>
-          <Text style={styles.railLabel}>Boost{boosts > 0 ? ` ${boosts}` : ''}</Text>
-        </Pressable>
-        <Pressable style={styles.railBtn} onPress={shareShow}>
-          <Text style={styles.railIcon}>↗</Text>
-          <Text style={styles.railLabel}>Share</Text>
+          <Text style={styles.railIcon}>🗒️</Text>
+          <Text style={styles.railLabel}>Notes</Text>
         </Pressable>
         <Pressable style={styles.railBtn} onPress={() => router.push('/orders' as Href)}>
           <Text style={styles.railIcon}>👛</Text>
@@ -943,6 +955,14 @@ export default function RoomScreen() {
               <Text style={styles.miniChatUser}>{m.user} </Text>
               {m.text}
             </Text>
+          ))}
+        </View>
+
+        <View style={styles.reactionsRow}>
+          {['🔥', '👏', '❤️', '😂', '👍'].map((e) => (
+            <Pressable key={e} style={styles.reactionBtn} onPress={() => sendReaction(e)}>
+              <Text style={{ fontSize: 17 }}>{e}</Text>
+            </Pressable>
           ))}
         </View>
 
@@ -1093,7 +1113,12 @@ export default function RoomScreen() {
                 <View style={styles.dockHead}>
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.dockTitle} numberOfLines={1}>{lot.title}</Text>
-                    <Pressable onPress={() => setBidsOpen(true)}>
+                    <Pressable
+                      onPress={() => {
+                        setBidsTitle('Bid history');
+                        setBidsOpen(true);
+                      }}
+                    >
                       <Text style={styles.dockBid}>
                         {sold ? (lot.status === 'sold' ? 'SOLD' : 'ENDED') : `Bid ${money(lot.current_price)}`}
                         {bids[0] ? ` · ${bids[0].user}` : ''} ▾
@@ -1186,11 +1211,50 @@ export default function RoomScreen() {
             onSubmitEditing={sendChat}
             returnKeyType="send"
           />
-          <Pressable style={styles.reactBtn} onPress={sendReaction}>
+          <Pressable style={styles.reactBtn} onPress={() => sendReaction('🔥')}>
             <Text style={{ fontSize: 20 }}>🔥</Text>
           </Pressable>
         </View>
       </View>
+
+      {/* Notes sheet (seller notes for the current lot) */}
+      <Modal visible={notesOpen} transparent animationType="slide" onRequestClose={() => setNotesOpen(false)}>
+        <Pressable style={styles.sheetOverlay} onPress={() => setNotesOpen(false)} />
+        <View style={styles.sheet}>
+          <View style={styles.sheetHead}>
+            <Text style={styles.sheetTitle}>🗒️ Seller notes</Text>
+            <View style={{ flex: 1 }} />
+            <Pressable onPress={() => setNotesOpen(false)} hitSlop={10}>
+              <Text style={styles.sheetClose}>✕</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.sellerSub}>{lot?.title || stream.title}</Text>
+          {isOwner ? (
+            <>
+              <TextInput
+                style={styles.reportInput}
+                value={noteText}
+                onChangeText={setNoteText}
+                placeholder="Note for buyers about this lot (condition, shipping, extras…)"
+                placeholderTextColor={C.muted}
+                multiline
+              />
+              <Pressable
+                style={styles.sheetPrimary}
+                onPress={() => {
+                  setNoteOverride(noteText);
+                  setNotesOpen(false);
+                  setNotice('Seller note saved for this lot.');
+                }}
+              >
+                <Text style={styles.sheetPrimaryText}>Save note</Text>
+              </Pressable>
+            </>
+          ) : (
+            <Text style={styles.notesBody}>{noteOverride || lot?.description || lot?.condition || 'No notes for this lot yet.'}</Text>
+          )}
+        </View>
+      </Modal>
 
       {/* Seller sheet (buyer view of the seller) */}
       <Modal visible={sheetOpen} transparent animationType="slide" onRequestClose={() => setSheetOpen(false)}>
@@ -1355,13 +1419,24 @@ export default function RoomScreen() {
         <Pressable style={styles.sheetOverlay} onPress={() => setBidsOpen(false)} />
         <View style={styles.sheet}>
           <View style={styles.sheetHead}>
-            <Text style={styles.sheetTitle}>Bid history</Text>
+            <Text style={styles.sheetTitle}>{bidsTitle}</Text>
             <View style={{ flex: 1 }} />
             <Pressable onPress={() => setBidsOpen(false)} hitSlop={10}>
               <Text style={styles.sheetClose}>✕</Text>
             </Pressable>
           </View>
-          {bids.length ? (
+          {bidsTitle === 'Top supporters' ? (
+            topSupporters.length ? (
+              topSupporters.map(([user, amt], i) => (
+                <View key={user} style={[styles.bidRow, i === 0 && styles.bidRowTop]}>
+                  <Text style={styles.bidUser}>{i + 1}. {user}</Text>
+                  <Text style={styles.bidAmt}>{money(amt)}</Text>
+                </View>
+              ))
+            ) : (
+              <Text style={styles.sellerSub}>No bids yet — top supporters appear here.</Text>
+            )
+          ) : bids.length ? (
             bids.map((b, i) => (
               <View key={i} style={[styles.bidRow, i === 0 && styles.bidRowTop]}>
                 <Text style={styles.bidUser}>{b.user}</Text>
@@ -1455,6 +1530,9 @@ const styles = StyleSheet.create({
     borderRadius: 999, paddingHorizontal: 16, paddingVertical: 11, color: '#ffffff',
   },
   reactBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.5)', borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.55)', alignItems: 'center', justifyContent: 'center' },
+  reactionsRow: { flexDirection: 'row', gap: 2, maxWidth: '82%' },
+  reactionBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
+  notesBody: { color: C.text, fontSize: 15, lineHeight: 21, marginTop: 8 },
   sheetOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)' },
   sheet: { backgroundColor: '#ffffff', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 28, maxHeight: '78%' },
   sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },

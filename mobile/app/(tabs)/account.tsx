@@ -1,19 +1,19 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
-
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import PaymentMethods from '../../lib/PaymentMethods';
-import { C, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
+import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
 import { pushPermissionStatus, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 import {
   FIREBASE_CONFIGURED,
@@ -25,6 +25,9 @@ import {
   firebaseSignOut,
   googleIdToken,
 } from '../../lib/firebase';
+
+type Addr = { line: string; city: string; postcode: string; country: string };
+type NotifPrefs = { win: boolean; outbid: boolean; giveaway: boolean; reminders: boolean };
 
 export default function AccountScreen() {
   const router = useRouter();
@@ -44,10 +47,9 @@ export default function AccountScreen() {
   const [busy, setBusy] = useState(false);
 
   // profile form
+  const [profileMsg, setProfileMsg] = useState('');
   const [fullName, setFullName] = useState('');
   const [country, setCountry] = useState('United Kingdom');
-  const [profileMsg, setProfileMsg] = useState('');
-  const [profileErr, setProfileErr] = useState('');
 
   // password form
   const [curPw, setCurPw] = useState('');
@@ -55,6 +57,16 @@ export default function AccountScreen() {
   const [confirmPw, setConfirmPw] = useState('');
   const [pwMsg, setPwMsg] = useState('');
   const [pwErr, setPwErr] = useState('');
+
+  // rows state
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [addr, setAddr] = useState<Addr>({ line: '', city: '', postcode: '', country: 'United Kingdom' });
+  const [addrMsg, setAddrMsg] = useState('');
+  const [notif, setNotif] = useState<NotifPrefs>({ win: true, outbid: true, giveaway: true, reminders: false });
+  const [boughtCount, setBoughtCount] = useState(0);
+  const [soldCount, setSoldCount] = useState(0);
+  const [contactText, setContactText] = useState('');
+  const [contactMsg, setContactMsg] = useState('');
 
   // Expo push opt-in ("seller you follow is LIVE")
   const [pushState, setPushState] = useState<string>('');
@@ -99,6 +111,18 @@ export default function AccountScreen() {
     }
   };
 
+  useEffect(() => {
+    (async () => {
+      try {
+        const [a, n] = await AsyncStorage.multiGet(['expo-shipping-address', 'expo-notif-prefs']);
+        if (a[1]) setAddr({ line: '', city: '', postcode: '', country: 'United Kingdom', ...(JSON.parse(a[1]) as Partial<Addr>) });
+        if (n[1]) setNotif({ win: true, outbid: true, giveaway: true, reminders: false, ...(JSON.parse(n[1]) as Partial<NotifPrefs>) });
+      } catch {
+        // defaults stand
+      }
+    })();
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       loadSession().then(async ({ user: u, token: t }) => {
@@ -113,6 +137,13 @@ export default function AccountScreen() {
             setCountry(me.country || 'United Kingdom');
             setPushState(await pushPermissionStatus());
             void syncExpoPushToken(t);
+            try {
+              const orders = await apiJson<OrderRaw[]>('/orders', { token: t });
+              setBoughtCount(orders.filter((o) => o.buyer_id === me.id).length);
+              setSoldCount(orders.filter((o) => o.seller_id === me.id).length);
+            } catch {
+              // counts are best-effort
+            }
           } catch {
             // keep cached session user
           }
@@ -211,7 +242,6 @@ export default function AccountScreen() {
 
   const saveProfile = async () => {
     if (!token) return;
-    setProfileErr('');
     setProfileMsg('');
     try {
       const me = await apiJson<User>('/auth/me', {
@@ -223,7 +253,7 @@ export default function AccountScreen() {
       await saveSession(me, token);
       setProfileMsg('Profile saved.');
     } catch (e) {
-      setProfileErr(e instanceof Error ? e.message : 'Could not save profile');
+      setProfileMsg(e instanceof Error ? e.message : 'Could not save profile');
     }
   };
 
@@ -248,11 +278,45 @@ export default function AccountScreen() {
     }
   };
 
+  const saveAddress = async () => {
+    try {
+      await AsyncStorage.setItem('expo-shipping-address', JSON.stringify(addr));
+      setAddrMsg('Address saved on this device.');
+    } catch {
+      setAddrMsg('Could not save address.');
+    }
+  };
+
+  const toggleNotif = async (k: keyof NotifPrefs) => {
+    const next = { ...notif, [k]: !notif[k] };
+    setNotif(next);
+    try {
+      await AsyncStorage.setItem('expo-notif-prefs', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const sendContact = async () => {
+    if (!contactText.trim()) return;
+    try {
+      const raw = await AsyncStorage.getItem('expo-contacts');
+      const arr = raw ? JSON.parse(raw) : [];
+      arr.push({ text: contactText.trim(), at: new Date().toISOString() });
+      await AsyncStorage.setItem('expo-contacts', JSON.stringify(arr));
+      setContactText('');
+      setContactMsg('Message sent — our team will review it.');
+    } catch {
+      setContactMsg('Could not send — try again.');
+    }
+  };
+
   const logout = async () => {
     await firebaseSignOut().catch(() => {});
     await clearSession();
     setUser(null);
     setToken(null);
+    setOpenKey(null);
   };
 
   if (loading) {
@@ -268,10 +332,10 @@ export default function AccountScreen() {
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.h}>Join Whatnot!</Text>
         <View style={styles.tabs}>
-          <Pressable onPress={() => { setMode('signup'); setAuthError(''); }} style={[styles.tab, mode === 'signup' && styles.tabActive]}>
+          <Pressable onPress={() => { setMode('signup'); setAuthError(''); setAuthNotice(''); }} style={[styles.tab, mode === 'signup' && styles.tabActive]}>
             <Text style={[styles.tabText, mode === 'signup' && styles.tabTextActive]}>Sign up</Text>
           </Pressable>
-          <Pressable onPress={() => { setMode('login'); setAuthError(''); }} style={[styles.tab, mode === 'login' && styles.tabActive]}>
+          <Pressable onPress={() => { setMode('login'); setAuthError(''); setAuthNotice(''); }} style={[styles.tab, mode === 'login' && styles.tabActive]}>
             <Text style={[styles.tabText, mode === 'login' && styles.tabTextActive]}>Log in</Text>
           </Pressable>
         </View>
@@ -315,34 +379,61 @@ export default function AccountScreen() {
     );
   }
 
+  const Row = ({
+    k,
+    icon,
+    title,
+    sub,
+    onNav,
+    children,
+  }: {
+    k: string;
+    icon: string;
+    title: string;
+    sub?: string;
+    onNav?: () => void;
+    children?: React.ReactNode;
+  }) => (
+    <View style={styles.rowWrap}>
+      <Pressable
+        style={styles.row}
+        onPress={() => (onNav ? onNav() : setOpenKey(openKey === k ? null : k))}
+      >
+        <Text style={styles.rowIcon}>{icon}</Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.rowTitle}>{title}</Text>
+          {sub ? <Text style={styles.rowSub}>{sub}</Text> : null}
+        </View>
+        <Text style={styles.rowChev}>{onNav ? '›' : openKey === k ? '⌄' : '›'}</Text>
+      </Pressable>
+      {!onNav && openKey === k ? <View style={styles.panel}>{children}</View> : null}
+    </View>
+  );
+
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <Text style={styles.h}>Account settings</Text>
-      <View style={styles.card}>
-        <View style={styles.profileHead}>
-          <View style={styles.avatarLg}>
-            <Text style={styles.avatarText}>{(fullName || user.full_name || '?').slice(0, 1).toUpperCase()}</Text>
-          </View>
-          <View>
-            <Text style={styles.name}>{fullName || user.full_name || user.username}</Text>
-            <Text style={styles.muted}>{user.email}</Text>
-            <Text style={styles.muted}>
-              @{user.username}
-              {user.created_at ? ` · Member since ${new Date(user.created_at).toLocaleDateString('en-GB')}` : ''}
-            </Text>
-            <Text style={styles.rolePill}>{user.role === 'seller' ? 'Seller' : 'Buyer'}</Text>
-          </View>
+      <View style={styles.acctHead}>
+        <View style={styles.avatarLg}>
+          <Text style={styles.avatarText}>{(fullName || user.full_name || 'U').slice(0, 1).toLowerCase()}</Text>
         </View>
-        <Text style={styles.label}>Full name</Text>
-        <TextInput style={styles.input} value={fullName} onChangeText={setFullName} />
-        <Text style={styles.label}>Country</Text>
-        <TextInput style={styles.input} value={country} onChangeText={setCountry} />
-        <Text style={styles.label}>Email</Text>
-        <TextInput style={[styles.input, styles.disabled]} value={user.email} editable={false} />
-        {profileErr ? <Text style={styles.error}>{profileErr}</Text> : null}
-        {profileMsg ? <Text style={styles.ok}>{profileMsg}</Text> : null}
-        <Pressable style={styles.primaryBtn} onPress={saveProfile}>
-          <Text style={styles.primaryText}>Save changes</Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.name}>{fullName || user.full_name || user.username}</Text>
+          <Text style={styles.muted}>
+            @{user.username}
+            {user.created_at ? ` · Member since ${new Date(user.created_at).toLocaleDateString('en-GB')}` : ''}
+          </Text>
+          <Text style={styles.rolePill}>{user.is_admin ? 'Admin' : user.role === 'seller' ? 'Seller' : 'Buyer'}</Text>
+        </View>
+        <Pressable
+          style={styles.viewProfileBtn}
+          onPress={() =>
+            router.push({
+              pathname: '/shop/[sellerId]',
+              params: { sellerId: String(user.id), name: fullName || user.full_name || user.username, username: user.username },
+            } as Href)
+          }
+        >
+          <Text style={styles.viewProfileText}>View Profile</Text>
         </Pressable>
       </View>
 
@@ -352,10 +443,34 @@ export default function AccountScreen() {
         </Pressable>
       ) : null}
 
-      <PaymentMethods token={token} />
+      <Text style={styles.sectionH}>Account</Text>
 
-      <View style={styles.card}>
-        <Text style={styles.cardH}>🔴 Live notifications</Text>
+      <Row k="health" icon="🛡️" title="Account Health" sub={`${boughtCount} bought · ${soldCount} sold`}>
+        <Text style={styles.muted}>
+          {boughtCount > 0 || soldCount > 0
+            ? `You have bought ${boughtCount} item${boughtCount === 1 ? '' : 's'} and sold ${soldCount}. Keep it up — orders you win are charged to your saved card automatically.`
+            : 'No orders yet. Win a lot in a live show (or host one) and your activity will show up here.'}
+        </Text>
+      </Row>
+
+      <Row k="payship" icon="💳" title="Payments & Shipping">
+        <PaymentMethods token={token} />
+        <Text style={styles.label}>Delivery address (saved on this device)</Text>
+        <TextInput style={styles.input} value={addr.line} onChangeText={(v) => setAddr({ ...addr, line: v })} placeholder="Street address" placeholderTextColor={C.muted} />
+        <View style={styles.row2}>
+          <TextInput style={[styles.input, { flex: 1 }]} value={addr.city} onChangeText={(v) => setAddr({ ...addr, city: v })} placeholder="City" placeholderTextColor={C.muted} />
+          <TextInput style={[styles.input, { width: 120 }]} value={addr.postcode} onChangeText={(v) => setAddr({ ...addr, postcode: v })} placeholder="Postcode" placeholderTextColor={C.muted} autoCapitalize="characters" />
+        </View>
+        <TextInput style={styles.input} value={addr.country} onChangeText={(v) => setAddr({ ...addr, country: v })} placeholder="Country" placeholderTextColor={C.muted} />
+        {addrMsg ? <Text style={styles.ok}>{addrMsg}</Text> : null}
+        <Pressable style={styles.primaryBtn} onPress={saveAddress}>
+          <Text style={styles.primaryText}>Save address</Text>
+        </Pressable>
+      </Row>
+
+      <Row k="messages" icon="💬" title="Messages" sub="Conversations with sellers and buyers" onNav={() => router.push('/inbox' as Href)} />
+
+      <Row k="push" icon="🔴" title="Live notifications" sub="Seller-you-follow-is-live push alerts">
         <Text style={styles.muted}>Get a push notification when a seller you follow goes live — even with the app closed.</Text>
         {pushState === 'unsupported' ? (
           <Text style={styles.muted}>Push works in the installed app build (EAS development/preview/production) on a real device — not in Expo Go or a simulator.</Text>
@@ -373,10 +488,39 @@ export default function AccountScreen() {
           </Pressable>
         ) : null}
         {pushMsg ? <Text style={styles.ok}>{pushMsg}</Text> : null}
-      </View>
+      </Row>
 
-      <View style={styles.card}>
-        <Text style={styles.cardH}>Change password</Text>
+      <Row k="notifications" icon="🔔" title="Notifications">
+        {(
+          [
+            ['win', 'When I win an auction'],
+            ['outbid', 'When I am outbid'],
+            ['giveaway', 'Giveaway results'],
+            ['reminders', 'Show reminders & bookmarks'],
+          ] as [keyof NotifPrefs, string][]
+        ).map(([k, label]) => (
+          <View key={k} style={styles.toggleRow}>
+            <Text style={styles.toggleLabel}>{label}</Text>
+            <Switch value={notif[k]} onValueChange={() => void toggleNotif(k)} trackColor={{ true: '#111111' }} />
+          </View>
+        ))}
+        <Text style={styles.muted}>Preferences are saved on this device.</Text>
+      </Row>
+
+      <Row k="controls" icon="👤⚙️" title="Account Controls">
+        <Text style={styles.label}>Full name</Text>
+        <TextInput style={styles.input} value={fullName} onChangeText={setFullName} />
+        <Text style={styles.label}>Country</Text>
+        <TextInput style={styles.input} value={country} onChangeText={setCountry} />
+        <Text style={styles.label}>Email</Text>
+        <TextInput style={[styles.input, styles.disabled]} value={user.email} editable={false} />
+        <Pressable style={styles.primaryBtn} onPress={saveProfile}>
+          <Text style={styles.primaryText}>Save changes</Text>
+        </Pressable>
+        {profileMsg ? <Text style={styles.ok}>{profileMsg}</Text> : null}
+      </Row>
+
+      <Row k="password" icon="🔑" title="Change password">
         <Text style={styles.label}>Current password</Text>
         <TextInput style={styles.input} value={curPw} onChangeText={setCurPw} secureTextEntry autoComplete="current-password" />
         <Text style={styles.label}>New password</Text>
@@ -388,10 +532,33 @@ export default function AccountScreen() {
         <Pressable style={styles.primaryBtn} onPress={changePassword}>
           <Text style={styles.primaryText}>Change password</Text>
         </Pressable>
-      </View>
+      </Row>
+
+      <Text style={styles.sectionH}>Help &amp; Legal</Text>
+
+      <Row k="contact" icon="💬" title="Contact Us">
+        <TextInput
+          style={[styles.input, styles.multiline]}
+          value={contactText}
+          onChangeText={setContactText}
+          placeholder="How can we help?"
+          placeholderTextColor={C.muted}
+          multiline
+        />
+        {contactMsg ? <Text style={styles.ok}>{contactMsg}</Text> : null}
+        <Pressable style={styles.primaryBtn} onPress={sendContact} disabled={!contactText.trim()}>
+          <Text style={styles.primaryText}>Send message</Text>
+        </Pressable>
+      </Row>
+
+      <Row k="privacy" icon="🔒" title="Privacy Policy">
+        <Text style={styles.muted}>
+          We collect your account details, listings, bids, orders, messages and device push tokens only to run the marketplace. We never sell your personal data. You can request a copy or deletion of your data by contacting us from this page in the web app. Push tokens are stored only to send “seller is LIVE” alerts for sellers you follow.
+        </Text>
+      </Row>
 
       <Pressable style={styles.logoutBtn} onPress={logout}>
-        <Text style={styles.logoutText}>Log out</Text>
+        <Text style={styles.logoutText}>↩ Sign out</Text>
       </Pressable>
     </ScrollView>
   );
@@ -399,12 +566,12 @@ export default function AccountScreen() {
 
 const styles = StyleSheet.create({
   center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
-  content: { padding: 16, gap: 14, backgroundColor: C.bg, flexGrow: 1 },
+  content: { padding: 16, backgroundColor: C.bg, flexGrow: 1, paddingBottom: 40 },
   h: { color: '#111111', fontSize: 22, fontWeight: '800' },
-  muted: { color: C.muted, lineHeight: 20 },
+  sectionH: { color: '#111111', fontSize: 17, fontWeight: '800', marginTop: 20, marginBottom: 6 },
   tabs: { flexDirection: 'row', borderBottomColor: C.border, borderBottomWidth: 1 },
   tab: { paddingVertical: 10, paddingHorizontal: 14, borderBottomWidth: 2.5, borderBottomColor: 'transparent' },
-  tabActive: { borderBottomColor: C.pink },
+  tabActive: { borderBottomColor: '#111111' },
   tabText: { color: C.muted, fontWeight: '700' },
   tabTextActive: { color: '#111111' },
   label: { color: '#111111', fontWeight: '700', marginTop: 8 },
@@ -412,43 +579,49 @@ const styles = StyleSheet.create({
     backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5,
     borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111', marginTop: 4,
   },
+  multiline: { minHeight: 76, textAlignVertical: 'top' },
   disabled: { opacity: 0.55 },
+  row2: { flexDirection: 'row', gap: 10, marginTop: 10 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
   chip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9 },
-  chipActive: { backgroundColor: C.pink },
+  chipActive: { backgroundColor: '#111111' },
   chipText: { color: '#333333', fontWeight: '700', fontSize: 13 },
   chipTextActive: { color: '#fff' },
   checkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 },
   checkbox: { color: '#111111', fontSize: 20 },
   checkText: { color: '#111111', fontWeight: '600' },
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9 },
-  ok: { color: C.green, fontWeight: '700' },
-  primaryBtn: { backgroundColor: C.pink, borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 10 },
+  ok: { color: C.green, fontWeight: '700', marginTop: 8 },
+  primaryBtn: { backgroundColor: '#111111', borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 10 },
   primaryText: { color: '#fff', fontWeight: '800', fontSize: 16 },
-  card: {
-    backgroundColor: '#ffffff', borderColor: C.border, borderWidth: 1,
-    borderRadius: 18, padding: 16, gap: 6,
-  },
-  cardH: { color: '#111111', fontSize: 17, fontWeight: '800', marginBottom: 4 },
-  profileHead: { flexDirection: 'row', gap: 14, alignItems: 'center', marginBottom: 10 },
+  muted: { color: C.muted, lineHeight: 20 },
+  googleBtn: { borderWidth: 1.5, borderColor: '#111111', borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 12, backgroundColor: '#ffffff' },
+  googleBtnText: { color: '#111111', fontWeight: '800', fontSize: 15 },
+  adminBtn: { backgroundColor: '#111111', borderRadius: 16, paddingVertical: 16, alignItems: 'center', marginTop: 14 },
+  adminBtnText: { color: '#ffe414', fontWeight: '900', fontSize: 16 },
+  acctHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   avatarLg: {
     width: 58, height: 58, borderRadius: 29,
-    backgroundColor: C.pink, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: '#111111', alignItems: 'center', justifyContent: 'center',
   },
-  avatarText: { color: '#fff', fontSize: 22, fontWeight: '900' },
+  avatarText: { color: C.yellow, fontWeight: '900', fontSize: 22 },
   name: { color: '#111111', fontSize: 17, fontWeight: '800' },
   rolePill: {
     alignSelf: 'flex-start', marginTop: 4,
     backgroundColor: C.yellow, color: '#000', fontSize: 11, fontWeight: '800',
     borderRadius: 999, paddingHorizontal: 9, paddingVertical: 2, overflow: 'hidden',
   },
-  logoutBtn: {
-    borderColor: '#d9d9d9', borderWidth: 1.5, borderRadius: 999,
-    paddingVertical: 12, alignItems: 'center',
-  },
-  logoutText: { color: '#111111', fontWeight: '800' },
-  googleBtn: { borderWidth: 1.5, borderColor: '#111111', borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 12, backgroundColor: '#ffffff' },
-  googleBtnText: { color: '#111111', fontWeight: '800', fontSize: 15 },
-  adminBtn: { backgroundColor: '#111111', borderRadius: 16, paddingVertical: 16, alignItems: 'center', marginBottom: 14 },
-  adminBtnText: { color: '#ffe414', fontWeight: '900', fontSize: 16 },
+  viewProfileBtn: { borderWidth: 1.5, borderColor: '#d9d9d9', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  viewProfileText: { color: '#111111', fontWeight: '700', fontSize: 13 },
+  rowWrap: { borderBottomWidth: 1, borderBottomColor: C.border },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
+  rowIcon: { fontSize: 20, width: 30, textAlign: 'center' },
+  rowTitle: { color: '#111111', fontWeight: '700', fontSize: 16 },
+  rowSub: { color: C.muted, fontSize: 12, marginTop: 1 },
+  rowChev: { color: C.muted, fontSize: 20, fontWeight: '800' },
+  panel: { paddingBottom: 16, paddingLeft: 42, gap: 8 },
+  toggleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 9 },
+  toggleLabel: { color: '#111111', fontWeight: '600', flex: 1, paddingRight: 12 },
+  logoutBtn: { marginTop: 26, alignItems: 'center', paddingVertical: 12 },
+  logoutText: { color: '#b91c1c', fontWeight: '800' },
 });

@@ -84,7 +84,7 @@ export default function HomeScreen() {
   );
 
   const q = query.trim().toLowerCase();
-  const visible = rooms.filter((r) => {
+  const filtered = rooms.filter((r) => {
     if (q) {
       const hay = `${r.stream.title} ${sellerNameOf(r.stream)} ${r.stream.category} ${r.products.map((p) => p.title).join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -101,6 +101,10 @@ export default function HomeScreen() {
       r.stream.title,
     );
   });
+  // Trending sorts by viewers, like the PWA pill.
+  const visible = category === 'Trending'
+    ? [...filtered].sort((a, b) => (b.stream.viewer_count || 0) - (a.stream.viewer_count || 0))
+    : filtered;
 
   if (loading) {
     return (
@@ -110,10 +114,13 @@ export default function HomeScreen() {
     );
   }
 
-  const tiles: { key: string; label: string; emoji: string }[] = [
-    { key: 'All', label: 'For You', emoji: '👤' },
-    { key: 'following', label: 'Followed Hosts', emoji: '💛' },
-    ...CATEGORIES.filter((c) => c !== 'All').map((c) => ({ key: c, label: c, emoji: emojiFor(c) })),
+  // PWA-style small text pills: For You / Trending / Followed Hosts, then
+  // every category.
+  const pills: { key: string; label: string }[] = [
+    { key: 'All', label: 'For You' },
+    { key: 'Trending', label: 'Trending' },
+    { key: 'following', label: 'Followed Hosts' },
+    ...CATEGORIES.filter((c) => c !== 'All').map((c) => ({ key: c, label: c })),
   ];
 
   return (
@@ -162,16 +169,15 @@ export default function HomeScreen() {
           {giftMsg ? <Text style={styles.giftMsg}>{giftMsg}</Text> : null}
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tiles}>
-            {tiles.map((t) => {
+            {pills.map((t) => {
               const active = category === t.key;
               return (
                 <Pressable
                   key={t.key}
                   onPress={() => setCategory(t.key)}
-                  style={[styles.tile, active && styles.tileActive]}
+                  style={[styles.pill, active && styles.pillActive]}
                 >
-                  <Text style={styles.tileEmoji}>{t.emoji}</Text>
-                  <Text style={styles.tileLabel} numberOfLines={1}>{t.label}</Text>
+                  <Text style={[styles.pillLabel, active && styles.pillLabelActive]} numberOfLines={1}>{t.label}</Text>
                 </Pressable>
               );
             })}
@@ -249,6 +255,10 @@ const styles = StyleSheet.create({
   tileActive: { backgroundColor: '#ffe414', borderColor: '#111111' },
   tileEmoji: { fontSize: 34 },
   tileLabel: { color: C.text, fontWeight: '700', fontSize: 12, textAlign: 'center' },
+  pill: { backgroundColor: '#f1f1f1', borderWidth: 2, borderColor: 'transparent', borderRadius: 999, paddingHorizontal: 16, paddingVertical: 9 },
+  pillActive: { backgroundColor: '#ffe414', borderColor: '#111111' },
+  pillLabel: { color: '#333333', fontWeight: '700', fontSize: 13 },
+  pillLabelActive: { color: '#111111' },
   h: { color: C.text, fontSize: 20, fontWeight: '800', marginBottom: 10 },
   count: { color: C.muted, fontSize: 13, fontWeight: '600' },
   error: { color: '#b91c1c', marginBottom: 12 },
