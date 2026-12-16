@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import DirectMessage, User
-from app.schemas import DirectMessageCreate, DirectMessageOut
+from app.schemas import ConversationOut, DirectMessageCreate, DirectMessageOut
 from app.security import get_current_user
 
 router = APIRouter(prefix="/messages", tags=["messages"])
@@ -49,6 +49,39 @@ def send_message(
     db.commit()
     db.refresh(msg)
     return _out(msg)
+
+
+@router.get("/conversations", response_model=list[ConversationOut])
+def conversations(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Inbox summary: latest message per conversation partner, newest first."""
+    msgs = db.scalars(
+        select(DirectMessage)
+        .where(
+            or_(
+                DirectMessage.sender_id == current_user.id,
+                DirectMessage.recipient_id == current_user.id,
+            )
+        )
+        .order_by(DirectMessage.created_at.desc(), DirectMessage.id.desc())
+        .limit(500)
+    ).all()
+    by_other: dict[int, ConversationOut] = {}
+    for m in msgs:
+        other_id = m.recipient_id if m.sender_id == current_user.id else m.sender_id
+        if other_id in by_other:
+            continue
+        other = db.get(User, other_id)
+        by_other[other_id] = ConversationOut(
+            user_id=other_id,
+            username=other.username if other else "",
+            full_name=other.full_name if other else "",
+            last_body=m.body,
+            last_at=m.created_at,
+        )
+    return sorted(by_other.values(), key=lambda c: c.last_at, reverse=True)
 
 
 @router.get("/thread/{user_id}", response_model=list[DirectMessageOut])
