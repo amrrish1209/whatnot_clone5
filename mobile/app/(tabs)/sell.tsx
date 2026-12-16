@@ -188,6 +188,9 @@ export default function SellScreen() {
             <Text style={styles.hubBtnText}>📅 Schedule Show</Text>
           </Pressable>
         </View>
+        <Pressable style={[styles.hubBtn, { marginTop: 8 }]} onPress={() => router.push('/seller/shipping' as Href)}>
+          <Text style={styles.hubBtnText}>🚚 Shipping profiles</Text>
+        </Pressable>
 
         <Text style={styles.label}>My listings ({sellerStore?.listings.length ?? 0})</Text>
         {(sellerStore?.listings ?? []).length === 0 ? (
@@ -202,6 +205,12 @@ export default function SellScreen() {
                   {l.quantity > 1 ? ` · qty ${l.quantity}` : ''}{l.productId ? ' · published' : ''}
                 </Text>
               </View>
+              <Pressable
+                style={styles.smallBtn}
+                onPress={() => router.push({ pathname: '/seller/create', params: { editId: l.id } } as Href)}
+              >
+                <Text style={styles.smallBtnText}>Edit</Text>
+              </Pressable>
               <Pressable style={styles.smallBtn} onPress={() => void deleteListing(l.id)}>
                 <Text style={styles.smallBtnText}>Delete</Text>
               </Pressable>

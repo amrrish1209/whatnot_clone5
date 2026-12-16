@@ -92,6 +92,14 @@ export default function ScheduleShowScreen() {
     }
   };
 
+  const toggleBookmark = async (showId: string) => {
+    const s = await loadStore();
+    const has = s.bookmarks.includes(showId);
+    s.bookmarks = has ? s.bookmarks.filter((b) => b !== showId) : [...s.bookmarks, showId];
+    await saveStore(s);
+    setStore(s);
+  };
+
   const removeShow = async (showId: string) => {
     const s = await loadStore();
     s.shows = s.shows.filter((x) => x.id !== showId);
@@ -186,9 +194,20 @@ export default function ScheduleShowScreen() {
                   {fmtDate(s.dateTime)} · {s.listingIds.length} listing{s.listingIds.length === 1 ? '' : 's'} · {s.visibility === 'public' ? 'Public' : 'Followers only'}
                 </Text>
               </View>
+              <Pressable onPress={() => void toggleBookmark(s.id)} hitSlop={8} accessibilityLabel="Bookmark show">
+                <Text style={{ fontSize: 18 }}>{(store?.bookmarks ?? []).includes(s.id) ? '🔖' : '☆'}</Text>
+              </Pressable>
               <View style={[styles.bucketPill, bucket === 'live' && styles.bucketLive]}>
                 <Text style={styles.bucketText}>{bucket.toUpperCase()}</Text>
               </View>
+              {bucket !== 'live' ? (
+                <Pressable
+                  style={styles.goBtn}
+                  onPress={() => router.push({ pathname: '/seller/rehearsal', params: { showId: s.id } } as Href)}
+                >
+                  <Text style={styles.goBtnText}>🎭 Rehearse</Text>
+                </Pressable>
+              ) : null}
               {bucket !== 'live' ? (
                 <Pressable
                   style={styles.goBtn}
