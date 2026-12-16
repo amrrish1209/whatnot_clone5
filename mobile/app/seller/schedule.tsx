@@ -34,8 +34,13 @@ export default function ScheduleShowScreen() {
   const [store, setStore] = useState<SellerStore | null>(null);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('Collectibles');
-  const [date, setDate] = useState('');
+  const [date, setDate] = useState(() => {
+    const t = new Date(Date.now() + 24 * 3600 * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+  });
   const [time, setTime] = useState('19:00');
+  const [doneMsg, setDoneMsg] = useState('');
   const [visibility, setVisibility] = useState<'public' | 'followers'>('public');
   const [combined, setCombined] = useState(true);
   const [picked, setPicked] = useState<string[]>([]);
@@ -57,7 +62,13 @@ export default function ScheduleShowScreen() {
 
   const create = async () => {
     if (!title.trim()) return setErr('Give your show a title.');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) return setErr('Date needs to be YYYY-MM-DD (e.g. 2026-12-20).');
+    const rawDate = date.trim();
+    let isoDate = '';
+    const m1 = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const m2 = rawDate.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (m1) isoDate = rawDate;
+    else if (m2) isoDate = `${m2[3]}-${m2[2].padStart(2, '0')}-${m2[1].padStart(2, '0')}`;
+    if (!isoDate) return setErr('Date could not be read — use 2026-12-20 or 20-12-2026.');
     const hhmm = /^\d{2}:\d{2}$/.test(time.trim()) ? time.trim() : '19:00';
     setBusy(true);
     setErr('');
@@ -69,7 +80,7 @@ export default function ScheduleShowScreen() {
         title: title.trim(),
         description: '',
         category,
-        dateTime: `${date.trim()}T${hhmm}`,
+        dateTime: `${isoDate}T${hhmm}`,
         visibility,
         combinedShipping: combined,
         listingIds: picked,
@@ -85,6 +96,7 @@ export default function ScheduleShowScreen() {
       setStore(s);
       setTitle('');
       setPicked([]);
+      setDoneMsg(`✓ "${show.title}" scheduled — find it in My shows below.`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not schedule show');
     } finally {
@@ -174,6 +186,7 @@ export default function ScheduleShowScreen() {
       )}
 
       {err ? <Text style={styles.error}>{err}</Text> : null}
+      {doneMsg ? <Text style={styles.ok}>{doneMsg}</Text> : null}
       <Pressable style={styles.btn} onPress={create} disabled={busy}>
         {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Schedule show</Text>}
       </Pressable>
@@ -251,6 +264,7 @@ const styles = StyleSheet.create({
   pickTitle: { color: C.text, fontWeight: '700', fontSize: 15 },
   muted: { color: C.muted, fontSize: 13 },
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, marginTop: 12 },
+  ok: { color: '#15803d', fontWeight: '700', marginTop: 10 },
   btn: { backgroundColor: '#111111', borderRadius: 999, paddingVertical: 14, alignItems: 'center', marginTop: 16 },
   btnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
   showCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1.5, borderColor: C.border, marginBottom: 8 },
