@@ -1,0 +1,213 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+
+import {
+  C,
+  ProductRaw,
+  StreamRaw,
+  apiJson,
+  colorFor,
+  emojiFor,
+  fetchMyFollowSellerIds,
+  followSeller,
+  loadSession,
+  mediaSrc,
+  money,
+  unfollowSeller,
+} from '../../lib/api';
+import { registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
+
+export default function ShopScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{ sellerId: string; name?: string; username?: string }>();
+  const sellerId = Number(params.sellerId);
+  const name = (params.name || 'Seller') as string;
+
+  const [streams, setStreams] = useState<StreamRaw[]>([]);
+  const [buyNow, setBuyNowItems] = useState<ProductRaw[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [following, setFollowing] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [token, setToken] = useState<string | null>(null);
+  const [meId, setMeId] = useState<number | undefined>(undefined);
+
+  const load = useCallback(async () => {
+    const { user: me, token: tok } = await loadSession();
+    setToken(tok);
+    setMeId(me?.id);
+    try {
+      if (tok) {
+        const ids = await fetchMyFollowSellerIds(tok);
+        setFollowing(ids.includes(sellerId));
+      }
+      const all = await apiJson<StreamRaw[]>('/streams');
+      const mine = all.filter((s) => s.seller_id === sellerId);
+      setStreams(mine);
+      const perStream = await Promise.all(
+        mine.map((s) =>
+          apiJson<ProductRaw[]>(`/streams/${s.id}/products`).catch(() => [] as ProductRaw[]),
+        ),
+      );
+      setBuyNowItems(perStream.flat().filter((p) => p.buy_now_price !== null && p.status !== 'sold'));
+    } catch {
+      setNotice('Could not load this shop — try again.');
+    } finally {
+      setLoading(false);
+    }
+  }, [sellerId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
+  useEffect(() => {
+    // no-op mount marker for lint parity with other screens
+  }, []);
+
+  const toggleFollow = async () => {
+    const { user, token: tok } = await loadSession();
+    if (!user) {
+      router.push('/account' as Href);
+      return;
+    }
+    const was = following;
+    setFollowing(!was);
+    if (was) {
+      await unfollowSeller(tok, sellerId);
+    } else {
+      await followSeller(tok, sellerId);
+      const t = await registerExpoPushToken().catch(() => null);
+      if (t) await syncExpoPushToken(tok).catch(() => false);
+    }
+  };
+
+  const buy = async (p: ProductRaw) => {
+    if (!token) {
+      router.push('/account' as Href);
+      return;
+    }
+    try {
+      await apiJson(`/products/${p.id}/buy-now`, { method: 'POST', token });
+      setNotice(`🎉 You bought “${p.title}” — see Activity for your order.`);
+      void load();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'BuyNow failed');
+    }
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator color={C.pink} size="large" />
+      </View>
+    );
+  }
+
+  const isSelf = meId !== undefined && meId === sellerId;
+
+  return (
+    <ScrollView contentContainerStyle={styles.content}>
+      <View style={styles.head}>
+        <View style={[styles.avatar, { backgroundColor: colorFor(sellerId) }]}>
+          <Text style={styles.avatarText}>{name.slice(0, 1)}</Text>
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.name} numberOfLines={1}>{name}</Text>
+          <Text style={styles.muted}>{params.username ? `@${params.username}` : 'Seller'} · {streams.length} show{streams.length === 1 ? '' : 's'}</Text>
+        </View>
+        {!isSelf ? (
+          <Pressable style={[styles.followBtn, following && styles.followBtnOn]} onPress={toggleFollow}>
+            <Text style={[styles.followBtnText, following && { color: '#ffe414' }]}>
+              {following ? 'Following' : '＋ Follow'}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+
+      <Text style={styles.h2}>Live & upcoming shows</Text>
+      {streams.length === 0 ? (
+        <Text style={styles.muted}>No shows yet.</Text>
+      ) : (
+        streams.map((s) => (
+          <Pressable key={s.id} style={styles.card} onPress={() => router.push(`/room/${s.id}` as Href)}>
+            <View style={[styles.thumb, { backgroundColor: colorFor(s.id) }]}>
+              <Text style={styles.thumbEmoji}>{emojiFor(s.category)}</Text>
+              <View style={[styles.pill, s.status !== 'live' && styles.pillOff]}>
+                <Text style={styles.pillText}>{s.status === 'live' ? '● LIVE' : s.status.toUpperCase()}</Text>
+              </View>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.cardTitle} numberOfLines={2}>{s.title}</Text>
+              <Text style={styles.muted}>{s.category || 'Collectibles'} · 👁 {s.viewer_count || 0}</Text>
+            </View>
+          </Pressable>
+        ))
+      )}
+
+      <Text style={styles.h2}>Buy It Now</Text>
+      {buyNow.length === 0 ? (
+        <Text style={styles.muted}>Nothing for sale right now — check back during their next show.</Text>
+      ) : (
+        buyNow.map((p) => (
+          <View key={p.id} style={styles.card}>
+            {p.image_url ? (
+              <Image source={{ uri: mediaSrc(p.image_url) }} style={styles.prodThumb} resizeMode="cover" />
+            ) : (
+              <View style={[styles.prodThumb, styles.prodThumbEmoji]}>
+                <Text style={{ fontSize: 30 }}>{emojiFor(p.category, p.title)}</Text>
+              </View>
+            )}
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.cardTitle} numberOfLines={2}>{p.title}</Text>
+              <Text style={styles.muted}>{money(p.buy_now_price || p.current_price)} · {p.status}</Text>
+            </View>
+            {!isSelf ? (
+              <Pressable style={styles.buyBtn} onPress={() => void buy(p)}>
+                <Text style={styles.buyBtnText}>Buy Now</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ))
+      )}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
+  content: { padding: 16, backgroundColor: C.bg, flexGrow: 1, paddingBottom: 40 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 8 },
+  avatar: { width: 58, height: 58, borderRadius: 29, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: '#fff', fontWeight: '900', fontSize: 22 },
+  name: { color: C.text, fontSize: 20, fontWeight: '800' },
+  muted: { color: C.muted },
+  followBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 9 },
+  followBtnOn: { backgroundColor: '#111111' },
+  followBtnText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+  notice: { color: '#b45309', backgroundColor: '#fffbe6', borderRadius: 10, padding: 9, marginVertical: 8, fontWeight: '600' },
+  h2: { color: C.text, fontSize: 17, fontWeight: '800', marginTop: 20, marginBottom: 10 },
+  card: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderWidth: 1.5, borderColor: C.border, borderRadius: 16, marginBottom: 10 },
+  thumb: { width: 72, height: 72, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  thumbEmoji: { fontSize: 34 },
+  pill: { position: 'absolute', top: 6, left: 6, backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 },
+  pillOff: { backgroundColor: '#555555' },
+  pillText: { color: '#fff', fontSize: 9, fontWeight: '800' },
+  cardTitle: { color: C.text, fontWeight: '700', fontSize: 15 },
+  prodThumb: { width: 64, height: 64, borderRadius: 12, backgroundColor: '#f1f1f1' },
+  prodThumbEmoji: { alignItems: 'center', justifyContent: 'center' },
+  buyBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10 },
+  buyBtnText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+});

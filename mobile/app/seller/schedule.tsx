@@ -1,0 +1,246 @@
+import { useCallback, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
+
+import { C, CATEGORIES } from '../../lib/api';
+import {
+  Listing,
+  ScheduledShow,
+  SellerStore,
+  listingPrice,
+  loadStore,
+  saveStore,
+  showBucket,
+  uid,
+} from '../../lib/store';
+
+function fmtDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+export default function ScheduleShowScreen() {
+  const router = useRouter();
+  const [store, setStore] = useState<SellerStore | null>(null);
+  const [title, setTitle] = useState('');
+  const [category, setCategory] = useState('Collectibles');
+  const [date, setDate] = useState('');
+  const [time, setTime] = useState('19:00');
+  const [visibility, setVisibility] = useState<'public' | 'followers'>('public');
+  const [combined, setCombined] = useState(true);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const refresh = useCallback(async () => {
+    setStore(await loadStore());
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refresh();
+    }, [refresh]),
+  );
+
+  const togglePick = (id: string) =>
+    setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  const create = async () => {
+    if (!title.trim()) return setErr('Give your show a title.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) return setErr('Date needs to be YYYY-MM-DD (e.g. 2026-12-20).');
+    const hhmm = /^\d{2}:\d{2}$/.test(time.trim()) ? time.trim() : '19:00';
+    setBusy(true);
+    setErr('');
+    try {
+      const s = await loadStore();
+      const now = new Date().toISOString();
+      const show: ScheduledShow = {
+        id: uid('show'),
+        title: title.trim(),
+        description: '',
+        category,
+        dateTime: `${date.trim()}T${hhmm}`,
+        visibility,
+        combinedShipping: combined,
+        listingIds: picked,
+        status: 'scheduled',
+        createdAt: now,
+        updatedAt: now,
+      };
+      s.shows = [show, ...s.shows];
+      for (const l of s.listings) {
+        if (picked.includes(l.id) && !l.showIds.includes(show.id)) l.showIds = [...l.showIds, show.id];
+      }
+      await saveStore(s);
+      setStore(s);
+      setTitle('');
+      setPicked([]);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not schedule show');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeShow = async (showId: string) => {
+    const s = await loadStore();
+    s.shows = s.shows.filter((x) => x.id !== showId);
+    for (const l of s.listings) l.showIds = l.showIds.filter((x) => x !== showId);
+    await saveStore(s);
+    setStore(s);
+  };
+
+  const listings: Listing[] = store?.listings ?? [];
+  const shows = [...(store?.shows ?? [])].sort((a, b) => a.dateTime.localeCompare(b.dateTime));
+
+  return (
+    <ScrollView contentContainerStyle={styles.content}>
+      <Text style={styles.h}>Schedule a show</Text>
+
+      <Text style={styles.label}>Show title</Text>
+      <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="Weekend Grails Live" placeholderTextColor={C.muted} />
+      <Text style={styles.label}>Category</Text>
+      <View style={styles.chips}>
+        {CATEGORIES.filter((c) => c !== 'All').map((c) => (
+          <Pressable key={c} onPress={() => setCategory(c)} style={[styles.chip, category === c && styles.chipActive]}>
+            <Text style={[styles.chipText, category === c && styles.chipTextActive]}>{c}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      <View style={styles.row2}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.label}>Date (YYYY-MM-DD)</Text>
+          <TextInput style={styles.input} value={date} onChangeText={setDate} placeholder="2026-12-20" placeholderTextColor={C.muted} autoCapitalize="none" />
+        </View>
+        <View style={{ width: 110 }}>
+          <Text style={styles.label}>Time</Text>
+          <TextInput style={styles.input} value={time} onChangeText={setTime} placeholder="19:00" placeholderTextColor={C.muted} autoCapitalize="none" />
+        </View>
+      </View>
+
+      <Text style={styles.label}>Visibility</Text>
+      <View style={styles.chips}>
+        <Pressable onPress={() => setVisibility('public')} style={[styles.chip, visibility === 'public' && styles.chipActive]}>
+          <Text style={[styles.chipText, visibility === 'public' && styles.chipTextActive]}>Public</Text>
+        </Pressable>
+        <Pressable onPress={() => setVisibility('followers')} style={[styles.chip, visibility === 'followers' && styles.chipActive]}>
+          <Text style={[styles.chipText, visibility === 'followers' && styles.chipTextActive]}>Followers only</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.switchRow}>
+        <Text style={styles.switchLabel}>Combined shipping for buyers</Text>
+        <Switch value={combined} onValueChange={setCombined} trackColor={{ true: '#111111' }} />
+      </View>
+
+      <Text style={styles.label}>Listings in this show (tap to include, in order)</Text>
+      {listings.length === 0 ? (
+        <Text style={styles.muted}>No listings yet — create one first, then schedule it here or go live straight away.</Text>
+      ) : (
+        listings.map((l) => {
+          const on = picked.includes(l.id);
+          return (
+            <Pressable key={l.id} style={[styles.pickRow, on && styles.pickRowOn]} onPress={() => togglePick(l.id)}>
+              <Text style={styles.pickCheck}>{on ? '☑' : '☐'}</Text>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.pickTitle} numberOfLines={1}>{l.title}</Text>
+                <Text style={styles.muted}>
+                  {l.format === 'auction' ? '🔨 Auction' : l.format === 'buy_now' ? '🛍️ Buy Now' : '🎁 Giveaway'} · £{listingPrice(l) || 0}
+                  {l.quantity > 1 ? ` · qty ${l.quantity}` : ''}
+                </Text>
+              </View>
+            </Pressable>
+          );
+        })
+      )}
+
+      {err ? <Text style={styles.error}>{err}</Text> : null}
+      <Pressable style={styles.btn} onPress={create} disabled={busy}>
+        {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Schedule show</Text>}
+      </Pressable>
+
+      <Text style={styles.h2}>My shows</Text>
+      {!store ? (
+        <ActivityIndicator color={C.pink} />
+      ) : shows.length === 0 ? (
+        <Text style={styles.muted}>No scheduled shows yet.</Text>
+      ) : (
+        shows.map((s) => {
+          const bucket = showBucket(s);
+          return (
+            <View key={s.id} style={styles.showCard}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.showTitle} numberOfLines={1}>{s.title}</Text>
+                <Text style={styles.muted}>
+                  {fmtDate(s.dateTime)} · {s.listingIds.length} listing{s.listingIds.length === 1 ? '' : 's'} · {s.visibility === 'public' ? 'Public' : 'Followers only'}
+                </Text>
+              </View>
+              <View style={[styles.bucketPill, bucket === 'live' && styles.bucketLive]}>
+                <Text style={styles.bucketText}>{bucket.toUpperCase()}</Text>
+              </View>
+              {bucket !== 'live' ? (
+                <Pressable
+                  style={styles.goBtn}
+                  onPress={() => router.push({ pathname: '/seller/prelive', params: { showId: s.id } } as Href)}
+                >
+                  <Text style={styles.goBtnText}>Go Live</Text>
+                </Pressable>
+              ) : s.streamId ? (
+                <Pressable style={styles.goBtn} onPress={() => router.push(`/room/${s.streamId}` as Href)}>
+                  <Text style={styles.goBtnText}>Open</Text>
+                </Pressable>
+              ) : null}
+              <Pressable style={styles.delBtn} onPress={() => void removeShow(s.id)}>
+                <Text style={styles.delBtnText}>Delete</Text>
+              </Pressable>
+            </View>
+          );
+        })
+      )}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  content: { padding: 16, backgroundColor: C.bg, flexGrow: 1, paddingBottom: 40 },
+  h: { color: C.text, fontSize: 22, fontWeight: '800', marginBottom: 4 },
+  h2: { color: C.text, fontSize: 18, fontWeight: '800', marginTop: 26, marginBottom: 10 },
+  label: { color: C.text, fontWeight: '700', marginTop: 14, marginBottom: 6 },
+  input: { backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111' },
+  row2: { flexDirection: 'row', gap: 10 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  chipActive: { backgroundColor: '#111111' },
+  chipText: { color: '#333333', fontWeight: '700', fontSize: 13 },
+  chipTextActive: { color: '#fff' },
+  switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, marginTop: 8, borderBottomWidth: 1, borderBottomColor: C.border },
+  switchLabel: { color: C.text, fontWeight: '600', flex: 1, paddingRight: 12 },
+  pickRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1.5, borderColor: C.border, marginBottom: 8 },
+  pickRowOn: { borderColor: '#111111', backgroundColor: '#fffbe6' },
+  pickCheck: { fontSize: 20, color: C.text },
+  pickTitle: { color: C.text, fontWeight: '700', fontSize: 15 },
+  muted: { color: C.muted, fontSize: 13 },
+  error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, marginTop: 12 },
+  btn: { backgroundColor: '#111111', borderRadius: 999, paddingVertical: 14, alignItems: 'center', marginTop: 16 },
+  btnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  showCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1.5, borderColor: C.border, marginBottom: 8 },
+  showTitle: { color: C.text, fontWeight: '800', fontSize: 15 },
+  bucketPill: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  bucketLive: { backgroundColor: C.live },
+  bucketText: { color: '#111111', fontWeight: '800', fontSize: 10 },
+  goBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  goBtnText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+  delBtn: { paddingHorizontal: 6, paddingVertical: 8 },
+  delBtnText: { color: '#b91c1c', fontWeight: '700', fontSize: 13 },
+});

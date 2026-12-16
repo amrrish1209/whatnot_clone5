@@ -1,0 +1,191 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+/**
+ * Seller-side data (listings, scheduled shows, shipping profiles) —
+ * the Expo mirror of the web app's localStorage seller store. Records
+ * are device-local; when a show goes live, its listings become real
+ * backend Products (see lib/golive.ts), exactly like the PWA flow.
+ */
+
+export type ListingFormat = 'auction' | 'buy_now' | 'giveaway';
+
+export interface MediaItem {
+  kind: 'photo' | 'video';
+  url: string;
+  name: string;
+}
+
+export interface Listing {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  condition: string;
+  format: ListingFormat;
+  startingBid: string;
+  fixedPrice: string;
+  quantity: number;
+  sequentialLots?: boolean;
+  auctionDuration?: number;
+  suddenDeath: boolean;
+  allowPreBids: boolean;
+  acceptOffers: boolean;
+  media: MediaItem[];
+  showIds: string[];
+  productId?: number;
+  productIds?: number[];
+  streamId?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShippingProfile {
+  id: string;
+  name: string;
+  costType: 'flat' | 'calculated' | 'free';
+  cost: string;
+}
+
+export interface ScheduledShow {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  dateTime: string; // "YYYY-MM-DDTHH:mm" local
+  visibility: 'public' | 'followers';
+  combinedShipping: boolean;
+  listingIds: string[];
+  status: 'draft' | 'scheduled' | 'live' | 'past';
+  streamId?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SellerStore {
+  listings: Listing[];
+  shows: ScheduledShow[];
+  shippingProfiles: ShippingProfile[];
+  bookmarks: string[];
+}
+
+const KEY = 'expo-seller-store-v1';
+
+export function uid(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function effectiveQty(l: Listing): number {
+  return Math.max(1, Math.floor(l.quantity) || 1);
+}
+
+export function isSequentialListing(l: Listing): boolean {
+  return l.format === 'auction' && l.sequentialLots !== false && effectiveQty(l) > 1;
+}
+
+export function listingPrice(l: Listing): number {
+  const raw = l.format === 'buy_now' ? l.fixedPrice : l.startingBid;
+  return Math.max(0, Number(raw) || 0);
+}
+
+function seedStore(): SellerStore {
+  const now = new Date().toISOString();
+  const tomorrow = new Date(Date.now() + 24 * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const dt = `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}T19:00`;
+  const l1: Listing = {
+    id: 'seed-listing-charizard',
+    title: 'Charizard Pokemon Card — Near Mint',
+    description: 'Holo rare, sleeve + toploader included.',
+    category: 'Trading Card Games',
+    condition: 'Used — like new',
+    format: 'auction',
+    startingBid: '10',
+    fixedPrice: '',
+    quantity: 3,
+    sequentialLots: true,
+    auctionDuration: 30,
+    suddenDeath: false,
+    allowPreBids: true,
+    acceptOffers: false,
+    media: [],
+    showIds: ['seed-show-upcoming'],
+    createdAt: now,
+    updatedAt: now,
+  };
+  const l2: Listing = {
+    id: 'seed-listing-watch',
+    title: 'Gold Automatic Watch',
+    description: 'Box and papers, worn once.',
+    category: 'Watches',
+    condition: 'Used — like new',
+    format: 'buy_now',
+    startingBid: '',
+    fixedPrice: '120',
+    quantity: 1,
+    suddenDeath: false,
+    allowPreBids: false,
+    acceptOffers: true,
+    media: [],
+    showIds: ['seed-show-upcoming'],
+    createdAt: now,
+    updatedAt: now,
+  };
+  return {
+    listings: [l1, l2],
+    shows: [
+      {
+        id: 'seed-show-upcoming',
+        title: 'Weekend Grails Live',
+        description: 'Singles, watches and grails — £1 starts.',
+        category: 'Trading Card Games',
+        dateTime: dt,
+        visibility: 'public',
+        combinedShipping: true,
+        listingIds: [l1.id, l2.id],
+        status: 'scheduled',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    shippingProfiles: [
+      { id: 'ship-default', name: 'Standard (2–3 days)', costType: 'flat', cost: '3.50' },
+    ],
+    bookmarks: [],
+  };
+}
+
+export async function loadStore(): Promise<SellerStore> {
+  try {
+    const raw = await AsyncStorage.getItem(KEY);
+    if (!raw) {
+      const seeded = seedStore();
+      await saveStore(seeded);
+      return seeded;
+    }
+    const parsed = JSON.parse(raw) as SellerStore;
+    return {
+      listings: Array.isArray(parsed.listings) ? parsed.listings : [],
+      shows: Array.isArray(parsed.shows) ? parsed.shows : [],
+      shippingProfiles: Array.isArray(parsed.shippingProfiles) ? parsed.shippingProfiles : [],
+      bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+    };
+  } catch {
+    return seedStore();
+  }
+}
+
+export async function saveStore(store: SellerStore): Promise<void> {
+  try {
+    await AsyncStorage.setItem(KEY, JSON.stringify(store));
+  } catch {
+    // storage is best-effort
+  }
+}
+
+export function showBucket(s: ScheduledShow): 'upcoming' | 'live' | 'past' {
+  if (s.status === 'live') return 'live';
+  if (s.status === 'past') return 'past';
+  const t = new Date(s.dateTime).getTime();
+  if (!Number.isNaN(t) && t < Date.now() - 6 * 3600 * 1000) return 'past';
+  return 'upcoming';
+}

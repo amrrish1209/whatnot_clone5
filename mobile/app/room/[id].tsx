@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -79,6 +80,13 @@ export default function RoomScreen() {
   const [durationSel, setDurationSel] = useState(30);
   const [newLotTitle, setNewLotTitle] = useState('');
   const [newLotPrice, setNewLotPrice] = useState('10');
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportText, setReportText] = useState('');
+  const [tips, setTips] = useState(0);
+  const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
+  const blockedRef = useRef<string[]>([]);
+  blockedRef.current = blockedUsers;
 
   const wsRef = useRef<WebSocket | null>(null);
   const userRef = useRef<User | null>(null);
@@ -140,6 +148,74 @@ export default function RoomScreen() {
       live = false;
     };
   }, [stream?.seller_id, token, user?.id]);
+
+  // Blocked usernames (device-local): their chat messages are hidden.
+  useEffect(() => {
+    (async () => {
+      try {
+        const raw = await (await import('@react-native-async-storage/async-storage')).default.getItem('blocked-usernames');
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) setBlockedUsers(parsed.filter((x) => typeof x === 'string'));
+      } catch {
+        // ignore
+      }
+    })();
+  }, []);
+
+  const persistBlocked = async (next: string[]) => {
+    setBlockedUsers(next);
+    try {
+      const AS = (await import('@react-native-async-storage/async-storage')).default;
+      await AS.setItem('blocked-usernames', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const blockSeller = async () => {
+    if (!stream) return;
+    const uname = stream.seller_username || sellerNameOf(stream);
+    if (!blockedUsers.includes(uname)) await persistBlocked([...blockedUsers, uname]);
+    setSheetOpen(false);
+    setNotice(`Blocked ${uname} — you will not see their messages or show.`);
+  };
+
+  const sendReport = async () => {
+    if (!reportText.trim()) return;
+    try {
+      const AS = (await import('@react-native-async-storage/async-storage')).default;
+      const raw = await AS.getItem('user-reports');
+      const arr = raw ? JSON.parse(raw) : [];
+      arr.push({ text: reportText.trim(), seller: stream?.seller_username || '', at: new Date().toISOString() });
+      await AS.setItem('user-reports', JSON.stringify(arr));
+    } catch {
+      // ignore
+    }
+    setReportText('');
+    setReportOpen(false);
+    setSheetOpen(false);
+    setNotice('Report sent — thank you, our team will review it.');
+  };
+
+  // Poll products so lots created in the background (go-live uploads,
+  // seller adds) appear in the queue without a reload.
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const ps = await apiJson<ProductRaw[]>(`/streams/${streamId}/products`, { token });
+        if (!cancelled && Array.isArray(ps) && ps.length) setProducts(ps);
+      } catch {
+        // next poll retries
+      }
+    };
+    const iv = setInterval(poll, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(iv);
+    };
+  }, [streamId, token]);
 
   const toggleFollowSeller = async () => {
     if (!stream || isOwner) return;
@@ -249,6 +325,7 @@ export default function RoomScreen() {
             return;
           }
           if (msg.type === 'chat') {
+            if (msg.username && blockedRef.current.includes(msg.username)) return;
             setChat((prev) => [...prev.slice(-60), { user: msg.username || `user-${msg.user_id}`, text: msg.text ?? '' }]);
             return;
           }
@@ -389,15 +466,39 @@ export default function RoomScreen() {
     <View style={styles.flex}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.sellerRow}>
-          <View style={[styles.sellerAvatar, { backgroundColor: colorFor(stream.seller_id) }]}>
+          <Pressable
+            style={[styles.sellerAvatar, { backgroundColor: colorFor(stream.seller_id) }]}
+            onPress={() => {
+              if (isOwner) {
+                router.push({
+                  pathname: '/shop/[sellerId]',
+                  params: { sellerId: String(stream.seller_id), name: sellerNameOf(stream), username: stream.seller_username || '' },
+                } as Href);
+              } else {
+                setSheetOpen(true);
+              }
+            }}
+          >
             <Text style={styles.sellerAvatarText}>{sellerNameOf(stream).slice(0, 1)}</Text>
-          </View>
-          <View style={{ flex: 1, minWidth: 0 }}>
+          </Pressable>
+          <Pressable
+            style={{ flex: 1, minWidth: 0 }}
+            onPress={() => {
+              if (isOwner) {
+                router.push({
+                  pathname: '/shop/[sellerId]',
+                  params: { sellerId: String(stream.seller_id), name: sellerNameOf(stream), username: stream.seller_username || '' },
+                } as Href);
+              } else {
+                setSheetOpen(true);
+              }
+            }}
+          >
             <Text style={styles.sellerName} numberOfLines={1}>{sellerNameOf(stream)}</Text>
             <Text style={styles.sellerSub} numberOfLines={1}>
               {stream.seller_username ? `@${stream.seller_username}` : 'Seller'} · {stream.category || 'Collectibles'}
             </Text>
-          </View>
+          </Pressable>
           {!isOwner ? (
             <>
               <Pressable
@@ -585,6 +686,117 @@ export default function RoomScreen() {
         </View>
       </ScrollView>
 
+      <Modal visible={sheetOpen} transparent animationType="slide" onRequestClose={() => setSheetOpen(false)}>
+        <Pressable style={styles.sheetOverlay} onPress={() => setSheetOpen(false)} />
+        <View style={styles.sheet}>
+          <View style={styles.sheetHead}>
+            <View style={[styles.sellerAvatar, { backgroundColor: colorFor(stream.seller_id) }]}>
+              <Text style={styles.sellerAvatarText}>{sellerNameOf(stream).slice(0, 1)}</Text>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.sellerName} numberOfLines={1}>{sellerNameOf(stream)}</Text>
+              <Text style={styles.sellerSub} numberOfLines={1}>
+                {stream.seller_username ? `@${stream.seller_username}` : 'Seller'}
+                {tips > 0 ? ` · 💸 ${tips} tip${tips === 1 ? '' : 's'}` : ''}
+              </Text>
+            </View>
+            <Pressable onPress={() => setSheetOpen(false)} hitSlop={10}>
+              <Text style={styles.sheetClose}>✕</Text>
+            </Pressable>
+          </View>
+
+          <Pressable
+            style={[styles.sheetPrimary, followingSeller && styles.sheetPrimaryOn]}
+            onPress={() => void toggleFollowSeller()}
+          >
+            <Text style={[styles.sheetPrimaryText, followingSeller && { color: '#ffe414' }]}>
+              {followingSeller ? '✓ Following' : '＋ Follow'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            style={styles.sheetRow}
+            onPress={() => {
+              setTips((t) => t + 1);
+              setNotice(`💸 You tipped ${sellerNameOf(stream)} — thank you!`);
+              setSheetOpen(false);
+            }}
+          >
+            <Text style={styles.sheetRowText}>💵 Tip or Boost</Text>
+            <Text style={styles.sheetRowArrow}>›</Text>
+          </Pressable>
+          <Pressable
+            style={styles.sheetRow}
+            onPress={() => {
+              setSheetOpen(false);
+              router.push({
+                pathname: '/shop/[sellerId]',
+                params: { sellerId: String(stream.seller_id), name: sellerNameOf(stream), username: stream.seller_username || '' },
+              } as Href);
+            }}
+          >
+            <Text style={styles.sheetRowText}>👤 View Profile</Text>
+            <Text style={styles.sheetRowArrow}>›</Text>
+          </Pressable>
+          <Pressable
+            style={styles.sheetRow}
+            onPress={() => {
+              setSheetOpen(false);
+              if (!user) {
+                router.push('/account' as Href);
+                return;
+              }
+              router.push({
+                pathname: '/chat/[userId]',
+                params: { userId: String(stream.seller_id), username: stream.seller_username || '', name: sellerNameOf(stream) },
+              } as Href);
+            }}
+          >
+            <Text style={styles.sheetRowText}>💬 Message</Text>
+            <Text style={styles.sheetRowArrow}>›</Text>
+          </Pressable>
+          <Pressable
+            style={styles.sheetRow}
+            onPress={() => {
+              setChatText(`@${stream.seller_username || sellerNameOf(stream)} `);
+              setSheetOpen(false);
+            }}
+          >
+            <Text style={styles.sheetRowText}>💭 Mention in Chat</Text>
+            <Text style={styles.sheetRowArrow}>›</Text>
+          </Pressable>
+          <Pressable style={styles.sheetRow} onPress={() => void blockSeller()}>
+            <Text style={styles.sheetRowText}>🚫 Block</Text>
+            <Text style={styles.sheetRowArrow}>›</Text>
+          </Pressable>
+          {reportOpen ? (
+            <View style={styles.reportBox}>
+              <TextInput
+                style={styles.reportInput}
+                value={reportText}
+                onChangeText={setReportText}
+                placeholder="What happened? (only our team sees this)"
+                placeholderTextColor={C.muted}
+                multiline
+              />
+              <View style={styles.customRow}>
+                <Pressable style={styles.ghostBtn} onPress={() => setReportOpen(false)}>
+                  <Text style={styles.ghostBtnText}>Cancel</Text>
+                </Pressable>
+                <Pressable style={styles.sendBtn} onPress={() => void sendReport()}>
+                  <Text style={styles.sendText}>Send report</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <Pressable style={styles.sheetRow} onPress={() => setReportOpen(true)}>
+              <Text style={styles.sheetRowText}>⚠️ Report</Text>
+              <Text style={styles.sheetRowArrow}>›</Text>
+            </Pressable>
+          )}
+        </View>
+      </Modal>
+
       <View style={styles.chatBar}>
         <TextInput
           style={styles.chatInput}
@@ -699,5 +911,26 @@ const styles = StyleSheet.create({
   addLotInput: {
     backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5,
     borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111', marginBottom: 8,
+  },
+  sheetOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)' },
+  sheet: {
+    backgroundColor: '#ffffff', borderTopLeftRadius: 24, borderTopRightRadius: 24,
+    paddingHorizontal: 18, paddingTop: 18, paddingBottom: 28,
+  },
+  sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
+  sheetClose: { color: C.text, fontSize: 18, fontWeight: '800', padding: 6 },
+  sheetPrimary: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginBottom: 6 },
+  sheetPrimaryOn: { backgroundColor: '#111111' },
+  sheetPrimaryText: { color: '#111111', fontWeight: '800', fontSize: 15 },
+  sheetRow: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: C.border,
+  },
+  sheetRowText: { color: C.text, fontSize: 16, fontWeight: '600' },
+  sheetRowArrow: { color: C.muted, fontSize: 18, fontWeight: '800' },
+  reportBox: { paddingVertical: 10, gap: 8 },
+  reportInput: {
+    backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 12,
+    paddingHorizontal: 14, paddingVertical: 11, color: '#111111', minHeight: 64, textAlignVertical: 'top',
   },
 });

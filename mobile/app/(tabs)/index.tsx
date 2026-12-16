@@ -2,11 +2,13 @@ import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
@@ -14,20 +16,39 @@ import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import {
   C,
   CATEGORIES,
+  Conversation,
   FeedRoom,
   apiBase,
+  apiJson,
   categoryMatches,
   colorFor,
   emojiFor,
   fetchFeed,
+  fetchMyFollowSellerIds,
+  loadFollowingHandles,
+  loadSession,
+  mediaSrc,
   money,
   sellerNameOf,
 } from '../../lib/api';
+
+function fmtViewers(n: number): string {
+  if (n >= 1000) {
+    const v = (n / 1000).toFixed(1).replace(/\.0$/, '');
+    return `${v}K`;
+  }
+  return String(n);
+}
 
 export default function HomeScreen() {
   const router = useRouter();
   const [rooms, setRooms] = useState<FeedRoom[]>([]);
   const [category, setCategory] = useState('All');
+  const [query, setQuery] = useState('');
+  const [followingIds, setFollowingIds] = useState<number[]>([]);
+  const [followingHandles, setFollowingHandles] = useState<string[]>([]);
+  const [unread, setUnread] = useState(0);
+  const [giftMsg, setGiftMsg] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -42,6 +63,18 @@ export default function HomeScreen() {
       setLoading(false);
       setRefreshing(false);
     }
+    // Followed hosts + inbox badge (best-effort, needs login).
+    try {
+      const { token } = await loadSession();
+      setFollowingHandles(await loadFollowingHandles());
+      if (token) {
+        setFollowingIds(await fetchMyFollowSellerIds(token));
+        const convos = await apiJson<Conversation[]>('/messages/conversations', { token }).catch(() => []);
+        setUnread(Array.isArray(convos) ? convos.reduce((s, c) => s + (c.unread_count || 0), 0) : 0);
+      }
+    } catch {
+      // optional chrome
+    }
   }, []);
 
   useFocusEffect(
@@ -50,15 +83,24 @@ export default function HomeScreen() {
     }, [load]),
   );
 
-  const visible = rooms.filter((r) =>
-    categoryMatches(
+  const q = query.trim().toLowerCase();
+  const visible = rooms.filter((r) => {
+    if (q) {
+      const hay = `${r.stream.title} ${sellerNameOf(r.stream)} ${r.stream.category} ${r.products.map((p) => p.title).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (category === 'following') {
+      const handle = r.stream.seller_username ? `@${r.stream.seller_username}` : '';
+      return followingIds.includes(r.stream.seller_id) || followingHandles.includes(handle) || followingHandles.includes(`seller-${r.stream.seller_id}`);
+    }
+    return categoryMatches(
       r.stream.category,
       category,
       r.products.map((p) => p.category),
       r.products.map((p) => p.title),
       r.stream.title,
-    ),
-  );
+    );
+  });
 
   if (loading) {
     return (
@@ -67,6 +109,12 @@ export default function HomeScreen() {
       </View>
     );
   }
+
+  const tiles: { key: string; label: string; emoji: string }[] = [
+    { key: 'All', label: 'For You', emoji: '👤' },
+    { key: 'following', label: 'Followed Hosts', emoji: '💛' },
+    ...CATEGORIES.filter((c) => c !== 'All').map((c) => ({ key: c, label: c, emoji: emojiFor(c) })),
+  ];
 
   return (
     <FlatList
@@ -78,70 +126,98 @@ export default function HomeScreen() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={C.pink} />}
       ListHeaderComponent={
         <View>
-          <View style={styles.banner}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.bannerTitle}>🔥 LIVE DROP EVENT</Text>
-              <Text style={styles.bannerText}>
-                Tap any stream — the seller pins a lot, then you have 30 seconds to bid.
-              </Text>
+          <View style={styles.searchRow}>
+            <View style={styles.searchBox}>
+              <Text style={{ fontSize: 16 }}>🔎</Text>
+              <TextInput
+                style={styles.searchInput}
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search Whatnot"
+                placeholderTextColor={C.muted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+              />
             </View>
-            <Pressable style={styles.goLive} onPress={() => router.push('/sell' as Href)}>
-              <Text style={styles.goLiveText}>+ Go Live</Text>
+            <Pressable style={styles.iconBtn} onPress={() => router.push('/inbox' as Href)} accessibilityLabel="Messages">
+              <Text style={{ fontSize: 20 }}>💬</Text>
+              {unread > 0 ? (
+                <View style={styles.iconBadge}>
+                  <Text style={styles.iconBadgeText}>{unread > 9 ? '9+' : unread}</Text>
+                </View>
+              ) : null}
+            </Pressable>
+            <Pressable style={styles.iconBtn} onPress={() => router.push('/orders' as Href)} accessibilityLabel="Activity">
+              <Text style={{ fontSize: 20 }}>🔔</Text>
+            </Pressable>
+            <Pressable
+              style={styles.iconBtnYellow}
+              onPress={() => setGiftMsg('🎁 Daily gift drops happen inside live shows — tap a LIVE card to join!')}
+              accessibilityLabel="Gifts"
+            >
+              <Text style={{ fontSize: 20 }}>🎁</Text>
             </Pressable>
           </View>
-          <Pressable style={styles.msgRow} onPress={() => router.push('/inbox' as Href)}>
-            <Text style={styles.msgRowText}>💬 Messages</Text>
-            <Text style={{ color: C.muted, fontWeight: '800' }}>›</Text>
-          </Pressable>
-          <Text style={styles.h}>Live now <Text style={styles.count}>{rooms.length} shows</Text></Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-            {CATEGORIES.map((c) => (
-              <Pressable
-                key={c}
-                onPress={() => setCategory(c)}
-                style={[styles.chip, category === c && styles.chipActive]}
-              >
-                <Text style={[styles.chipText, category === c && styles.chipTextActive]}>{c}</Text>
-              </Pressable>
-            ))}
+          {giftMsg ? <Text style={styles.giftMsg}>{giftMsg}</Text> : null}
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tiles}>
+            {tiles.map((t) => {
+              const active = category === t.key;
+              return (
+                <Pressable
+                  key={t.key}
+                  onPress={() => setCategory(t.key)}
+                  style={[styles.tile, active && styles.tileActive]}
+                >
+                  <Text style={styles.tileEmoji}>{t.emoji}</Text>
+                  <Text style={styles.tileLabel} numberOfLines={1}>{t.label}</Text>
+                </Pressable>
+              );
+            })}
           </ScrollView>
+
+          <Text style={styles.h}>{category === 'following' ? 'Followed hosts' : 'Live now'} <Text style={styles.count}>{visible.length} shows</Text></Text>
           {error ? <Text style={styles.error}>{error}</Text> : null}
         </View>
       }
       ListEmptyComponent={
-        error ? <View /> : <Text style={styles.empty}>No live shows right now. Sellers can go live from the Sell tab.</Text>
+        error ? <View /> : (
+          <Text style={styles.empty}>
+            {category === 'following'
+              ? 'No live shows from sellers you follow right now. Tap Follow in a live room and their shows appear here.'
+              : 'No live shows right now. Sellers can go live from the Sell tab.'}
+          </Text>
+        )
       }
       renderItem={({ item }) => {
         const lot = item.products[0];
         const ended = lot?.status === 'sold' || lot?.status === 'unsold';
+        const sName = sellerNameOf(item.stream);
         return (
-          <Pressable
-            style={styles.card}
-            onPress={() => router.push(`/room/${item.stream.id}` as Href)}
-          >
-            <View style={[styles.thumb, { backgroundColor: colorFor(item.stream.id) }]}>
-              <View style={styles.livePill}>
-                <Text style={styles.livePillText}>{ended ? 'ENDED' : '● LIVE'}</Text>
+          <Pressable style={styles.card} onPress={() => router.push(`/room/${item.stream.id}` as Href)}>
+            <View style={styles.sellerRow}>
+              <View style={[styles.avatar, { backgroundColor: colorFor(item.stream.seller_id) }]}>
+                <Text style={styles.avatarText}>{sName.slice(0, 1)}</Text>
               </View>
-              <View style={styles.viewers}>
-                <Text style={styles.viewersText}>👁 {item.stream.viewer_count || 128}</Text>
-              </View>
-              <Text style={styles.thumbEmoji}>{emojiFor(item.stream.category, lot?.title)}</Text>
-              {lot ? (
-                <View style={styles.overlay}>
-                  <Text style={styles.lotTitle} numberOfLines={1}>
-                    {emojiFor(lot.category, lot.title)} {lot.title}
-                  </Text>
-                  <View style={styles.overlayRow}>
-                    <Text style={styles.price}>{lot.status === 'sold' ? 'Sold' : money(lot.current_price)}</Text>
-                    <Text style={styles.bidPill}>{lot.status === 'sold' ? 'SOLD' : 'BID'}</Text>
-                  </View>
-                </View>
-              ) : null}
+              <Text style={styles.sellerName} numberOfLines={1}>{sName}</Text>
             </View>
-            <Text style={styles.cardTitle} numberOfLines={1}>{item.stream.title}</Text>
-            <Text style={styles.seller} numberOfLines={1}>
-              {sellerNameOf(item.stream)} · {item.stream.category || 'Collectibles'}
+            <View style={[styles.cover, { backgroundColor: colorFor(item.stream.id) }]}>
+              <View style={[styles.livePill, ended && styles.livePillEnded]}>
+                <Text style={styles.livePillText}>
+                  {ended ? 'ENDED' : `Live • ${fmtViewers(item.stream.viewer_count || 128)}`}
+                </Text>
+              </View>
+              {lot?.image_url ? (
+                <Image source={{ uri: mediaSrc(lot.image_url) }} style={styles.coverImg} resizeMode="cover" />
+              ) : (
+                <Text style={styles.coverEmoji}>{emojiFor(item.stream.category, lot?.title)}</Text>
+              )}
+            </View>
+            <Text style={styles.cardTitle} numberOfLines={2}>{item.stream.title}</Text>
+            <Text style={styles.cardSub} numberOfLines={1}>
+              <Text style={styles.cardCat}>{item.stream.category || 'Collectibles'}</Text>
+              {lot ? ` · ${lot.status === 'sold' ? 'Sold' : `${money(lot.current_price)} starting`}` : ''}
             </Text>
           </Pressable>
         );
@@ -154,65 +230,46 @@ const styles = StyleSheet.create({
   center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
   list: { padding: 12, paddingBottom: 28, backgroundColor: C.bg },
   row: { gap: 12 },
-  banner: {
-    backgroundColor: '#ffe414',
-    borderColor: '#111111',
-    borderWidth: 1,
-    borderRadius: 18,
-    padding: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginBottom: 18,
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
+  searchBox: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8,
+    backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 2,
   },
-  bannerTitle: { color: C.pink, fontWeight: '800', letterSpacing: 0.6, marginBottom: 4 },
-  bannerText: { color: '#333333', lineHeight: 19 },
-  goLive: { backgroundColor: C.pink, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10 },
-  goLiveText: { color: '#fff', fontWeight: '800' },
-  msgRow: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    borderWidth: 1.5, borderColor: C.border, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, marginBottom: 18,
+  searchInput: { flex: 1, color: C.text, fontSize: 15, paddingVertical: 10 },
+  iconBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  iconBtnYellow: { width: 40, height: 40, borderRadius: 20, backgroundColor: C.yellow, alignItems: 'center', justifyContent: 'center' },
+  iconBadge: { position: 'absolute', top: 0, right: 0, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: C.yellow, borderWidth: 1.5, borderColor: '#111111', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  iconBadgeText: { color: '#111111', fontSize: 10, fontWeight: '800' },
+  giftMsg: { color: '#555555', fontSize: 13, marginBottom: 10 },
+  tiles: { gap: 8, paddingBottom: 14 },
+  tile: {
+    width: 92, backgroundColor: '#f1f1f1', borderRadius: 16, borderWidth: 2, borderColor: 'transparent',
+    paddingVertical: 12, paddingHorizontal: 6, alignItems: 'center', gap: 6,
   },
-  msgRowText: { color: C.text, fontWeight: '800', fontSize: 15 },
+  tileActive: { backgroundColor: '#ffffff', borderColor: '#111111' },
+  tileEmoji: { fontSize: 34 },
+  tileLabel: { color: C.text, fontWeight: '700', fontSize: 12, textAlign: 'center' },
   h: { color: C.text, fontSize: 20, fontWeight: '800', marginBottom: 10 },
   count: { color: C.muted, fontSize: 13, fontWeight: '600' },
-  chips: { gap: 8, paddingBottom: 14 },
-  chip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  chipActive: { backgroundColor: C.pink },
-  chipText: { color: '#333333', fontWeight: '700', fontSize: 13 },
-  chipTextActive: { color: '#fff' },
   error: { color: '#b91c1c', marginBottom: 12 },
-  empty: { color: C.muted, marginTop: 24, textAlign: 'center' },
+  empty: { color: C.muted, marginTop: 24, textAlign: 'center', lineHeight: 20 },
   card: { flex: 1, marginBottom: 18 },
-  thumb: {
-    aspectRatio: 4 / 4.3,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
+  sellerRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 7 },
+  avatar: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: '#fff', fontWeight: '900', fontSize: 12 },
+  sellerName: { color: C.text, fontWeight: '700', fontSize: 13, flexShrink: 1 },
+  cover: {
+    aspectRatio: 4 / 5, borderRadius: 16, alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
   },
-  thumbEmoji: { fontSize: 52 },
+  coverImg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%' },
+  coverEmoji: { fontSize: 56 },
   livePill: {
-    position: 'absolute', top: 10, left: 10,
+    position: 'absolute', top: 10, left: 10, zIndex: 2,
     backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3,
   },
+  livePillEnded: { backgroundColor: '#555555' },
   livePillText: { color: '#fff', fontSize: 10, fontWeight: '800' },
-  viewers: {
-    position: 'absolute', top: 10, right: 10,
-    backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3,
-  },
-  viewersText: { color: '#fff', fontSize: 11, fontWeight: '700' },
-  overlay: {
-    position: 'absolute', left: 8, right: 8, bottom: 8,
-    backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 12, padding: 8,
-  },
-  lotTitle: { color: '#fff', fontSize: 12, fontWeight: '600' },
-  overlayRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
-  price: { color: '#ffffff', fontWeight: '800', fontSize: 15 },
-  bidPill: {
-    color: '#111111', backgroundColor: C.yellow,
-    fontSize: 10, fontWeight: '800', borderRadius: 6, paddingHorizontal: 7, paddingVertical: 3, overflow: 'hidden',
-  },
-  cardTitle: { color: C.text, fontWeight: '800', fontSize: 14, marginTop: 8 },
-  seller: { color: C.muted, fontSize: 12, marginTop: 2 },
+  cardTitle: { color: C.text, fontWeight: '800', fontSize: 14, marginTop: 8, lineHeight: 18 },
+  cardSub: { color: C.muted, fontSize: 12, marginTop: 3 },
+  cardCat: { color: '#2563eb', fontWeight: '600' },
 });
