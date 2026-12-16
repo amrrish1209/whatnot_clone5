@@ -8,15 +8,26 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import PaymentMethods from '../../lib/PaymentMethods';
 import { C, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
 import { pushPermissionStatus, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
+import {
+  FIREBASE_CONFIGURED,
+  GOOGLE_WEB_CLIENT_ID,
+  exchangeFirebaseToken,
+  firebaseEmailLogin,
+  firebaseEmailSignup,
+  firebaseErrorMessage,
+  firebaseSignOut,
+  googleIdToken,
+} from '../../lib/firebase';
 
 export default function AccountScreen() {
+  const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -29,6 +40,7 @@ export default function AccountScreen() {
   const [role, setRole] = useState<'buyer' | 'seller'>('buyer');
   const [ageOk, setAgeOk] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
   // profile form
@@ -109,8 +121,17 @@ export default function AccountScreen() {
     }, []),
   );
 
+  const applySession = async (data: { access_token: string; user: User }) => {
+    await saveSession(data.user, data.access_token);
+    setUser(data.user);
+    setToken(data.access_token);
+    setFullName(data.user.full_name || data.user.username);
+    setCountry(data.user.country || 'United Kingdom');
+  };
+
   const submitAuth = async () => {
     setAuthError('');
+    setAuthNotice('');
     if (mode === 'signup') {
       if (!name.trim()) return setAuthError('Please enter your full name.');
       if (!ageOk) return setAuthError('Please confirm you are at least 18 years old.');
@@ -118,6 +139,37 @@ export default function AccountScreen() {
     }
     if (!email.trim() || !password) return setAuthError('Please enter your email and password.');
     setBusy(true);
+
+    // Firebase first when configured (mirrors the web app), with the
+    // transitional backend fallback for pre-Firebase accounts.
+    if (FIREBASE_CONFIGURED) {
+      try {
+        if (mode === 'signup') {
+          const idToken = await firebaseEmailSignup(email, password);
+          await exchangeFirebaseToken(idToken, { role, full_name: name.trim(), country: 'United Kingdom' });
+          await firebaseSignOut();
+          setMode('login');
+          setAuthNotice('Account created — now log in.');
+          setBusy(false);
+          return;
+        }
+        const idToken = await firebaseEmailLogin(email, password);
+        const data = await exchangeFirebaseToken(idToken);
+        await applySession(data);
+        setBusy(false);
+        return;
+      } catch (e) {
+        const code = (e as { code?: string })?.code || '';
+        const invalidCred = ['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found'].includes(code);
+        if (mode !== 'login' || !invalidCred) {
+          setAuthError(firebaseErrorMessage(e));
+          setBusy(false);
+          return;
+        }
+        // fall through to backend login below
+      }
+    }
+
     try {
       const username =
         email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 80) || 'user';
@@ -131,13 +183,27 @@ export default function AccountScreen() {
               : { email, password },
         },
       );
-      await saveSession(data.user, data.access_token);
-      setUser(data.user);
-      setToken(data.access_token);
-      setFullName(data.user.full_name || data.user.username);
-      setCountry(data.user.country || 'United Kingdom');
+      await applySession(data);
     } catch (e) {
       setAuthError(e instanceof Error ? e.message : 'Could not sign in');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const googleLogin = async () => {
+    setAuthError('');
+    setAuthNotice('');
+    setBusy(true);
+    try {
+      const idToken = await googleIdToken();
+      const data = await exchangeFirebaseToken(idToken, {
+        role: mode === 'signup' ? role : 'buyer',
+        full_name: mode === 'signup' ? name.trim() : '',
+      });
+      await applySession(data);
+    } catch (e) {
+      setAuthError(firebaseErrorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -183,6 +249,7 @@ export default function AccountScreen() {
   };
 
   const logout = async () => {
+    await firebaseSignOut().catch(() => {});
     await clearSession();
     setUser(null);
     setToken(null);
@@ -233,7 +300,13 @@ export default function AccountScreen() {
             <Text style={styles.checkText}>I am at least 18 years old</Text>
           </Pressable>
         )}
+        {GOOGLE_WEB_CLIENT_ID ? (
+          <Pressable style={styles.googleBtn} onPress={googleLogin} disabled={busy}>
+            <Text style={styles.googleBtnText}>G  Continue with Google</Text>
+          </Pressable>
+        ) : null}
         {authError ? <Text style={styles.error}>{authError}</Text> : null}
+        {authNotice ? <Text style={styles.ok}>{authNotice}</Text> : null}
         <Pressable style={styles.primaryBtn} onPress={submitAuth} disabled={busy}>
           {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>{mode === 'signup' ? 'Sign up' : 'Log in'}</Text>}
         </Pressable>
@@ -272,6 +345,12 @@ export default function AccountScreen() {
           <Text style={styles.primaryText}>Save changes</Text>
         </Pressable>
       </View>
+
+      {user.is_admin ? (
+        <Pressable style={styles.adminBtn} onPress={() => router.push('/admin' as Href)}>
+          <Text style={styles.adminBtnText}>🛡️ Admin Console</Text>
+        </Pressable>
+      ) : null}
 
       <PaymentMethods token={token} />
 
@@ -368,4 +447,8 @@ const styles = StyleSheet.create({
     paddingVertical: 12, alignItems: 'center',
   },
   logoutText: { color: '#111111', fontWeight: '800' },
+  googleBtn: { borderWidth: 1.5, borderColor: '#111111', borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 12, backgroundColor: '#ffffff' },
+  googleBtnText: { color: '#111111', fontWeight: '800', fontSize: 15 },
+  adminBtn: { backgroundColor: '#111111', borderRadius: 16, paddingVertical: 16, alignItems: 'center', marginBottom: 14 },
+  adminBtnText: { color: '#ffe414', fontWeight: '900', fontSize: 16 },
 });
