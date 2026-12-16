@@ -12,7 +12,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useIsFocused, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
 
 import {
@@ -122,6 +122,9 @@ export default function RoomScreen() {
   const liveJoinedRef = useRef(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [remoteCamera, setRemoteCamera] = useState(true);
+  // Only one screen may hold the camera at a time (Android): unmount the
+  // LiveKit stage when this room is not the focused screen.
+  const isScreenFocused = useIsFocused();
 
   const lot = products[lotIndex] ?? products[0];
   const isOwner = !!user && !!stream && user.role === 'seller' && stream.seller_id === user.id;
@@ -843,7 +846,7 @@ export default function RoomScreen() {
           streamId={streamId}
           apiToken={token}
           isPublisher={isOwner}
-          enabled={isOwner ? cameraOn : stream.status === 'live' && remoteCamera}
+          enabled={(isOwner ? cameraOn : stream.status === 'live' && remoteCamera) && isScreenFocused}
         >
           {lot ? (
             <LotVisual key={lot.id} product={lot} />
