@@ -402,7 +402,7 @@ async function fetchBackendRooms(): Promise<Room[]> {
         endsInSec: 0, bids: [], sold: true,
       }],
       lotIndex: firstLive >= 0 ? firstLive : 0,
-      chat: [{ user: 'System', text: 'Connected to the backend — bids here are real API bids.' }],
+      chat: [],
       endedLots: [],
     };
   }));
@@ -1042,13 +1042,11 @@ export default function App() {
         return l; // extended: countdown handled in LiveRoom
       });
       if (isEnded) {
-        // Stay on the sold lot so the winner banner shows; the seller
+        // Stay on the sold lot so the winner overlay shows; the seller
         // moves on with Next Item (item:pinned switches the stage).
-        const winnerText = msg.winner_username || msg.username || 'the high bidder';
-        return {
-          ...r, lots,
-          chat: [...r.chat.slice(-99), { user: 'System', text: msg.status === 'sold' ? `Sold to @${winnerText} for ${fmt(Number(msg.amount ?? 0))}!` : 'Auction ended — no winning bid.' }],
-        };
+        // No chat announcement — like the real app, the win is shown by
+        // the center overlay + dock, chat stays viewer messages only.
+        return { ...r, lots };
       }
       // Started: jump straight to the started lot (buyers may have been
       // viewing a different queued lot than the seller started).
@@ -1085,7 +1083,6 @@ export default function App() {
               ? r
               : {
                   ...r,
-                  chat: [...r.chat.slice(-99), { user: 'System', text: soldNow ? `Sold to you for ${fmt(Number(p.current_price))}!` : `You bid ${fmt(amount)} — confirmed by the backend.` }],
                   lots: r.lots.map((l, i) =>
                     i === r.lotIndex
                       ? { ...l, currentBid: Number(p.current_price), sold: soldNow, backendStatus: p.status, bids: [{ user: user.name, userId: user.id, amount: Number(p.current_price), at: 'now' }, ...l.bids] }
@@ -5011,7 +5008,7 @@ function Dashboard({ user, token, onCreate }: { user: User | null; token: string
       emoji,
       lotIndex: 0,
       endedLots: [],
-      chat: [{ user: 'System', text: 'You are live!' }],
+      chat: [],
       lots: [
         {
           id: 'mine-lot-' + Date.now(),
