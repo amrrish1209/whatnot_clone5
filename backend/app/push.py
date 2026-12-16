@@ -130,6 +130,10 @@ def notify_followers_live(stream_id: int) -> None:
             .join(Follow, Follow.follower_id == PushToken.user_id)
             .where(Follow.seller_id == stream.seller_id)
         ).all()
+        logger.info(
+            "notify_followers_live stream=%s seller=%s follower_devices=%d",
+            stream.id, stream.seller_id, len(tokens),
+        )
         if not tokens:
             return
         link = f"{settings.FRONTEND_URL.rstrip('/')}/?app=1&room=be-stream-{stream.id}"
@@ -143,6 +147,10 @@ def notify_followers_live(stream_id: int) -> None:
                 "seller_id": stream.seller_id,
                 "room": f"be-stream-{stream.id}",
             },
+        )
+        logger.info(
+            "notify_followers_live stream=%s sent=%s dead=%d configured=%s",
+            stream.id, result["sent"], len(result["dead"]), result["configured"],
         )
         if result["dead"]:
             db.execute(delete(PushToken).where(PushToken.token.in_(result["dead"])))

@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Bid, Order, OrderStatus, Product, Role, Stream, StreamStatus, User
+from app.models import Bid, Follow, Order, OrderStatus, Product, PushToken, Role, Stream, StreamStatus, User
 from app.schemas import AdminKycRequest, AdminSuspendRequest
 from app.security import get_current_user
 
@@ -337,3 +337,51 @@ def admin_update_kyc(
     db.commit()
     db.refresh(user)
     return _user_summary(db, user)
+
+
+@router.get("/push-diagnostics")
+def admin_push_diagnostics(
+    user_id: int,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """Support view for 'buyer didn't get the LIVE push': the user's
+    recorded follows and registered push devices (token prefixes only)."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    following = db.execute(
+        select(User)
+        .join(Follow, Follow.seller_id == User.id)
+        .where(Follow.follower_id == user.id)
+        .order_by(Follow.created_at.desc())
+    ).scalars().all()
+    devices = db.scalars(
+        select(PushToken).where(PushToken.user_id == user.id).order_by(PushToken.created_at.desc())
+    ).all()
+    follower_count = db.scalar(
+        select(func.count(Follow.id)).where(Follow.seller_id == user.id)
+    ) or 0
+    return {
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "email": user.email,
+            "role": user.role.value,
+        },
+        "following": [
+            {"seller_id": u.id, "username": u.username, "full_name": u.full_name}
+            for u in following
+        ],
+        "follower_count": follower_count,
+        "push_devices": [
+            {
+                "id": d.id,
+                "platform": d.platform,
+                "token_prefix": d.token[:12],
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+                "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+            }
+            for d in devices
+        ],
+    }
