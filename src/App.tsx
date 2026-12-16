@@ -49,6 +49,9 @@ import {
   firebaseRedirectIdToken,
   firebaseResetPassword,
   firebaseSignOutUser,
+  firebasePushToken,
+  onForegroundPush,
+  pushPermissionState,
 } from './firebase';
 import { PhoenixLiveClient } from './phoenix-chat';
 
@@ -456,7 +459,10 @@ export default function App() {
   const [roomsLoaded, setRoomsLoaded] = useState(false);
   const [following, setFollowing] = useState<string[]>(() => load('bidlive-following', []));
   const [view, setView] = useState<View>('home');
-  const [openRoomId, setOpenRoomId] = useState<string | null>(null);
+  const [openRoomId, setOpenRoomId] = useState<string | null>(() => {
+    // Deep link from a push notification tap (?room=be-stream-{id}).
+    try { return new URLSearchParams(window.location.search).get('room'); } catch { return null; }
+  });
   const [authOpen, setAuthOpen] = useState<null | 'signup' | 'login'>(() => {
     const p = new URLSearchParams(window.location.search).get('auth');
     return p === 'signup' || p === 'login' ? p : null;
@@ -484,6 +490,36 @@ export default function App() {
     const iv = setInterval(reloadInboxUnread, 15000);
     return () => clearInterval(iv);
   }, [reloadInboxUnread, user, token]);
+
+  // Web Push: if this device already granted notification permission,
+  // (re)register its FCM token with the backend for go-live alerts.
+  useEffect(() => {
+    if (!user || !token) return;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    let live = true;
+    firebasePushToken()
+      .then(async (t) => {
+        if (!live || !t) return;
+        try { localStorage.setItem('bidlive-fcm-token', t); } catch { /* ignore */ }
+        await apiJson('/push/tokens', { method: 'POST', body: { token: t, platform: 'web' }, token }).catch(() => {});
+      })
+      .catch(() => { /* push registration is best-effort */ });
+    return () => { live = false; };
+  }, [user, token]);
+
+  // Foreground pushes (app open) arrive here; background ones are shown
+  // by the FCM service worker.
+  useEffect(() => {
+    if (!user || !token) return;
+    let live = true;
+    let unsub: (() => void) | null = null;
+    onForegroundPush((p) => {
+      if (live) setToast(`🔴 ${p.title}${p.body ? ` — ${p.body}` : ''}`);
+    })
+      .then((u) => { if (live) unsub = u; else u?.(); })
+      .catch(() => { /* foreground push optional */ });
+    return () => { live = false; unsub?.(); };
+  }, [user, token]);
   const [accountOpen, setAccountOpen] = useState(false);
   // PWA install (phone app): capture Chrome's install prompt; hide the
   // banner entirely when already running installed/standalone.
@@ -889,6 +925,14 @@ export default function App() {
     // (sign-out is async) and logs the user straight back in.
     firebaseRestoreSuppressedRef.current = true;
     if (FIREBASE_CONFIGURED) void firebaseSignOutUser().catch(() => { /* ignore */ });
+    // Unregister this device's push token so alerts stop for this account.
+    try {
+      const savedPush = localStorage.getItem('bidlive-fcm-token');
+      if (savedPush && token) {
+        void apiJson('/push/tokens', { method: 'DELETE', body: { token: savedPush }, token }).catch(() => {});
+      }
+      localStorage.removeItem('bidlive-fcm-token');
+    } catch { /* ignore */ }
     setUser(null);
     setToken(null);
     setAccountOpen(false);
@@ -1153,11 +1197,38 @@ export default function App() {
     placeBackendBid(room, lot, lot.buyNow);
   };
 
+  // Ask for notification permission (from a user-gesture call chain) and
+  // register this device's FCM token for "seller is LIVE" push alerts.
+  const enablePushForUser = async (): Promise<boolean> => {
+    const t = await firebasePushToken().catch(() => null);
+    if (!t || !token) return false;
+    try { localStorage.setItem('bidlive-fcm-token', t); } catch { /* ignore */ }
+    await apiJson('/push/tokens', { method: 'POST', body: { token: t, platform: 'web' }, token }).catch(() => {});
+    return true;
+  };
+
   const toggleFollow = (handle: string) => {
     requireUser(() => {
+      const wasFollowing = following.includes(handle);
       setFollowing((prev) =>
         prev.includes(handle) ? prev.filter((h) => h !== handle) : [...prev, handle],
       );
+      // Mirror the follow to the backend (by seller id) so going live can
+      // push-notify this buyer. Rooms without a backend seller (mock/demo
+      // rooms) keep just the local follow state.
+      const sellerId = rooms.find((r) => r.handle === handle)?.backendSellerId;
+      if (sellerId !== undefined && token) {
+        if (wasFollowing) {
+          apiJson(`/follows/${sellerId}`, { method: 'DELETE', token }).catch(() => {});
+        } else {
+          apiJson(`/follows/${sellerId}`, { method: 'POST', token }).catch(() => {});
+          // Following a seller is the natural moment to ask for push
+          // permission (only prompted while still undecided).
+          if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+            void enablePushForUser();
+          }
+        }
+      }
     });
   };
 
@@ -4724,6 +4795,35 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
   // Firebase providers for the signed-in Firebase user (null = not a
   // Firebase session / not configured) — drives Set/Change password UI.
   const [fbProviders, setFbProviders] = useState<string[] | null>(null);
+  // Web Push ("seller you follow is LIVE") opt-in state for this device.
+  const [pushState, setPushState] = useState<string>('');
+  const [pushMsg, setPushMsg] = useState('');
+  useEffect(() => { setPushState(pushPermissionState()); }, []);
+  const enablePush = async () => {
+    const t = await firebasePushToken().catch(() => null);
+    if (t && token) {
+      try { localStorage.setItem('bidlive-fcm-token', t); } catch { /* ignore */ }
+      await apiJson('/push/tokens', { method: 'POST', body: { token: t, platform: 'web' }, token }).catch(() => {});
+      setPushState('granted');
+      setPushMsg('🔴 On — you will get a notification when a seller you follow goes live.');
+    } else {
+      const s = pushPermissionState();
+      setPushState(s);
+      setPushMsg(s === 'denied'
+        ? 'Notifications are blocked in your browser settings — allow them for this site to enable alerts.'
+        : 'Push is not available right now on this device/browser.');
+    }
+  };
+  const disablePush = async () => {
+    let t: string | null = null;
+    try { t = localStorage.getItem('bidlive-fcm-token'); } catch { /* ignore */ }
+    if (t && token) {
+      await apiJson('/push/tokens', { method: 'DELETE', body: { token: t }, token }).catch(() => {});
+    }
+    try { localStorage.removeItem('bidlive-fcm-token'); } catch { /* ignore */ }
+    setPushState(pushPermissionState());
+    setPushMsg('Push notifications turned off on this device.');
+  };
   // DM inbox (conversations list + open thread overlay).
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [dmPeer, setDmPeer] = useState<Conversation | null>(null);
@@ -5002,6 +5102,19 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
           onClose={() => { setDmPeer(null); loadConvos(); }}
         />
       )}
+      <Row k="push" icon="🔴" title="Live notifications">
+        <p className="acct-note">Get a push notification when a seller you follow goes live — even with the app closed.</p>
+        {pushState === 'unconfigured' && <p className="acct-note">Push alerts activate once Firebase push is configured for this app.</p>}
+        {pushState === 'unsupported' && <p className="acct-note">This browser/device does not support push notifications. On iPhone, add the app to your Home Screen first (iOS 16.4+).</p>}
+        {pushState === 'denied' && <p className="acct-note">Notifications are blocked for this site in your browser settings — allow them there to turn alerts on.</p>}
+        {(pushState === 'default' || pushState === 'denied') && (
+          <button type="button" className="btn yellow" onClick={() => void enablePush()}>Turn on notifications</button>
+        )}
+        {pushState === 'granted' && (
+          <button type="button" className="btn ghost" onClick={() => void disablePush()}>Turn off on this device</button>
+        )}
+        {pushMsg && <p className="acct-ok">{pushMsg}</p>}
+      </Row>
       <Row k="notifications" icon="🔔" title="Notifications">
         {([['win', 'When I win an auction'], ['outbid', 'When I am outbid'], ['giveaway', 'Giveaway results'], ['reminders', 'Show reminders & bookmarks']] as const).map(([k, label]) => (
           <label key={k} className="acct-toggle">
