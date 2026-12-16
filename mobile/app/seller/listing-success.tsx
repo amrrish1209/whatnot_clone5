@@ -3,21 +3,17 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 
 import { C } from '../../lib/api';
-import { Listing, ScheduledShow, listingPrice, loadStore, saveStore } from '../../lib/store';
+import { Listing, listingPrice, loadStore } from '../../lib/store';
 
 export default function ListingSuccessScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ listingId: string }>();
   const listingId = params.listingId as string;
   const [listing, setListing] = useState<Listing | null>(null);
-  const [shows, setShows] = useState<ScheduledShow[]>([]);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [addedTo, setAddedTo] = useState<string[]>([]);
 
   const refresh = useCallback(async () => {
     const s = await loadStore();
     setListing(s.listings.find((l) => l.id === listingId) ?? null);
-    setShows(s.shows);
   }, [listingId]);
 
   useFocusEffect(
@@ -25,20 +21,6 @@ export default function ListingSuccessScreen() {
       void refresh();
     }, [refresh]),
   );
-
-  const addToShow = async (show: ScheduledShow) => {
-    const s = await loadStore();
-    const target = s.shows.find((x) => x.id === show.id);
-    const item = s.listings.find((l) => l.id === listingId);
-    if (!target || !item) return;
-    if (!target.listingIds.includes(listingId)) target.listingIds = [...target.listingIds, listingId];
-    if (!item.showIds.includes(show.id)) item.showIds = [...item.showIds, show.id];
-    target.updatedAt = new Date().toISOString();
-    item.updatedAt = new Date().toISOString();
-    await saveStore(s);
-    setShows(s.shows);
-    setAddedTo((prev) => [...prev, show.id]);
-  };
 
   const formatLabel = listing?.format === 'buy_now' ? 'Buy It Now' : listing?.format === 'giveaway' ? 'Giveaway' : 'Auction';
   const priceLabel = listing?.format === 'giveaway' ? 'Free entry' : `£${listingPrice(listing ?? ({} as Listing)) || 0}`;
@@ -69,46 +51,16 @@ export default function ListingSuccessScreen() {
       </Pressable>
       <Pressable
         style={styles.btnOutline}
-        onPress={() => {
-          if (shows.length === 0) {
-            router.push('/seller/schedule' as Href);
-          } else {
-            setPickerOpen((v) => !v);
-          }
-        }}
+        onPress={() =>
+          router.replace({
+            pathname: '/seller/schedule',
+            params: { preselectListingId: listingId, fromAddToShow: '1' },
+          } as Href)
+        }
       >
         <Text style={styles.btnOutlineText}>Add to Show</Text>
       </Pressable>
 
-      {pickerOpen ? (
-        <View style={styles.picker}>
-          <Text style={styles.pickerH}>Add “{listing?.title}” to a show</Text>
-          {shows.length === 0 ? (
-            <Text style={styles.muted}>No shows yet — schedule one first.</Text>
-          ) : (
-            shows.map((s) => {
-              const added = addedTo.includes(s.id) || s.listingIds.includes(listingId);
-              return (
-                <View key={s.id} style={styles.showRow}>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.showTitle} numberOfLines={1}>{s.title}</Text>
-                    <Text style={styles.muted}>
-                      {new Date(s.dateTime).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {s.listingIds.length} listing{s.listingIds.length === 1 ? '' : 's'}
-                    </Text>
-                  </View>
-                  <Pressable
-                    style={[styles.addBtn, added && styles.addBtnDone]}
-                    onPress={() => void addToShow(s)}
-                    disabled={added}
-                  >
-                    <Text style={styles.addBtnText}>{added ? 'Added ✓' : '＋ Add'}</Text>
-                  </Pressable>
-                </View>
-              );
-            })
-          )}
-        </View>
-      ) : null}
     </ScrollView>
   );
 }
