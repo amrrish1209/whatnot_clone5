@@ -21,6 +21,7 @@ import {
   emojiFor,
   fetchFeed,
   money,
+  sellerNameOf,
 } from '../../lib/api';
 
 export default function HomeScreen() {
@@ -88,6 +89,10 @@ export default function HomeScreen() {
               <Text style={styles.goLiveText}>+ Go Live</Text>
             </Pressable>
           </View>
+          <Pressable style={styles.msgRow} onPress={() => router.push('/inbox' as Href)}>
+            <Text style={styles.msgRowText}>💬 Messages</Text>
+            <Text style={{ color: C.muted, fontWeight: '800' }}>›</Text>
+          </Pressable>
           <Text style={styles.h}>Live now <Text style={styles.count}>{rooms.length} shows</Text></Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
             {CATEGORIES.map((c) => (
@@ -136,7 +141,7 @@ export default function HomeScreen() {
             </View>
             <Text style={styles.cardTitle} numberOfLines={1}>{item.stream.title}</Text>
             <Text style={styles.seller} numberOfLines={1}>
-              Seller #{item.stream.seller_id} · {item.stream.category || 'Collectibles'}
+              {sellerNameOf(item.stream)} · {item.stream.category || 'Collectibles'}
             </Text>
           </Pressable>
         );
@@ -164,6 +169,11 @@ const styles = StyleSheet.create({
   bannerText: { color: '#333333', lineHeight: 19 },
   goLive: { backgroundColor: C.pink, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10 },
   goLiveText: { color: '#fff', fontWeight: '800' },
+  msgRow: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    borderWidth: 1.5, borderColor: C.border, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, marginBottom: 18,
+  },
+  msgRowText: { color: C.text, fontWeight: '800', fontSize: 15 },
   h: { color: C.text, fontSize: 20, fontWeight: '800', marginBottom: 10 },
   count: { color: C.muted, fontSize: 13, fontWeight: '600' },
   chips: { gap: 8, paddingBottom: 14 },

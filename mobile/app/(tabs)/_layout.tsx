@@ -40,8 +40,9 @@ export default function TabsLayout() {
       }}
     >
       <Tabs.Screen name="index" options={{ title: 'Home', headerTitle: 'whatnot', tabBarIcon: icon('🏠') }} />
+      <Tabs.Screen name="categories" options={{ title: 'Categories', headerTitle: 'Categories', tabBarIcon: icon('🔍') }} />
       <Tabs.Screen name="sell" options={{ title: 'Sell', tabBarIcon: sellIcon }} />
-      <Tabs.Screen name="orders" options={{ title: 'Orders', tabBarIcon: icon('🧾') }} />
+      <Tabs.Screen name="orders" options={{ title: 'Activity', headerTitle: 'Activity', tabBarIcon: icon('♥') }} />
       <Tabs.Screen name="account" options={{ title: 'Account', tabBarIcon: icon('👤') }} />
     </Tabs>
   );
