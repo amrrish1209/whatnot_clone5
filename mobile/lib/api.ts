@@ -71,6 +71,27 @@ export type ProductRaw = {
   current_price: string;
   status: string;
   queue_position: number;
+  listing_type?: string;
+  stock?: number;
+  lot_number?: number | null;
+  lot_total?: number | null;
+  allow_pre_bids?: boolean;
+  accept_offers?: boolean;
+  flash_sale?: boolean;
+  flash_price?: string | null;
+  flash_ends_at?: string | null;
+};
+
+export type OfferRaw = {
+  id: number;
+  product_id: number;
+  stream_id: number;
+  buyer_id: number;
+  seller_id: number;
+  amount: string;
+  status: string;
+  buyer_username?: string | null;
+  username?: string | null;
 };
 
 export type OrderRaw = {
