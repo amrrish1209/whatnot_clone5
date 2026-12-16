@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError, apiJson } from './api';
@@ -23,45 +23,67 @@ function CameraTrackView({
   const { localParticipant } = lk.useLocalParticipant();
   const connState = lk.useConnectionState();
 
+  // Stable refs so the enable effect never churns on re-renders
+  // (the room re-renders constantly for the countdown/chat — tearing
+  // the camera down and re-enabling it on each render made the
+  // picture flicker in and out).
+  const onErrorRef = useRef(onCameraError);
+  onErrorRef.current = onCameraError;
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  const participantRef = useRef(localParticipant);
+  participantRef.current = localParticipant;
+  const enabledRef = useRef(false);
+
+  // Enable once, after the room is connected (enabling earlier silently
+  // fails in livekit-client).
   useEffect(() => {
-    if (!isPublisher) return;
-    // Enabling before the room is connected silently fails in
-    // livekit-client — wait for the connected state (like the web
-    // stage does), then publish and report permission failures.
-    if (connState !== 'connected') return;
-    let cancelled = false;
-    localParticipant
+    if (!isPublisher || connState !== 'connected' || enabledRef.current) return;
+    enabledRef.current = true;
+    participantRef.current
       .setCameraEnabled(true)
       .then((ok: boolean) => {
-        if (!cancelled && !ok) {
-          onCameraError?.('Camera permission denied — allow Camera in system settings, then tap Camera again.');
+        if (!ok) {
+          enabledRef.current = false;
+          onErrorRef.current?.('Camera permission denied — allow Camera in system settings, then tap Camera again.');
         }
       })
       .catch(() => {
-        if (!cancelled) onCameraError?.('Could not start the camera — check Camera permission in system settings.');
+        enabledRef.current = false;
+        onErrorRef.current?.('Could not start the camera — check Camera permission in system settings.');
       });
-    return () => {
-      cancelled = true;
-      localParticipant.setCameraEnabled(false).catch(() => {});
-    };
-  }, [isPublisher, localParticipant, connState, onCameraError]);
+  }, [isPublisher, connState]);
 
-  const first = (tracks || []).find(
-    (t: any) => t.publication?.track && (t.publication?.kind === 'video' || t.source === 'camera'),
-  );
+  // Disable only on unmount.
+  useEffect(() => {
+    return () => {
+      participantRef.current.setCameraEnabled(false).catch(() => {});
+    };
+  }, []);
+
+  // Prefer the local camera track for the publisher preview; otherwise
+  // the first remote video track. Require the underlying MediaStreamTrack.
+  const first =
+    (tracks || []).find(
+      (t: any) => t.participant?.isLocal && t.publication?.track && t.publication?.kind === 'video',
+    ) ||
+    (tracks || []).find(
+      (t: any) => t.publication?.track && (t.publication?.kind === 'video' || t.source === 'camera'),
+    );
 
   useEffect(() => {
-    if (first) onReady?.();
-  }, [first, onReady]);
+    if (first) onReadyRef.current?.();
+  }, [first]);
 
   if (!first) return null;
   return (
     <View style={styles.flex}>
       <lk.VideoTrack
+        key={`${first.participant?.identity || 'p'}-${first.publication?.sid || 't'}`}
         trackRef={first}
         style={styles.flex}
         objectFit="cover"
-        mirror={isPublisher}
+        mirror={isPublisher && first.participant?.isLocal}
       />
     </View>
   );
@@ -140,6 +162,9 @@ export default function LiveCamera(props: {
     return <>{props.children}</>;
   }
 
+  const handleReady = useCallback(() => setCamStatus(null), []);
+  const handleCamError = useCallback((msg: string) => setCamStatus(msg), []);
+
   const Room = lk.LiveKitRoom;
   return (
     <View style={styles.fill}>
@@ -158,8 +183,8 @@ export default function LiveCamera(props: {
           <CameraTrackView
             lk={lk}
             isPublisher={props.isPublisher}
-            onReady={() => setCamStatus(null)}
-            onCameraError={(msg) => setCamStatus(msg)}
+            onReady={handleReady}
+            onCameraError={handleCamError}
           />
         </Room>
       </View>
