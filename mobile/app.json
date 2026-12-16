@@ -16,10 +16,21 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.whatnotclone.app"
+      "bundleIdentifier": "com.whatnotclone.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Whatnot Clone uses your camera so sellers can broadcast live video to buyers.",
+        "NSMicrophoneUsageDescription": "Whatnot Clone uses your microphone so sellers can talk to viewers while live."
+      }
     },
     "android": {
       "package": "com.whatnotclone.app",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.POST_NOTIFICATIONS"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#111111",
         "foregroundImage": "./assets/android-icon-foreground.png",

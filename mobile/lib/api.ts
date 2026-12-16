@@ -21,6 +21,7 @@ export type User = {
   full_name: string;
   role: string;
   country: string;
+  is_admin?: boolean;
   created_at?: string;
 };
 
@@ -125,6 +126,9 @@ export function apiBase(): string {
 }
 
 export const wsBase = () => apiBase().replace(/^http/, 'ws');
+
+/** Phoenix Live Service (chat + auction relay), same as the PWA. */
+export const PHOENIX_URL = (process.env.EXPO_PUBLIC_LIVE_SERVICE_URL || 'wss://whatnot-live.onrender.com').replace(/\/$/, '');
 
 /** Resolve a stored media path (uploaded "/media/..." or a pasted link) to a playable URL. */
 export function mediaSrc(url?: string | null): string | undefined {

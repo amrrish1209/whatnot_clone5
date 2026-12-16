@@ -13,7 +13,11 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://whatnot-clone5.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://whatnot-clone5.onrender.com",
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyCJoZC393LOoN3TRfwuciiX0GqpKf5SxMA",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "whatnot-clone5.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "whatnot-clone5",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:34789583983:web:472b883ceba829fe06b19a"
       }
     },
     "production": {
@@ -21,7 +25,11 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://whatnot-clone5.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://whatnot-clone5.onrender.com",
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyCJoZC393LOoN3TRfwuciiX0GqpKf5SxMA",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "whatnot-clone5.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "whatnot-clone5",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:34789583983:web:472b883ceba829fe06b19a"
       }
     }
   }
