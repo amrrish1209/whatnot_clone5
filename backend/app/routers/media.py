@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from app.models import Role, User
-from app.security import require_role
+from app.security import get_current_user, require_role
 
 router = APIRouter(tags=["media"])
 
@@ -69,6 +69,54 @@ async def upload_video(
                 destination.unlink(missing_ok=True)
                 raise HTTPException(
                     status_code=413, detail="Video is too large (max 100 MB)."
+                )
+            out.write(chunk)
+
+    return {"url": f"/media/{filename}", "filename": filename}
+
+
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+_ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+_ALLOWED_IMAGE_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/gif",
+    "image/webp",
+    "application/octet-stream",
+}
+
+
+@router.post("/media/image", status_code=status.HTTP_201_CREATED)
+async def upload_image(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+):
+    """Upload a DM photo (any signed-in user). Returns {"url": "/media/..."}."""
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in _ALLOWED_IMAGE_EXTENSIONS and (file.content_type or "") not in _ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=415,
+            detail="Please choose a JPG, PNG, GIF or WebP image.",
+        )
+    if suffix not in _ALLOWED_IMAGE_EXTENSIONS:
+        suffix = ".jpg"
+
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid.uuid4().hex}{suffix}"
+    destination = UPLOAD_DIR / filename
+
+    written = 0
+    with destination.open("wb") as out:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > MAX_IMAGE_BYTES:
+                out.close()
+                destination.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=413, detail="Image is too large (max 10 MB)."
                 )
             out.write(chunk)
 
