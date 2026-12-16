@@ -451,6 +451,25 @@ def test_follows_and_go_live_push(client, monkeypatch):
     assert client.get("/push/status", headers=auth(btok)).json()["registered_devices"] == 0
 
 
+def test_media_image_upload(client):
+    stok, _seller = register(client, "seller.media@example.com", "sellermedia", "seller")
+    png_1x1 = bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+        "0000000a49444154789c6360000000020001e221bc330000000049454e44ae426082"
+    )
+    # Unauthenticated cannot upload.
+    r = client.post("/media/image", files={"file": ("x.png", png_1x1, "image/png")})
+    assert r.status_code == 401
+    # PNG uploads and returns a /media/<file> URL.
+    r = client.post("/media/image", files={"file": ("x.png", png_1x1, "image/png")}, headers=auth(stok))
+    assert r.status_code == 201, r.text
+    assert r.json()["url"].startswith("/media/") and r.json()["url"].endswith(".png")
+    # HEIC (iPhone photos) is accepted too.
+    r = client.post("/media/image", files={"file": ("x.heic", png_1x1, "image/heic")}, headers=auth(stok))
+    assert r.status_code == 201, r.text
+    assert r.json()["url"].endswith(".heic")
+
+
 def test_expo_push_tokens_routed_via_expo_service(monkeypatch):
     import app.push as pushmod
 

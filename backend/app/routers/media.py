@@ -76,12 +76,14 @@ async def upload_video(
 
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
-_ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+_ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif"}
 _ALLOWED_IMAGE_TYPES = {
     "image/jpeg",
     "image/png",
     "image/gif",
     "image/webp",
+    "image/heic",
+    "image/heif",
     "application/octet-stream",
 }
 
@@ -96,7 +98,7 @@ async def upload_image(
     if suffix not in _ALLOWED_IMAGE_EXTENSIONS and (file.content_type or "") not in _ALLOWED_IMAGE_TYPES:
         raise HTTPException(
             status_code=415,
-            detail="Please choose a JPG, PNG, GIF or WebP image.",
+            detail="Please choose a JPG, PNG, GIF, WebP or HEIC image.",
         )
     if suffix not in _ALLOWED_IMAGE_EXTENSIONS:
         suffix = ".jpg"
