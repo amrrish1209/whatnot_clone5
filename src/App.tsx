@@ -520,6 +520,34 @@ export default function App() {
       .catch(() => { /* foreground push optional */ });
     return () => { live = false; unsub?.(); };
   }, [user, token]);
+
+  // Backfill: follows made before backend follow-sync existed live only in
+  // this device's localStorage. Once rooms (with seller ids) are loaded,
+  // mirror each of those follows to the backend (idempotent POST) so
+  // go-live push alerts include them.
+  const followSyncedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!user || !token || !roomsLoaded) return;
+    for (const handle of following) {
+      if (followSyncedRef.current.has(handle)) continue;
+      const sellerId = rooms.find((r) => r.handle === handle)?.backendSellerId;
+      if (sellerId === undefined) continue;
+      followSyncedRef.current.add(handle);
+      apiJson(`/follows/${sellerId}`, { method: 'POST', token }).catch(() => {
+        followSyncedRef.current.delete(handle);
+      });
+    }
+  }, [user, token, roomsLoaded, rooms, following]);
+
+  // One-time hint (per session) pointing at the push opt-in — the browser
+  // permission prompt itself still only happens from a user tap.
+  const pushHintShownRef = useRef(false);
+  useEffect(() => {
+    if (!user || !token || pushHintShownRef.current) return;
+    if (pushPermissionState() !== 'default') return;
+    pushHintShownRef.current = true;
+    setToast('🔴 Turn on notifications in Account → Live notifications to get alerted when a seller you follow goes live.');
+  }, [user, token]);
   const [accountOpen, setAccountOpen] = useState(false);
   // PWA install (phone app): capture Chrome's install prompt; hide the
   // banner entirely when already running installed/standalone.
