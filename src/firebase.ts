@@ -147,6 +147,53 @@ export async function firebaseSignOutUser(): Promise<void> {
   await signOut(auth);
 }
 
+/* ------------------------------ Web Push (FCM) ------------------------------ */
+/** VAPID public key (Firebase Console -> Project settings -> Cloud
+ *  Messaging -> Web Push certificates). Public value, safe to commit in
+ *  .env.production. Empty until generated -> push UI shows "unconfigured". */
+export const FIREBASE_VAPID_KEY = (import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim();
+export const PUSH_WEB_CONFIGURED = FIREBASE_CONFIGURED && Boolean(FIREBASE_VAPID_KEY);
+
+export type PushState = 'granted' | 'denied' | 'default' | 'unsupported' | 'unconfigured';
+
+export function pushPermissionState(): PushState {
+  if (!PUSH_WEB_CONFIGURED) return 'unconfigured';
+  if (!('serviceWorker' in navigator) || typeof Notification === 'undefined') return 'unsupported';
+  return Notification.permission;
+}
+
+/**
+ * Ask for notification permission (must be called from a user gesture the
+ * first time) and return this device's FCM registration token, or null
+ * when push is unconfigured/unsupported/denied.
+ */
+export async function firebasePushToken(): Promise<string | null> {
+  if (!PUSH_WEB_CONFIGURED) return null;
+  if (!('serviceWorker' in navigator) || typeof Notification === 'undefined') return null;
+  if (Notification.permission === 'denied') return null;
+  if (Notification.permission === 'default') {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') return null;
+  }
+  const { getMessaging, getToken } = await import('firebase/messaging');
+  const messaging = getMessaging(ensureAuth().app);
+  return getToken(messaging, { vapidKey: FIREBASE_VAPID_KEY });
+}
+
+export type ForegroundPush = { title: string; body: string; link?: string };
+
+/** Foreground FCM messages (app open) — background ones are handled by
+ *  public/firebase-messaging-sw.js. Returns an unsubscribe function. */
+export async function onForegroundPush(cb: (p: ForegroundPush) => void): Promise<(() => void) | null> {
+  if (!PUSH_WEB_CONFIGURED || typeof Notification === 'undefined' || Notification.permission !== 'granted') return null;
+  const { getMessaging, onMessage } = await import('firebase/messaging');
+  const messaging = getMessaging(ensureAuth().app);
+  return onMessage(messaging, (payload) => {
+    const n = payload.notification || {};
+    cb({ title: n.title || 'Seller is LIVE', body: n.body || '', link: payload.data?.link });
+  });
+}
+
 /** Turn Firebase auth errors into friendly messages for the login modal. */
 export function firebaseErrorMessage(err: unknown): string {
   const code = (err as { code?: string })?.code || '';

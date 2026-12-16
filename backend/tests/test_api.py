@@ -402,6 +402,64 @@ def test_direct_messages_thread_isolation_and_validation(client):
     assert client.post("/messages", json={"recipient_id": 99999999, "body": "hi"}, headers=auth(atok)).status_code == 404
 
 
+def test_follows_and_go_live_push(client, monkeypatch):
+    import app.push as pushmod
+
+    btok, buyer = register(client, "buyer.push@example.com", "buyerpush", "buyer")
+    stok, seller = register(client, "seller.push@example.com", "sellerpush", "seller")
+    otok, other = register(client, "other.push@example.com", "otherpush", "buyer")
+
+    # Unauthenticated cannot follow or register a device.
+    assert client.post(f"/follows/{seller['id']}").status_code == 401
+    assert client.post("/push/tokens", json={"token": "dev-x"}).status_code == 401
+
+    # Self-follow 400, unknown seller 404, following a buyer 400.
+    assert client.post(f"/follows/{seller['id']}", headers=auth(stok)).status_code == 400
+    assert client.post("/follows/99999999", headers=auth(btok)).status_code == 404
+    assert client.post(f"/follows/{other['id']}", headers=auth(btok)).status_code == 400
+
+    # Follow is idempotent and listed.
+    assert client.post(f"/follows/{seller['id']}", headers=auth(btok)).status_code == 201
+    assert client.post(f"/follows/{seller['id']}", headers=auth(btok)).status_code == 201
+    r = client.get("/follows", headers=auth(btok))
+    assert r.status_code == 200 and [f["seller_id"] for f in r.json()] == [seller["id"]]
+
+    # Device tokens: buyer registers one, the non-follower registers another.
+    assert client.post("/push/tokens", json={"token": "dev-buyer-1"}, headers=auth(btok)).status_code == 201
+    assert client.post("/push/tokens", json={"token": "dev-other-1"}, headers=auth(otok)).status_code == 201
+    r = client.get("/push/status", headers=auth(btok))
+    assert r.status_code == 200 and r.json()["registered_devices"] == 1
+
+    # Go live pushes only to the follower's device (sender captured).
+    calls = []
+
+    def fake_send(tokens, title, body, link="", data=None):
+        calls.append({"tokens": list(tokens), "title": title, "body": body, "link": link, "data": data})
+        return {"sent": len(tokens), "dead": [], "configured": True}
+
+    monkeypatch.setattr(pushmod, "send_push_to_tokens", fake_send)
+    r = client.post("/streams", json={"title": "Push Test Live", "category": "Watches"}, headers=auth(stok))
+    assert r.status_code == 201, r.text
+    stream_id = r.json()["id"]
+    r = client.patch(f"/streams/{stream_id}/status", json={"status": "live"}, headers=auth(stok))
+    assert r.status_code == 200, r.text
+    assert len(calls) == 1, calls
+    assert calls[0]["tokens"] == ["dev-buyer-1"]
+    assert "sellerpush" in calls[0]["title"] or seller["full_name"] in calls[0]["title"]
+    assert f"room=be-stream-{stream_id}" in calls[0]["link"]
+
+    # Re-patching live->live does not re-notify.
+    r = client.patch(f"/streams/{stream_id}/status", json={"status": "live"}, headers=auth(stok))
+    assert r.status_code == 200
+    assert len(calls) == 1
+
+    # Unfollow + token removal stop future alerts/status.
+    assert client.delete(f"/follows/{seller['id']}", headers=auth(btok)).status_code == 200
+    assert client.get("/follows", headers=auth(btok)).json() == []
+    assert client.request("DELETE", "/push/tokens", json={"token": "dev-buyer-1"}, headers=auth(btok)).status_code == 200
+    assert client.get("/push/status", headers=auth(btok)).json()["registered_devices"] == 0
+
+
 def test_admin_endpoints_reject_non_admin(client, accounts):
     buyer_token, _ = accounts["buyer"]
     seller_token, seller = accounts["seller"]

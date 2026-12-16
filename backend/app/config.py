@@ -18,6 +18,17 @@ class Settings(BaseSettings):
     # Firebase ID tokens posted to /auth/firebase. No service-account key
     # is needed — tokens are verified against Google's public certs.
     FIREBASE_PROJECT_ID: str = ""
+    # Firebase Cloud Messaging (push "seller you follow is LIVE" alerts).
+    # Sending needs a service-account key: Firebase Console -> Project
+    # settings -> Service accounts -> Generate new private key, then set
+    # FIREBASE_SERVICE_ACCOUNT_EMAIL (client_email) and
+    # FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY (private_key) from that JSON.
+    # Render env vars only — never commit the private key. Empty = the
+    # follow/token APIs still work, but no pushes are sent.
+    FIREBASE_SERVICE_ACCOUNT_EMAIL: str = ""
+    FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: str = ""
+    # Public origin used to build notification tap-through links.
+    FRONTEND_URL: str = "https://whatnot-clone5.roshanbabubl.workers.dev"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
 
@@ -80,6 +91,14 @@ class Settings(BaseSettings):
     @property
     def livekit_configured(self) -> bool:
         return bool(self.livekit_api_key and self.livekit_api_secret and self.livekit_ws_url)
+
+    @property
+    def firebase_push_configured(self) -> bool:
+        return bool(
+            self.FIREBASE_PROJECT_ID.strip()
+            and self.FIREBASE_SERVICE_ACCOUNT_EMAIL.strip()
+            and self.FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY.strip()
+        )
 
     @property
     def cors_origins(self) -> list[str]:

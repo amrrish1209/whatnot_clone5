@@ -106,6 +106,23 @@ class UserSearchOut(BaseModel):
     role: str = ""
 
 
+# ---------------------------------------------------------------- follows + push
+
+class FollowOut(BaseModel):
+    seller_id: int
+    username: str = ""
+    full_name: str = ""
+
+
+class PushTokenRegister(BaseModel):
+    token: str = Field(min_length=1, max_length=512)
+    platform: str = "web"
+
+
+class PushTokenRemove(BaseModel):
+    token: str = Field(min_length=1, max_length=512)
+
+
 # ---------------------------------------------------------------- admin
 
 class AdminSuspendRequest(BaseModel):

@@ -504,3 +504,40 @@ class DirectMessage(Base):
 
     sender: Mapped[User] = relationship("User", foreign_keys=[sender_id], back_populates="messages_sent")
     recipient: Mapped[User] = relationship("User", foreign_keys=[recipient_id], back_populates="messages_received")
+
+
+class Follow(Base):
+    """Buyer -> seller follow (drives 'seller is LIVE' push alerts)."""
+
+    __tablename__ = "follows"
+    __table_args__ = (UniqueConstraint("follower_id", "seller_id", name="uq_follows_pair"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    follower_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    seller_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False, index=True
+    )
+
+
+class PushToken(Base):
+    """One FCM device token per (user, device/browser) for web push."""
+
+    __tablename__ = "push_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token: Mapped[str] = mapped_column(String(512), nullable=False, unique=True, index=True)
+    platform: Mapped[str] = mapped_column(String(20), nullable=False, default="web")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
