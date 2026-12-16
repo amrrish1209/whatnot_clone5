@@ -277,7 +277,9 @@ const styles = StyleSheet.create({
   count: { color: C.muted, fontSize: 13, fontWeight: '600' },
   error: { color: '#b91c1c', marginBottom: 12 },
   empty: { color: C.muted, marginTop: 24, textAlign: 'center', lineHeight: 20 },
-  card: { flex: 1, marginBottom: 18 },
+  // Fixed half width (not flex:1): a lone last card in a row must stay
+  // half-width like the cards above, not stretch full-width.
+  card: { flexBasis: '48.5%', flexGrow: 0, marginBottom: 18 },
   sellerRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 7 },
   avatar: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: '#fff', fontWeight: '900', fontSize: 12 },
