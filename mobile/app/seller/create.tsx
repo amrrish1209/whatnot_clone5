@@ -151,7 +151,11 @@ export default function CreateListingScreen() {
         store.listings = [listing, ...store.listings];
       }
       await saveStore(store);
-      router.back();
+      if (editId) {
+        router.back();
+      } else {
+        router.replace({ pathname: '/seller/listing-success', params: { listingId: listing.id } } as never);
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not save listing');
     } finally {

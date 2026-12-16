@@ -97,6 +97,7 @@ export default function ScheduleShowScreen() {
       setTitle('');
       setPicked([]);
       setDoneMsg(`✓ "${show.title}" scheduled — find it in My shows below.`);
+      router.replace({ pathname: '/seller/show-success', params: { showId: show.id } } as Href);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not schedule show');
     } finally {
