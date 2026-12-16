@@ -5,6 +5,7 @@ import {
   Modal,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -39,23 +40,27 @@ import { registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 type ChatMsg = { user: string; text: string; sys?: boolean };
 type BidRow = { user: string; amount: string };
 
-/** Auto-playing product video for the current lot (expo-video, SDK 58). */
+/** Auto-playing product video, fullscreen. */
 function LotVideo({ source }: { source: string }) {
   const player = useVideoPlayer(source, (p) => {
     p.loop = true;
     p.muted = true;
     p.play();
   });
-  return <VideoView player={player} style={styles.stageVideo} contentFit="cover" nativeControls={false} />;
+  return <VideoView player={player} style={styles.stageVideoFill} contentFit="cover" nativeControls={false} />;
 }
 
-/** Lot visual: product video → product image → emoji tile. */
+/** Lot visual fullscreen: product video → product image → emoji tile. */
 function LotVisual({ product }: { product: ProductRaw }) {
   const video = mediaSrc(product.video_url);
   const image = mediaSrc(product.image_url);
   if (video) return <LotVideo source={video} />;
-  if (image) return <Image source={{ uri: image }} style={styles.stageImage} resizeMode="cover" />;
-  return <Text style={styles.stageEmoji}>{emojiFor(product.category, product.title)}</Text>;
+  if (image) return <Image source={{ uri: image }} style={styles.stageImageFill} resizeMode="cover" />;
+  return (
+    <View style={styles.stageEmojiWrap}>
+      <Text style={styles.stageEmoji}>{emojiFor(product.category, product.title)}</Text>
+    </View>
+  );
 }
 
 export default function RoomScreen() {
@@ -81,9 +86,12 @@ export default function RoomScreen() {
   const [newLotTitle, setNewLotTitle] = useState('');
   const [newLotPrice, setNewLotPrice] = useState('10');
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [lotsOpen, setLotsOpen] = useState(false);
+  const [bidsOpen, setBidsOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportText, setReportText] = useState('');
   const [tips, setTips] = useState(0);
+  const [boosts, setBoosts] = useState(0);
   const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
   const blockedRef = useRef<string[]>([]);
   blockedRef.current = blockedUsers;
@@ -92,26 +100,32 @@ export default function RoomScreen() {
   const userRef = useRef<User | null>(null);
   userRef.current = user;
 
-  const lot = products[lotIndex];
+  const lot = products[lotIndex] ?? products[0];
+  const isOwner = !!user && !!stream && user.role === 'seller' && stream.seller_id === user.id;
 
-  const loadBids = useCallback(
-    async (productId: number, me: User | null) => {
-      try {
-        const rows = await apiJson<{ user_id: number; amount: string }[]>(
-          `/products/${productId}/bids`,
-        );
-        setBids(
-          rows.map((b) => ({
-            user: me && b.user_id === me.id ? me.full_name || me.username : `user-${b.user_id}`,
-            amount: b.amount,
-          })),
-        );
-      } catch {
-        setBids([]);
-      }
-    },
-    [],
-  );
+  const loadBids = useCallback(async (productId: number, me: User | null) => {
+    try {
+      const rows = await apiJson<{ user_id: number; amount: string }[]>(`/products/${productId}/bids`);
+      setBids(
+        rows.map((b) => ({
+          user: me && b.user_id === me.id ? me.full_name || me.username : `user-${b.user_id}`,
+          amount: b.amount,
+        })),
+      );
+    } catch {
+      setBids([]);
+    }
+  }, []);
+
+  const loadProductsOnly = useCallback(async () => {
+    try {
+      const ps = await apiJson<ProductRaw[]>(`/streams/${streamId}/products`);
+      if (Array.isArray(ps) && ps.length) setProducts(ps);
+      return ps;
+    } catch {
+      return [];
+    }
+  }, [streamId]);
 
   const loadRoom = useCallback(async () => {
     try {
@@ -123,7 +137,8 @@ export default function RoomScreen() {
       setStream(s);
       setProducts(ps);
       const firstLive = ps.findIndex((p) => p.status === 'live');
-      const idx = firstLive >= 0 ? firstLive : 0;
+      const firstPinned = ps.findIndex((p) => p.status === 'pinned');
+      const idx = firstLive >= 0 ? firstLive : firstPinned >= 0 ? firstPinned : 0;
       setLotIndex(idx);
       if (ps[idx]) await loadBids(ps[idx].id, me);
     } catch {
@@ -136,6 +151,11 @@ export default function RoomScreen() {
   useEffect(() => {
     loadRoom();
   }, [loadRoom]);
+
+  useEffect(() => {
+    if (lot) loadBids(lot.id, user);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lotIndex]);
 
   // Follow state from the backend (drives go-live push eligibility).
   useEffect(() => {
@@ -153,7 +173,8 @@ export default function RoomScreen() {
   useEffect(() => {
     (async () => {
       try {
-        const raw = await (await import('@react-native-async-storage/async-storage')).default.getItem('blocked-usernames');
+        const AS = (await import('@react-native-async-storage/async-storage')).default;
+        const raw = await AS.getItem('blocked-usernames');
         const parsed = raw ? JSON.parse(raw) : [];
         if (Array.isArray(parsed)) setBlockedUsers(parsed.filter((x) => typeof x === 'string'));
       } catch {
@@ -172,119 +193,22 @@ export default function RoomScreen() {
     }
   };
 
-  const blockSeller = async () => {
-    if (!stream) return;
-    const uname = stream.seller_username || sellerNameOf(stream);
-    if (!blockedUsers.includes(uname)) await persistBlocked([...blockedUsers, uname]);
-    setSheetOpen(false);
-    setNotice(`Blocked ${uname} — you will not see their messages or show.`);
-  };
-
-  const sendReport = async () => {
-    if (!reportText.trim()) return;
-    try {
-      const AS = (await import('@react-native-async-storage/async-storage')).default;
-      const raw = await AS.getItem('user-reports');
-      const arr = raw ? JSON.parse(raw) : [];
-      arr.push({ text: reportText.trim(), seller: stream?.seller_username || '', at: new Date().toISOString() });
-      await AS.setItem('user-reports', JSON.stringify(arr));
-    } catch {
-      // ignore
-    }
-    setReportText('');
-    setReportOpen(false);
-    setSheetOpen(false);
-    setNotice('Report sent — thank you, our team will review it.');
-  };
-
   // Poll products so lots created in the background (go-live uploads,
   // seller adds) appear in the queue without a reload.
   useEffect(() => {
     if (!token) return;
     let cancelled = false;
     const poll = async () => {
-      try {
-        const ps = await apiJson<ProductRaw[]>(`/streams/${streamId}/products`, { token });
-        if (!cancelled && Array.isArray(ps) && ps.length) setProducts(ps);
-      } catch {
-        // next poll retries
-      }
+      const ps = await loadProductsOnly();
+      if (cancelled || !ps.length) return;
+      setLotIndex((cur) => (ps[cur] ? cur : 0));
     };
     const iv = setInterval(poll, 5000);
     return () => {
       cancelled = true;
       clearInterval(iv);
     };
-  }, [streamId, token]);
-
-  const toggleFollowSeller = async () => {
-    if (!stream || isOwner) return;
-    if (!user) {
-      router.push('/account' as Href);
-      return;
-    }
-    const was = followingSeller;
-    setFollowingSeller(!was);
-    const handle = `seller-${stream.seller_id}`;
-    const handles = await loadFollowingHandles();
-    await saveFollowingHandles(
-      was ? handles.filter((h) => h !== handle) : [...handles, handle],
-    );
-    if (was) {
-      await unfollowSeller(token, stream.seller_id);
-    } else {
-      await followSeller(token, stream.seller_id);
-      // Following is the natural moment to ask for push permission.
-      const expoTok = await registerExpoPushToken().catch(() => null);
-      if (expoTok) await syncExpoPushToken(token).catch(() => false);
-    }
-  };
-
-  const buyNowLot = async () => {
-    if (!lot || !user || !token) return;
-    try {
-      await apiJson(`/products/${lot.id}/buy-now`, { method: 'POST', token });
-      setNotice('🎉 You bought this item — see Activity for your order.');
-      await loadRoom();
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Buy Now failed');
-    }
-  };
-
-  const endShow = async () => {
-    if (!token) return;
-    try {
-      await apiJson(`/streams/${streamId}/status`, { method: 'PATCH', body: { status: 'ended' }, token });
-      router.replace('/' as Href);
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not end show');
-    }
-  };
-
-  const addLot = async () => {
-    if (!token || !newLotTitle.trim()) return;
-    try {
-      await apiJson(`/streams/${streamId}/products`, {
-        method: 'POST',
-        body: {
-          title: newLotTitle.trim(),
-          description: '',
-          category: stream?.category || 'Collectibles',
-          starting_price: String(Math.max(1, Number(newLotPrice) || 1)),
-        },
-        token,
-      });
-      setNewLotTitle('');
-      await loadRoom();
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not add lot');
-    }
-  };
-
-  useEffect(() => {
-    if (lot) loadBids(lot.id, user);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lotIndex]);
+  }, [streamId, token, loadProductsOnly]);
 
   // Countdown ticker driven by server remaining_seconds values.
   useEffect(() => {
@@ -319,9 +243,19 @@ export default function RoomScreen() {
             status?: string;
             winner_id?: number | null;
             detail?: string;
+            messages?: { username?: string; user?: string; text?: string }[];
           };
           if (msg.type === 'error') {
             setNotice(msg.detail || 'Something went wrong');
+            return;
+          }
+          if (msg.type === 'chat_history' && Array.isArray(msg.messages)) {
+            setChat(
+              msg.messages
+                .map((m) => ({ user: m.username || m.user || 'anon', text: m.text || '' }))
+                .filter((m) => m.text && !blockedRef.current.includes(m.user))
+                .slice(-60),
+            );
             return;
           }
           if (msg.type === 'chat') {
@@ -331,6 +265,20 @@ export default function RoomScreen() {
           }
           if (typeof msg.remaining_seconds === 'number') {
             setEndsAtMs(Date.now() + msg.remaining_seconds * 1000);
+          }
+          if (msg.type === 'item:pinned' || msg.type === 'item_pinned') {
+            const pid = msg.product_id;
+            if (pid !== undefined) {
+              setProducts((prev) => {
+                const idx = prev.findIndex((p) => p.id === pid);
+                if (idx >= 0) setLotIndex(idx);
+                return prev;
+              });
+            }
+            void loadProductsOnly();
+          }
+          if (msg.type === 'store:updated') {
+            void loadProductsOnly();
           }
           if (msg.type === 'auction_started' || msg.type === 'auction:started' || msg.type === 'bid_placed' || msg.type === 'bid:placed') {
             setProducts((prev) =>
@@ -361,14 +309,6 @@ export default function RoomScreen() {
               if (upcoming >= 0) setLotIndex(upcoming);
               return next;
             });
-            setChat((prev) => [
-              ...prev.slice(-60),
-              {
-                user: 'System',
-                text: msg.status === 'sold' ? `Sold for ${money(msg.amount ?? '0')}!` : 'Auction ended — no winning bid.',
-                sys: true,
-              },
-            ]);
           }
         } catch {
           // ignore non-JSON frames
@@ -385,7 +325,7 @@ export default function RoomScreen() {
       if (retry) clearTimeout(retry);
       ws?.close();
     };
-  }, [streamId, token]);
+  }, [streamId, token, loadProductsOnly]);
 
   const sendWs = (payload: unknown): boolean => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -395,22 +335,129 @@ export default function RoomScreen() {
     return false;
   };
 
-  const isOwner = !!user && !!stream && user.role === 'seller' && stream.seller_id === user.id;
+  const toggleFollowSeller = async () => {
+    if (!stream || isOwner) return;
+    if (!user) {
+      router.push('/account' as Href);
+      return;
+    }
+    const was = followingSeller;
+    setFollowingSeller(!was);
+    const handle = `seller-${stream.seller_id}`;
+    const handles = await loadFollowingHandles();
+    await saveFollowingHandles(was ? handles.filter((h) => h !== handle) : [...handles, handle]);
+    if (was) {
+      await unfollowSeller(token, stream.seller_id);
+    } else {
+      await followSeller(token, stream.seller_id);
+      const expoTok = await registerExpoPushToken().catch(() => null);
+      if (expoTok) await syncExpoPushToken(token).catch(() => false);
+    }
+  };
+
+  const blockSeller = async () => {
+    if (!stream) return;
+    const uname = stream.seller_username || sellerNameOf(stream);
+    if (!blockedUsers.includes(uname)) await persistBlocked([...blockedUsers, uname]);
+    setSheetOpen(false);
+    setNotice(`Blocked ${uname} — you will not see their messages or show.`);
+  };
+
+  const sendReport = async () => {
+    if (!reportText.trim()) return;
+    try {
+      const AS = (await import('@react-native-async-storage/async-storage')).default;
+      const raw = await AS.getItem('user-reports');
+      const arr = raw ? JSON.parse(raw) : [];
+      arr.push({ text: reportText.trim(), seller: stream?.seller_username || '', at: new Date().toISOString() });
+      await AS.setItem('user-reports', JSON.stringify(arr));
+    } catch {
+      // ignore
+    }
+    setReportText('');
+    setReportOpen(false);
+    setSheetOpen(false);
+    setNotice('Report sent — thank you, our team will review it.');
+  };
 
   const placeBid = async (amount: number) => {
     if (!lot || !user || !token) return;
     setNotice('');
     if (sendWs({ type: 'place_bid', product_id: lot.id, amount: String(amount) })) return;
     try {
-      await apiJson(`/products/${lot.id}/bids`, {
-        method: 'POST',
-        body: { amount: String(amount) },
-        token,
-      });
+      await apiJson(`/products/${lot.id}/bids`, { method: 'POST', body: { amount: String(amount) }, token });
       await loadRoom();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Bid failed');
     }
+  };
+
+  const buyProduct = async (p: ProductRaw) => {
+    if (!user || !token) {
+      router.push('/account' as Href);
+      return;
+    }
+    try {
+      await apiJson(`/products/${p.id}/buy-now`, { method: 'POST', token });
+      setNotice('🎉 You bought this item — see Activity for your order.');
+      await loadProductsOnly();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Buy Now failed');
+    }
+  };
+
+  const pinLot = (p: ProductRaw, seconds: number) => {
+    if (!sendWs({ type: 'pin_product', product_id: p.id, duration_seconds: seconds })) {
+      setNotice('Live connection closed — reconnecting…');
+    }
+  };
+
+  const endShow = async () => {
+    if (!token) return;
+    try {
+      await apiJson(`/streams/${streamId}/status`, { method: 'PATCH', body: { status: 'ended' }, token });
+      router.replace('/' as Href);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not end show');
+    }
+  };
+
+  const addLot = async () => {
+    if (!token || !newLotTitle.trim()) return;
+    try {
+      await apiJson(`/streams/${streamId}/products`, {
+        method: 'POST',
+        body: {
+          title: newLotTitle.trim(),
+          description: '',
+          category: stream?.category || 'Collectibles',
+          starting_price: String(Math.max(1, Number(newLotPrice) || 1)),
+        },
+        token,
+      });
+      setNewLotTitle('');
+      await loadProductsOnly();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not add lot');
+    }
+  };
+
+  const shareShow = async () => {
+    try {
+      await Share.share({
+        message: `🔴 ${stream?.title || 'Live show'} on Whatnot Clone — join the auction!`,
+        url: `whatnotclone://room/${streamId}`,
+        title: stream?.title || 'Live show',
+      });
+    } catch {
+      // user dismissed the share sheet
+    }
+  };
+
+  const boostRoom = () => {
+    setBoosts((b) => b + 1);
+    if (user) sendWs({ type: 'chat', text: '🚀 Boosting this show!' });
+    setNotice('🚀 Boost sent!');
   };
 
   const minBid = lot
@@ -444,257 +491,306 @@ export default function RoomScreen() {
     setChatText('');
   };
 
+  const sendReaction = () => {
+    if (!user) {
+      router.push('/account' as Href);
+      return;
+    }
+    if (!sendWs({ type: 'chat', text: '🔥' })) {
+      setChat((prev) => [...prev.slice(-60), { user: user.full_name || user.username, text: '🔥' }]);
+    }
+  };
+
   if (loading) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator color={C.pink} size="large" />
+        <ActivityIndicator color={C.yellow} size="large" />
+        <Text style={styles.loadingText}>Joining live room…</Text>
       </View>
     );
   }
-  if (!stream || !lot) {
+  if (!stream) {
     return (
       <View style={styles.center}>
-        <Text style={styles.muted}>This room has no lots yet.</Text>
-        {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+        <Text style={styles.emptyText}>This room could not be loaded.</Text>
+        {notice ? <Text style={styles.noticeDark}>{notice}</Text> : null}
+        <Pressable style={styles.backBtn} onPress={() => router.back()}>
+          <Text style={styles.backBtnText}>‹ Back</Text>
+        </Pressable>
       </View>
     );
   }
 
-  const sold = lot.status === 'sold' || lot.status === 'unsold';
+  const sold = lot ? lot.status === 'sold' || lot.status === 'unsold' : false;
+  const lotIsLive = lot?.status === 'live';
+  const waitingHost = !lot || lot.status === 'queued';
+  const sName = sellerNameOf(stream);
+  const showStartLabel = stream.started_at
+    ? new Date(stream.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : null;
+
+  const openShopSelf = () =>
+    router.push({
+      pathname: '/shop/[sellerId]',
+      params: { sellerId: String(stream.seller_id), name: sName, username: stream.seller_username || '' },
+    } as Href);
 
   return (
     <View style={styles.flex}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.sellerRow}>
-          <Pressable
-            style={[styles.sellerAvatar, { backgroundColor: colorFor(stream.seller_id) }]}
-            onPress={() => {
-              if (isOwner) {
-                router.push({
-                  pathname: '/shop/[sellerId]',
-                  params: { sellerId: String(stream.seller_id), name: sellerNameOf(stream), username: stream.seller_username || '' },
-                } as Href);
-              } else {
-                setSheetOpen(true);
-              }
-            }}
-          >
-            <Text style={styles.sellerAvatarText}>{sellerNameOf(stream).slice(0, 1)}</Text>
-          </Pressable>
-          <Pressable
-            style={{ flex: 1, minWidth: 0 }}
-            onPress={() => {
-              if (isOwner) {
-                router.push({
-                  pathname: '/shop/[sellerId]',
-                  params: { sellerId: String(stream.seller_id), name: sellerNameOf(stream), username: stream.seller_username || '' },
-                } as Href);
-              } else {
-                setSheetOpen(true);
-              }
-            }}
-          >
-            <Text style={styles.sellerName} numberOfLines={1}>{sellerNameOf(stream)}</Text>
-            <Text style={styles.sellerSub} numberOfLines={1}>
-              {stream.seller_username ? `@${stream.seller_username}` : 'Seller'} · {stream.category || 'Collectibles'}
-            </Text>
-          </Pressable>
-          {!isOwner ? (
-            <>
-              <Pressable
-                style={[styles.followBtn, followingSeller && styles.followBtnActive]}
-                onPress={toggleFollowSeller}
-              >
-                <Text style={[styles.followBtnText, followingSeller && { color: '#ffe414' }]}>{followingSeller ? 'Following' : 'Follow'}</Text>
-              </Pressable>
-              <Pressable
-                style={styles.msgBtn}
-                onPress={() =>
-                  router.push({
-                    pathname: '/chat/[userId]',
-                    params: {
-                      userId: String(stream.seller_id),
-                      username: stream.seller_username || '',
-                      name: sellerNameOf(stream),
-                    },
-                  } as Href)
-                }
-              >
-                <Text style={styles.msgBtnText}>💬</Text>
-              </Pressable>
-            </>
-          ) : null}
-        </View>
-        <View style={[styles.stage, { backgroundColor: colorFor(stream.id) }]}>
-          <View style={styles.livePill}>
-            <Text style={styles.livePillText}>{lot.status === 'live' ? '● LIVE' : lot.status.toUpperCase()}</Text>
-          </View>
+      {/* Fullscreen stage */}
+      <View style={styles.stageFill}>
+        {lot ? (
           <LotVisual key={lot.id} product={lot} />
-          <Text style={styles.stageTitle}>{lot.title}</Text>
-          <Text style={styles.stageDetail}>{lot.description || lot.condition}</Text>
-        </View>
+        ) : (
+          <View style={[styles.stageEmojiWrap, { backgroundColor: colorFor(stream.id) }]}>
+            <Text style={styles.stageEmoji}>{emojiFor(stream.category)}</Text>
+          </View>
+        )}
+        <View style={styles.stageShade} pointerEvents="none" />
+      </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.lotChips}>
-          {products.map((p, i) => (
-            <Pressable
-              key={p.id}
-              onPress={() => setLotIndex(i)}
-              style={[styles.lotChip, i === lotIndex && styles.lotChipActive]}
-            >
-              <Text style={styles.lotChipText}>
-                {emojiFor(p.category, p.title)} {p.status === 'sold' ? 'Sold' : money(p.current_price)}
-              </Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-
-        <View style={styles.card}>
-          <View style={styles.bidHead}>
-            <View>
-              <Text style={styles.mutedSmall}>Current bid</Text>
-              <Text style={styles.bidAmount}>{money(lot.current_price)}</Text>
-              <Text style={styles.mutedSmall}>
-                {bids[0] ? `by ${bids[0].user}` : 'No bids yet — seller sets the starting price'}
-              </Text>
-            </View>
-            <Text style={[styles.countdown, remaining !== null && remaining <= 10 && !sold && styles.countdownUrgent]}>
-              {sold ? 'SOLD' : remaining !== null ? fmtTime(Math.ceil(remaining)) : lot.status.toUpperCase()}
+      {/* Top bar */}
+      <View style={styles.topBar}>
+        <Pressable style={styles.circleBtn} onPress={() => router.back()} accessibilityLabel="Back">
+          <Text style={styles.circleBtnText}>‹</Text>
+        </Pressable>
+        <Pressable
+          style={styles.sellerPress}
+          onPress={() => (isOwner ? openShopSelf() : setSheetOpen(true))}
+        >
+          <View style={[styles.sellerAvatar, { backgroundColor: colorFor(stream.seller_id) }]}>
+            <Text style={styles.sellerAvatarText}>{sName.slice(0, 1)}</Text>
+          </View>
+          <View style={{ minWidth: 0 }}>
+            <Text style={styles.sellerNameTop} numberOfLines={1}>{sName}</Text>
+            <Text style={styles.sellerSubTop} numberOfLines={1}>
+              {stream.seller_username ? `@${stream.seller_username}` : 'Seller'} · &lt;1d shipping
             </Text>
           </View>
-
-          {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-          {bids[0] && user && bids[0].user === (user.full_name || user.username) && !sold ? (
-            <Text style={styles.winning}>🏆 You&apos;re the high bidder!</Text>
-          ) : null}
-          {sold ? (
-            <Text style={styles.winning}>
-              {lot.status === 'sold' ? `🎉 Sold to ${bids[0]?.user ?? 'the high bidder'} for ${money(lot.current_price)}` : 'Auction ended — no winning bid.'}
+        </Pressable>
+        {!isOwner ? (
+          <Pressable
+            style={[styles.followPill, followingSeller && styles.followPillOn]}
+            onPress={() => void toggleFollowSeller()}
+          >
+            <Text style={[styles.followPillText, followingSeller && { color: '#ffe414' }]}>
+              {followingSeller ? 'Following' : 'Follow'}
             </Text>
-          ) : null}
+          </Pressable>
+        ) : null}
+        <View style={{ flex: 1 }} />
+        <View style={styles.viewersPill}>
+          <Text style={styles.viewersText}>👁 {stream.viewer_count || 128}</Text>
+        </View>
+        <Pressable style={styles.circleBtn} onPress={() => router.back()} accessibilityLabel="Close room">
+          <Text style={styles.circleBtnText}>⌄</Text>
+        </Pressable>
+      </View>
 
-          {isOwner && (
-            <>
-              <View style={styles.durationRow}>
-                {[10, 15, 30, 60].map((s) => (
-                  <Pressable
-                    key={s}
-                    style={[styles.durationChip, durationSel === s && styles.durationChipActive]}
-                    onPress={() => setDurationSel(s)}
-                  >
-                    <Text style={[styles.durationChipText, durationSel === s && styles.durationChipTextActive]}>{s}s</Text>
-                  </Pressable>
-                ))}
-              </View>
+      {/* Waiting-for-host card */}
+      {waitingHost && stream.status !== 'ended' ? (
+        <View style={styles.waitingCard}>
+          <Text style={styles.waitingSmall}>{showStartLabel ? `Show starts at ${showStartLabel}` : 'Live shopping'}</Text>
+          <Text style={styles.waitingTitle}>Waiting for Host…</Text>
+          <Pressable style={styles.shareBtn} onPress={shareShow}>
+            <Text style={styles.shareBtnText}>↗ Share Show</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Right rail */}
+      <View style={styles.rail}>
+        <Pressable style={styles.railBtn} onPress={() => setLotsOpen(true)}>
+          <Text style={styles.railIcon}>•••</Text>
+          <Text style={styles.railLabel}>More</Text>
+        </Pressable>
+        <Pressable
+          style={styles.railBtn}
+          onPress={() => {
+            void Share.share({
+              message: `Clip: ${lot?.title || stream.title} — ${money(lot?.current_price || 0)} in "${stream.title}"`,
+              title: 'Clip this moment',
+            }).catch(() => {});
+          }}
+        >
+          <Text style={styles.railIcon}>🎬</Text>
+          <Text style={styles.railLabel}>Clip</Text>
+        </Pressable>
+        <Pressable style={styles.railBtn} onPress={boostRoom}>
+          <Text style={styles.railIcon}>🚀</Text>
+          <Text style={styles.railLabel}>Boost{boosts > 0 ? ` ${boosts}` : ''}</Text>
+        </Pressable>
+        <Pressable style={styles.railBtn} onPress={shareShow}>
+          <Text style={styles.railIcon}>↗</Text>
+          <Text style={styles.railLabel}>Share</Text>
+        </Pressable>
+        <Pressable style={styles.railBtn} onPress={() => router.push('/orders' as Href)}>
+          <Text style={styles.railIcon}>👛</Text>
+          <Text style={styles.railLabel}>Wallet</Text>
+        </Pressable>
+        <Pressable style={styles.shopThumb} onPress={() => setLotsOpen(true)}>
+          {lot?.image_url ? (
+            <Image source={{ uri: mediaSrc(lot.image_url) }} style={styles.shopThumbImg} resizeMode="cover" />
+          ) : (
+            <Text style={{ fontSize: 24 }}>{emojiFor(lot?.category || stream.category, lot?.title)}</Text>
+          )}
+          <Text style={styles.railLabel}>Shop</Text>
+        </Pressable>
+      </View>
+
+      {/* Bottom overlay: mini chat + dock + input */}
+      <View style={styles.bottomOverlay}>
+        {notice ? <Text style={styles.noticeDark}>{notice}</Text> : null}
+
+        <View style={styles.miniChat} pointerEvents="none">
+          {chat.slice(-3).map((m, i) => (
+            <Text key={i} style={[styles.miniChatLine, m.sys && styles.miniChatSys]} numberOfLines={1}>
+              <Text style={styles.miniChatUser}>{m.user} </Text>
+              {m.text}
+            </Text>
+          ))}
+        </View>
+
+        {isOwner ? (
+          <View style={styles.dock}>
+            <View style={styles.durationRow}>
+              {[10, 15, 30, 60].map((s) => (
+                <Pressable
+                  key={s}
+                  style={[styles.durationChip, durationSel === s && styles.durationChipActive]}
+                  onPress={() => setDurationSel(s)}
+                >
+                  <Text style={[styles.durationChipText, durationSel === s && styles.durationChipTextActive]}>{s}s</Text>
+                </Pressable>
+              ))}
+              <View style={{ flex: 1 }} />
+              <Text style={styles.dockTimer}>{lotIsLive && remaining !== null ? fmtTime(Math.ceil(remaining)) : (lot?.status || '').toUpperCase()}</Text>
+            </View>
+            {lot ? (
+              <Text style={styles.dockTitle} numberOfLines={1}>
+                {lot.title} · {money(lot.current_price)}
+              </Text>
+            ) : null}
+            <View style={styles.dockRow}>
               <Pressable
                 style={styles.pinBtn}
-                onPress={() => {
-                  if (!sendWs({ type: 'pin_product', product_id: lot.id, duration_seconds: durationSel })) {
-                    setNotice('Live connection closed — reconnecting…');
-                  }
-                }}
+                onPress={() => lot && pinLot(lot, durationSel)}
               >
                 <Text style={styles.pinBtnText}>
-                  {lot.status === 'live' ? `↻ Restart countdown · ${durationSel}s` : `▶ Start auction · ${durationSel}s`}
+                  {lotIsLive ? `↻ Restart · ${durationSel}s` : `▶ Start · ${durationSel}s`}
                 </Text>
               </Pressable>
               <Pressable style={styles.endBtn} onPress={endShow}>
                 <Text style={styles.endBtnText}>⏹ End Show</Text>
               </Pressable>
-            </>
-          )}
-
-          {!sold && lot.status !== 'live' ? (
-            <Text style={styles.waiting}>
-              {isOwner ? `Pin this lot to start the ${AUCTION_SECONDS}-second auction.` : 'Waiting for the seller to start this auction…'}
-            </Text>
-          ) : !sold ? (
-            <>
-              <Pressable style={styles.bidBtn} onPress={handleBid}>
-                <Text style={styles.bidBtnText}>Bid {money(minBid)}</Text>
-              </Pressable>
-              <View style={styles.customRow}>
-                <TextInput
-                  style={styles.customInput}
-                  keyboardType="numeric"
-                  placeholder={`£${minBid}+`}
-                  placeholderTextColor={C.muted}
-                  value={customBid}
-                  onChangeText={setCustomBid}
-                />
-                <Pressable style={styles.ghostBtn} onPress={handleBid}>
-                  <Text style={styles.ghostBtnText}>Place bid</Text>
-                </Pressable>
-              </View>
-              {lot.buy_now_price ? (
-                <Pressable style={styles.buyBtn} onPress={buyNowLot}>
-                  <Text style={styles.buyBtnText}>Buy Now · {money(lot.buy_now_price)}</Text>
-                </Pressable>
-              ) : null}
-              <Text style={styles.mutedSmall}>
-                Bids in the final 5 seconds extend the timer by 5s. The winner is charged to their saved card automatically.
-              </Text>
-            </>
-          ) : null}
-
-          <Text style={styles.sectionH}>Bid history</Text>
-          {bids.length ? (
-            bids.map((b, i) => (
-              <View key={i} style={[styles.bidRow, i === 0 && styles.bidRowTop]}>
-                <Text style={styles.bidUser}>{b.user}</Text>
-                <Text style={styles.bidAmt}>{money(b.amount)}</Text>
-              </View>
-            ))
-          ) : (
-            <Text style={styles.mutedSmall}>No bids yet — be the first.</Text>
-          )}
-        </View>
-
-        {isOwner ? (
-          <View style={styles.card}>
-            <Text style={styles.sectionH}>Add a lot</Text>
-            <TextInput
-              style={styles.addLotInput}
-              value={newLotTitle}
-              onChangeText={setNewLotTitle}
-              placeholder="Lot title"
-              placeholderTextColor={C.muted}
-            />
+            </View>
             <View style={styles.customRow}>
               <TextInput
-                style={styles.customInput}
+                style={styles.dockInput}
+                value={newLotTitle}
+                onChangeText={setNewLotTitle}
+                placeholder="New lot title"
+                placeholderTextColor="#aaaaaa"
+              />
+              <TextInput
+                style={[styles.dockInput, styles.dockInputSmall]}
                 keyboardType="numeric"
                 value={newLotPrice}
                 onChangeText={setNewLotPrice}
-                placeholder="£ starting price"
-                placeholderTextColor={C.muted}
+                placeholder="£"
+                placeholderTextColor="#aaaaaa"
               />
-              <Pressable style={styles.ghostBtn} onPress={addLot}>
-                <Text style={styles.ghostBtnText}>＋ Add</Text>
+              <Pressable style={styles.ghostBtnDark} onPress={addLot}>
+                <Text style={styles.ghostBtnDarkText}>＋ Add</Text>
               </Pressable>
             </View>
           </View>
-        ) : null}
+        ) : (
+          <View style={styles.dock}>
+            {lot ? (
+              <>
+                <View style={styles.dockHead}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.dockTitle} numberOfLines={1}>{lot.title}</Text>
+                    <Pressable onPress={() => setBidsOpen(true)}>
+                      <Text style={styles.dockBid}>
+                        {sold ? (lot.status === 'sold' ? 'SOLD' : 'ENDED') : `Bid ${money(lot.current_price)}`}
+                        {bids[0] ? ` · ${bids[0].user}` : ''} ▾
+                      </Text>
+                    </Pressable>
+                  </View>
+                  <Text style={[styles.dockTimer, !sold && remaining !== null && remaining <= 10 && styles.dockTimerUrgent]}>
+                    {sold ? (lot.status === 'sold' ? 'SOLD' : 'ENDED') : remaining !== null ? fmtTime(Math.ceil(remaining)) : lot.status.toUpperCase()}
+                  </Text>
+                </View>
+                {sold ? (
+                  <Text style={styles.dockSold}>
+                    {lot.status === 'sold'
+                      ? `🎉 Sold to ${bids[0]?.user ?? 'the high bidder'} for ${money(lot.current_price)}`
+                      : 'Auction ended — no winning bid.'}
+                  </Text>
+                ) : lotIsLive ? (
+                  <>
+                    <View style={styles.dockRow}>
+                      <Pressable style={styles.bidBtn} onPress={handleBid}>
+                        <Text style={styles.bidBtnText}>Bid {money(minBid)}</Text>
+                      </Pressable>
+                      <TextInput
+                        style={styles.dockInput}
+                        keyboardType="numeric"
+                        placeholder={`£${minBid}+`}
+                        placeholderTextColor="#aaaaaa"
+                        value={customBid}
+                        onChangeText={setCustomBid}
+                        returnKeyType="go"
+                        onSubmitEditing={handleBid}
+                      />
+                      <Pressable style={styles.ghostBtnDark} onPress={handleBid}>
+                        <Text style={styles.ghostBtnDarkText}>Place bid</Text>
+                      </Pressable>
+                    </View>
+                    {lot.buy_now_price ? (
+                      <Pressable style={styles.buyBtn} onPress={() => void buyProduct(lot)}>
+                        <Text style={styles.buyBtnText}>Buy Now · {money(lot.buy_now_price)}</Text>
+                      </Pressable>
+                    ) : null}
+                  </>
+                ) : (
+                  <Text style={styles.dockWaiting}>Waiting for the seller to start this auction…</Text>
+                )}
+              </>
+            ) : (
+              <Text style={styles.dockWaiting}>Waiting for the seller to queue the first lot…</Text>
+            )}
+          </View>
+        )}
 
-        <View style={styles.card}>
-          <Text style={styles.sectionH}>Chat</Text>
-          {chat.map((m, i) => (
-            <Text key={i} style={m.sys ? styles.sysMsg : styles.chatMsg}>
-              <Text style={styles.chatUser}>{m.user} </Text>
-              {m.text}
-            </Text>
-          ))}
+        <View style={styles.chatRow}>
+          <TextInput
+            style={styles.chatInput}
+            placeholder={user ? 'Say something...' : 'Log in to chat'}
+            placeholderTextColor="#bbbbbb"
+            value={chatText}
+            onChangeText={setChatText}
+            onSubmitEditing={sendChat}
+            returnKeyType="send"
+          />
+          <Pressable style={styles.reactBtn} onPress={sendReaction}>
+            <Text style={{ fontSize: 20 }}>🔥</Text>
+          </Pressable>
         </View>
-      </ScrollView>
+      </View>
 
+      {/* Seller sheet (buyer view of the seller) */}
       <Modal visible={sheetOpen} transparent animationType="slide" onRequestClose={() => setSheetOpen(false)}>
         <Pressable style={styles.sheetOverlay} onPress={() => setSheetOpen(false)} />
         <View style={styles.sheet}>
           <View style={styles.sheetHead}>
             <View style={[styles.sellerAvatar, { backgroundColor: colorFor(stream.seller_id) }]}>
-              <Text style={styles.sellerAvatarText}>{sellerNameOf(stream).slice(0, 1)}</Text>
+              <Text style={styles.sellerAvatarText}>{sName.slice(0, 1)}</Text>
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.sellerName} numberOfLines={1}>{sellerNameOf(stream)}</Text>
+              <Text style={styles.sellerName} numberOfLines={1}>{sName}</Text>
               <Text style={styles.sellerSub} numberOfLines={1}>
                 {stream.seller_username ? `@${stream.seller_username}` : 'Seller'}
                 {tips > 0 ? ` · 💸 ${tips} tip${tips === 1 ? '' : 's'}` : ''}
@@ -718,7 +814,7 @@ export default function RoomScreen() {
             style={styles.sheetRow}
             onPress={() => {
               setTips((t) => t + 1);
-              setNotice(`💸 You tipped ${sellerNameOf(stream)} — thank you!`);
+              setNotice(`💸 You tipped ${sName} — thank you!`);
               setSheetOpen(false);
             }}
           >
@@ -729,10 +825,7 @@ export default function RoomScreen() {
             style={styles.sheetRow}
             onPress={() => {
               setSheetOpen(false);
-              router.push({
-                pathname: '/shop/[sellerId]',
-                params: { sellerId: String(stream.seller_id), name: sellerNameOf(stream), username: stream.seller_username || '' },
-              } as Href);
+              openShopSelf();
             }}
           >
             <Text style={styles.sheetRowText}>👤 View Profile</Text>
@@ -748,7 +841,7 @@ export default function RoomScreen() {
               }
               router.push({
                 pathname: '/chat/[userId]',
-                params: { userId: String(stream.seller_id), username: stream.seller_username || '', name: sellerNameOf(stream) },
+                params: { userId: String(stream.seller_id), username: stream.seller_username || '', name: sName },
               } as Href);
             }}
           >
@@ -758,7 +851,7 @@ export default function RoomScreen() {
           <Pressable
             style={styles.sheetRow}
             onPress={() => {
-              setChatText(`@${stream.seller_username || sellerNameOf(stream)} `);
+              setChatText(`@${stream.seller_username || sName} `);
               setSheetOpen(false);
             }}
           >
@@ -797,140 +890,190 @@ export default function RoomScreen() {
         </View>
       </Modal>
 
-      <View style={styles.chatBar}>
-        <TextInput
-          style={styles.chatInput}
-          placeholder={user ? 'Say something nice…' : 'Log in to chat'}
-          placeholderTextColor={C.muted}
-          value={chatText}
-          onChangeText={setChatText}
-          onSubmitEditing={sendChat}
-        />
-        <Pressable style={styles.sendBtn} onPress={sendChat}>
-          <Text style={styles.sendText}>Send</Text>
-        </Pressable>
-      </View>
+      {/* Lots / Shop sheet */}
+      <Modal visible={lotsOpen} transparent animationType="slide" onRequestClose={() => setLotsOpen(false)}>
+        <Pressable style={styles.sheetOverlay} onPress={() => setLotsOpen(false)} />
+        <View style={styles.sheet}>
+          <View style={styles.sheetHead}>
+            <Text style={styles.sheetTitle}>🛍️ Shop · {products.length} lots</Text>
+            <View style={{ flex: 1 }} />
+            <Pressable onPress={() => setLotsOpen(false)} hitSlop={10}>
+              <Text style={styles.sheetClose}>✕</Text>
+            </Pressable>
+          </View>
+          <ScrollView style={styles.lotsList}>
+            {products.map((p, i) => (
+              <View key={p.id} style={styles.lotRow}>
+                <View style={[styles.lotThumb, { backgroundColor: colorFor(p.id) }]}>
+                  <Text style={{ fontSize: 22 }}>{emojiFor(p.category, p.title)}</Text>
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.lotRowTitle} numberOfLines={1}>{p.title}</Text>
+                  <Text style={styles.sellerSub}>
+                    {p.status.toUpperCase()} · {money(p.current_price)}
+                    {p.buy_now_price ? ` · Buy ${money(p.buy_now_price)}` : ''}
+                  </Text>
+                </View>
+                <Pressable
+                  style={styles.lotJumpBtn}
+                  onPress={() => {
+                    setLotIndex(i);
+                    setLotsOpen(false);
+                  }}
+                >
+                  <Text style={styles.lotJumpText}>{i === lotIndex ? 'On stage' : 'View'}</Text>
+                </Pressable>
+                {isOwner ? (
+                  <Pressable style={styles.lotPinBtn} onPress={() => pinLot(p, durationSel)}>
+                    <Text style={styles.lotPinText}>▶ Pin</Text>
+                  </Pressable>
+                ) : p.buy_now_price && p.status !== 'sold' ? (
+                  <Pressable style={styles.lotPinBtn} onPress={() => void buyProduct(p)}>
+                    <Text style={styles.lotPinText}>Buy</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ))}
+            {products.length === 0 ? <Text style={styles.sellerSub}>No lots queued yet.</Text> : null}
+          </ScrollView>
+        </View>
+      </Modal>
+
+      {/* Bid history sheet */}
+      <Modal visible={bidsOpen} transparent animationType="slide" onRequestClose={() => setBidsOpen(false)}>
+        <Pressable style={styles.sheetOverlay} onPress={() => setBidsOpen(false)} />
+        <View style={styles.sheet}>
+          <View style={styles.sheetHead}>
+            <Text style={styles.sheetTitle}>Bid history</Text>
+            <View style={{ flex: 1 }} />
+            <Pressable onPress={() => setBidsOpen(false)} hitSlop={10}>
+              <Text style={styles.sheetClose}>✕</Text>
+            </Pressable>
+          </View>
+          {bids.length ? (
+            bids.map((b, i) => (
+              <View key={i} style={[styles.bidRow, i === 0 && styles.bidRowTop]}>
+                <Text style={styles.bidUser}>{b.user}</Text>
+                <Text style={styles.bidAmt}>{money(b.amount)}</Text>
+              </View>
+            ))
+          ) : (
+            <Text style={styles.sellerSub}>No bids yet — be the first.</Text>
+          )}
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1, backgroundColor: C.bg },
-  center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center', padding: 20 },
-  content: { padding: 12, paddingBottom: 24, gap: 14 },
-  stage: {
-    borderRadius: 20,
-    minHeight: 300,
-    padding: 18,
-    justifyContent: 'flex-end',
-    overflow: 'hidden',
-  },
-  livePill: {
-    position: 'absolute', top: 14, left: 14,
-    backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4,
-  },
-  livePillText: { color: '#fff', fontSize: 11, fontWeight: '800' },
-  stageEmoji: { fontSize: 76, marginBottom: 10 },
-  stageVideo: { width: '100%', aspectRatio: 16 / 9, borderRadius: 14, marginBottom: 10, backgroundColor: '#111111' },
-  stageImage: { width: '100%', aspectRatio: 16 / 9, borderRadius: 14, marginBottom: 10, backgroundColor: '#111111' },
-  stageTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
-  stageDetail: { color: '#e5e7eb', marginTop: 4 },
-  lotChips: { gap: 8, paddingVertical: 2 },
-  lotChip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
-  lotChipActive: { backgroundColor: C.yellow },
-  lotChipText: { color: '#111111', fontWeight: '700', fontSize: 12 },
-  card: {
-    backgroundColor: '#ffffff',
-    borderColor: C.border,
-    borderWidth: 1,
-    borderRadius: 18,
-    padding: 16,
-    gap: 8,
-  },
-  bidHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  muted: { color: C.muted },
-  mutedSmall: { color: C.muted, fontSize: 12 },
-  bidAmount: { color: '#111111', fontSize: 30, fontWeight: '900' },
-  countdown: {
-    color: '#111111', fontWeight: '900', fontSize: 17,
-    backgroundColor: C.bg, borderColor: '#d9d9d9', borderWidth: 1.5,
-    borderRadius: 12, paddingHorizontal: 12, paddingVertical: 7, overflow: 'hidden',
-  },
-  countdownUrgent: { color: C.pinkLight, borderColor: C.pink },
-  notice: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, fontWeight: '600' },
-  winning: { backgroundColor: C.yellow, color: '#000', fontWeight: '800', borderRadius: 10, padding: 9 },
-  waiting: { backgroundColor: C.yellow, color: '#000', fontWeight: '800', borderRadius: 10, padding: 9 },
-  pinBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
-  pinBtnText: { color: '#000', fontWeight: '800' },
-  bidBtn: { backgroundColor: C.pink, borderRadius: 999, paddingVertical: 13, alignItems: 'center' },
-  bidBtnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
-  customRow: { flexDirection: 'row', gap: 8 },
-  customInput: {
-    flex: 1, backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5,
-    borderRadius: 999, paddingHorizontal: 14, paddingVertical: 10, color: '#111111',
-  },
-  ghostBtn: { borderColor: '#d9d9d9', borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 16, justifyContent: 'center' },
-  ghostBtnText: { color: '#111111', fontWeight: '800' },
-  buyBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
-  buyBtnText: { color: '#000', fontWeight: '800' },
-  sectionH: { color: '#111111', fontWeight: '800', fontSize: 15, marginTop: 6 },
-  bidRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8 },
-  bidRowTop: { backgroundColor: C.yellow },
-  bidUser: { color: '#111111', fontWeight: '700' },
-  bidAmt: { color: '#111111', fontWeight: '800' },
-  chatMsg: { color: '#333333', lineHeight: 19 },
-  sysMsg: { color: '#b45309', fontWeight: '600', lineHeight: 19 },
-  chatUser: { fontWeight: '800', color: '#111111' },
-  chatBar: {
-    flexDirection: 'row', gap: 8, padding: 10,
-    backgroundColor: '#ffffff', borderTopColor: C.border, borderTopWidth: 1,
-  },
-  chatInput: {
-    flex: 1, backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5,
-    borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, color: '#111111',
-  },
-  sendBtn: { backgroundColor: C.pink, borderRadius: 999, paddingHorizontal: 18, justifyContent: 'center' },
-  sendText: { color: '#fff', fontWeight: '800' },
-  sellerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  flex: { flex: 1, backgroundColor: '#000000' },
+  center: { flex: 1, backgroundColor: '#000000', alignItems: 'center', justifyContent: 'center', padding: 20, gap: 10 },
+  loadingText: { color: '#ffffff', fontWeight: '700' },
+  emptyText: { color: '#ffffff', fontWeight: '800', fontSize: 17, textAlign: 'center' },
+  stageFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#1a1a1a' },
+  stageShade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '46%', backgroundColor: 'rgba(0,0,0,0.30)' },
+  stageVideoFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  stageImageFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%' },
+  stageEmojiWrap: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
+  stageEmoji: { fontSize: 110 },
+  topBar: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 44, paddingBottom: 10 },
+  circleBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
+  circleBtnText: { color: '#ffffff', fontSize: 22, fontWeight: '800', lineHeight: 24 },
+  sellerPress: { flexDirection: 'row', alignItems: 'center', gap: 9, flexShrink: 1 },
   sellerAvatar: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   sellerAvatarText: { color: '#fff', fontWeight: '900', fontSize: 17 },
+  sellerNameTop: { color: '#ffffff', fontWeight: '800', fontSize: 15 },
+  sellerSubTop: { color: '#e5e5e5', fontSize: 12 },
   sellerName: { color: C.text, fontWeight: '800', fontSize: 16 },
   sellerSub: { color: C.muted, fontSize: 12 },
-  followBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 8 },
-  followBtnActive: { backgroundColor: '#111111' },
-  followBtnText: { color: '#111111', fontWeight: '800', fontSize: 13 },
-  msgBtn: { borderWidth: 1.5, borderColor: C.border, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
-  msgBtnText: { fontSize: 15 },
-  durationRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
-  durationChip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
-  durationChipActive: { backgroundColor: '#111111' },
-  durationChipText: { color: C.text, fontWeight: '700', fontSize: 13 },
-  durationChipTextActive: { color: '#fff' },
-  endBtn: { borderWidth: 1.5, borderColor: '#d9d9d9', borderRadius: 999, paddingVertical: 10, alignItems: 'center', marginTop: 8 },
-  endBtnText: { color: C.text, fontWeight: '700' },
-  addLotInput: {
-    backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5,
-    borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111', marginBottom: 8,
+  followPill: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 8 },
+  followPillOn: { backgroundColor: 'rgba(0,0,0,0.55)', borderWidth: 1.5, borderColor: C.yellow },
+  followPillText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+  viewersPill: { backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 },
+  viewersText: { color: '#ffffff', fontWeight: '800', fontSize: 12 },
+  waitingCard: {
+    position: 'absolute', top: 108, left: 16, right: 84, backgroundColor: 'rgba(20,20,20,0.92)',
+    borderRadius: 22, padding: 18, alignItems: 'center', gap: 4,
   },
+  waitingSmall: { color: '#bbbbbb', fontSize: 13 },
+  waitingTitle: { color: '#ffffff', fontSize: 24, fontWeight: '900', marginBottom: 10 },
+  shareBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 13, paddingHorizontal: 28, alignSelf: 'stretch', alignItems: 'center' },
+  shareBtnText: { color: '#111111', fontWeight: '900', fontSize: 15 },
+  rail: { position: 'absolute', right: 10, bottom: 210, alignItems: 'center', gap: 14 },
+  railBtn: { alignItems: 'center', gap: 2, width: 56 },
+  railIcon: { color: '#ffffff', fontSize: 22, fontWeight: '900', textAlign: 'center' },
+  railLabel: { color: '#ffffff', fontSize: 10, fontWeight: '700' },
+  shopThumb: { alignItems: 'center', gap: 3, width: 58, height: 58, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.92)', justifyContent: 'center', overflow: 'hidden' },
+  shopThumbImg: { width: '100%', height: 38 },
+  bottomOverlay: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 12, paddingBottom: 14, gap: 8 },
+  noticeDark: { color: '#111111', backgroundColor: C.yellow, borderRadius: 10, padding: 9, fontWeight: '700', overflow: 'hidden' },
+  miniChat: { gap: 2, maxWidth: '78%' },
+  miniChatLine: { color: '#ffffff', fontSize: 13, backgroundColor: 'rgba(0,0,0,0.35)', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, overflow: 'hidden' },
+  miniChatSys: { color: '#ffe414', fontWeight: '700' },
+  miniChatUser: { color: '#ffe414', fontWeight: '800' },
+  dock: { backgroundColor: 'rgba(12,12,12,0.88)', borderRadius: 20, padding: 14, gap: 10 },
+  dockHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
+  dockTitle: { color: '#ffffff', fontWeight: '800', fontSize: 15 },
+  dockBid: { color: '#ffe414', fontWeight: '800', fontSize: 17, marginTop: 2 },
+  dockTimer: { color: '#ffffff', backgroundColor: 'rgba(255,255,255,0.16)', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, fontWeight: '900', fontSize: 14, overflow: 'hidden' },
+  dockTimerUrgent: { color: '#ff5c5c' },
+  dockSold: { color: '#ffe414', fontWeight: '800' },
+  dockWaiting: { color: '#dddddd', fontWeight: '600' },
+  dockRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
+  bidBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 22, justifyContent: 'center', paddingVertical: 12 },
+  bidBtnText: { color: '#111111', fontWeight: '900', fontSize: 15 },
+  buyBtn: { backgroundColor: '#111111', borderWidth: 1.5, borderColor: C.yellow, borderRadius: 999, paddingVertical: 11, alignItems: 'center' },
+  buyBtnText: { color: '#ffe414', fontWeight: '800' },
+  dockInput: { flex: 1, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 11, color: '#ffffff' },
+  dockInputSmall: { flex: 0, width: 64 },
+  ghostBtnDark: { borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)', borderRadius: 999, paddingHorizontal: 16, justifyContent: 'center' },
+  ghostBtnDarkText: { color: '#ffffff', fontWeight: '700' },
+  durationRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  durationChip: { backgroundColor: 'rgba(255,255,255,0.16)', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
+  durationChipActive: { backgroundColor: C.yellow },
+  durationChipText: { color: '#ffffff', fontWeight: '700', fontSize: 13 },
+  durationChipTextActive: { color: '#111111' },
+  pinBtn: { flex: 1, backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
+  pinBtnText: { color: '#111111', fontWeight: '900', fontSize: 14 },
+  endBtn: { borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)', borderRadius: 999, paddingHorizontal: 16, justifyContent: 'center' },
+  endBtnText: { color: '#ffffff', fontWeight: '700' },
+  chatRow: { flexDirection: 'row', gap: 8, alignItems: 'center', maxWidth: '82%' },
+  chatInput: {
+    flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.55)',
+    borderRadius: 999, paddingHorizontal: 16, paddingVertical: 11, color: '#ffffff',
+  },
+  reactBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.5)', borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.55)', alignItems: 'center', justifyContent: 'center' },
   sheetOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)' },
-  sheet: {
-    backgroundColor: '#ffffff', borderTopLeftRadius: 24, borderTopRightRadius: 24,
-    paddingHorizontal: 18, paddingTop: 18, paddingBottom: 28,
-  },
+  sheet: { backgroundColor: '#ffffff', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 28, maxHeight: '78%' },
   sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
+  sheetTitle: { color: C.text, fontWeight: '800', fontSize: 17 },
   sheetClose: { color: C.text, fontSize: 18, fontWeight: '800', padding: 6 },
   sheetPrimary: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginBottom: 6 },
   sheetPrimaryOn: { backgroundColor: '#111111' },
   sheetPrimaryText: { color: '#111111', fontWeight: '800', fontSize: 15 },
-  sheetRow: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: C.border,
-  },
+  sheetRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: C.border },
   sheetRowText: { color: C.text, fontSize: 16, fontWeight: '600' },
   sheetRowArrow: { color: C.muted, fontSize: 18, fontWeight: '800' },
   reportBox: { paddingVertical: 10, gap: 8 },
-  reportInput: {
-    backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 12,
-    paddingHorizontal: 14, paddingVertical: 11, color: '#111111', minHeight: 64, textAlignVertical: 'top',
-  },
+  reportInput: { backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111', minHeight: 64, textAlignVertical: 'top' },
+  customRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
+  ghostBtn: { borderWidth: 1.5, borderColor: '#d9d9d9', borderRadius: 999, paddingHorizontal: 16, justifyContent: 'center' },
+  ghostBtnText: { color: C.text, fontWeight: '700' },
+  sendBtn: { backgroundColor: '#111111', borderRadius: 999, paddingHorizontal: 18, justifyContent: 'center', paddingVertical: 10 },
+  sendText: { color: '#fff', fontWeight: '800' },
+  lotsList: { maxHeight: 420 },
+  lotRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
+  lotThumb: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  lotRowTitle: { color: C.text, fontWeight: '700', fontSize: 14 },
+  lotJumpBtn: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
+  lotJumpText: { color: C.text, fontWeight: '800', fontSize: 12 },
+  lotPinBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
+  lotPinText: { color: '#111111', fontWeight: '800', fontSize: 12 },
+  bidRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8 },
+  bidRowTop: { backgroundColor: C.yellow },
+  bidUser: { color: '#111111', fontWeight: '700' },
+  bidAmt: { color: '#111111', fontWeight: '800' },
+  backBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 11 },
+  backBtnText: { color: '#111111', fontWeight: '800' },
 });

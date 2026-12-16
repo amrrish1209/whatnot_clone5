@@ -33,7 +33,7 @@ export default function RootLayout() {
         }}
       >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="room/[id]" options={{ title: 'Live room' }} />
+        <Stack.Screen name="room/[id]" options={{ title: 'Live room', headerShown: false }} />
         <Stack.Screen name="inbox" options={{ title: 'Inbox' }} />
         <Stack.Screen name="chat/[userId]" options={{ title: 'Messages' }} />
         <Stack.Screen name="seller/create" options={{ title: 'Create listing' }} />

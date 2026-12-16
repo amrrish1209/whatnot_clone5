@@ -246,7 +246,7 @@ const styles = StyleSheet.create({
     width: 92, backgroundColor: '#f1f1f1', borderRadius: 16, borderWidth: 2, borderColor: 'transparent',
     paddingVertical: 12, paddingHorizontal: 6, alignItems: 'center', gap: 6,
   },
-  tileActive: { backgroundColor: '#ffffff', borderColor: '#111111' },
+  tileActive: { backgroundColor: '#ffe414', borderColor: '#111111' },
   tileEmoji: { fontSize: 34 },
   tileLabel: { color: C.text, fontWeight: '700', fontSize: 12, textAlign: 'center' },
   h: { color: C.text, fontSize: 20, fontWeight: '800', marginBottom: 10 },
