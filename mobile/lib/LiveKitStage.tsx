@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { PermissionsAndroid, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError, apiJson } from './api';
 
@@ -36,22 +36,47 @@ function CameraTrackView({
   const enabledRef = useRef(false);
 
   // Enable once, after the room is connected (enabling earlier silently
-  // fails in livekit-client).
+  // fails in livekit-client) and Android camera/mic permissions are
+  // granted (rendering/requesting before permission = black preview).
   useEffect(() => {
     if (!isPublisher || connState !== 'connected' || enabledRef.current) return;
     enabledRef.current = true;
-    participantRef.current
-      .setCameraEnabled(true)
-      .then((ok: boolean) => {
-        if (!ok) {
+    let cancelled = false;
+    (async () => {
+      try {
+        if (Platform.OS === 'android') {
+          const res = await PermissionsAndroid.requestMultiple([
+            PermissionsAndroid.PERMISSIONS.CAMERA,
+            PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+          ]);
+          const camOk =
+            res[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED;
+          if (!camOk) {
+            if (!cancelled) {
+              enabledRef.current = false;
+              onErrorRef.current?.(
+                'Camera permission denied — allow Camera in system settings, then tap Camera again.',
+              );
+            }
+            return;
+          }
+        }
+        if (cancelled) return;
+        const ok = await participantRef.current.setCameraEnabled(true);
+        if (!cancelled && !ok) {
           enabledRef.current = false;
           onErrorRef.current?.('Camera permission denied — allow Camera in system settings, then tap Camera again.');
         }
-      })
-      .catch(() => {
-        enabledRef.current = false;
-        onErrorRef.current?.('Could not start the camera — check Camera permission in system settings.');
-      });
+      } catch {
+        if (!cancelled) {
+          enabledRef.current = false;
+          onErrorRef.current?.('Could not start the camera — check Camera permission in system settings.');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [isPublisher, connState]);
 
   // Disable only on unmount.
@@ -76,13 +101,17 @@ function CameraTrackView({
   }, [first]);
 
   if (!first) return null;
+  // Explicit fullscreen sizing (absolute + 100%): a flex-only chain through
+  // the LiveKitRoom fragment can collapse the native surface to 0 height.
+  // zOrder keeps the RTC surface above the product-video surface on Android.
   return (
-    <View style={styles.flex}>
+    <View style={styles.fillAbs}>
       <lk.VideoTrack
         key={`${first.participant?.identity || 'p'}-${first.publication?.sid || 't'}`}
         trackRef={first}
-        style={styles.flex}
+        style={styles.fillAbs}
         objectFit="cover"
+        zOrder={1}
         mirror={isPublisher && first.participant?.isLocal}
       />
     </View>
@@ -158,12 +187,15 @@ export default function LiveCamera(props: {
     };
   }, [props.enabled, lk, props.streamId, props.apiToken]);
 
+  // Hooks must run before the early return below — calling them after it
+  // changed the hook count between renders when the camera toggled,
+  // crashing the room screen ("camera opens then comes out").
+  const handleReady = useCallback(() => setCamStatus(null), []);
+  const handleCamError = useCallback((msg: string) => setCamStatus(msg), []);
+
   if (Platform.OS === 'web' || !lk || !tokenData || !props.enabled) {
     return <>{props.children}</>;
   }
-
-  const handleReady = useCallback(() => setCamStatus(null), []);
-  const handleCamError = useCallback((msg: string) => setCamStatus(msg), []);
 
   const Room = lk.LiveKitRoom;
   return (
@@ -199,7 +231,7 @@ export default function LiveCamera(props: {
 
 const styles = StyleSheet.create({
   fill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  flex: { flex: 1 },
+  fillAbs: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%' },
   statusPill: {
     position: 'absolute', left: 12, bottom: 230, maxWidth: '75%',
     backgroundColor: 'rgba(12,12,12,0.88)', borderRadius: 999,
