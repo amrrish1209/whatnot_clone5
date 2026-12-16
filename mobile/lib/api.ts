@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 
 export const C = {
   bg: '#ffffff',
@@ -136,6 +137,37 @@ export function mediaSrc(url?: string | null): string | undefined {
   if (!u) return undefined;
   if (/^(https?:|blob:|data:)/i.test(u)) return u;
   return u.startsWith('/') ? `${apiBase()}${u}` : `${apiBase()}/${u}`;
+}
+
+/**
+ * Upload a picked image to POST /media/image; returns its /media URL.
+ * Native FormData wants {uri, name, type}; web wants a real Blob/File
+ * (sending the RN object shape on web uploads "[object Object]" and
+ * the backend rightly rejects it with 422).
+ */
+export async function uploadMediaImage(
+  token: string,
+  uri: string,
+  name: string,
+  mimeType: string,
+): Promise<string> {
+  const form = new FormData();
+  if (Platform.OS === 'web') {
+    const blob = await (await fetch(uri)).blob();
+    form.append('file', blob, name);
+  } else {
+    form.append('file', { uri, name, type: mimeType } as never);
+  }
+  const res = await fetch(`${apiBase()}/media/image`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  const data = (await res.json().catch(() => null)) as { url?: string; detail?: string } | null;
+  if (!res.ok || !data?.url) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail : `Upload failed (${res.status})`);
+  }
+  return data.url;
 }
 
 export class ApiError extends Error {

@@ -14,7 +14,7 @@ import {
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 
-import { C, DmMsg, apiBase, apiJson, loadSession, mediaSrc } from '../../lib/api';
+import { C, DmMsg, apiJson, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
 
 export default function ChatScreen() {
   const params = useLocalSearchParams<{ userId: string; username?: string; name?: string }>();
@@ -105,22 +105,14 @@ export default function ChatScreen() {
       if (picked.canceled || !picked.assets?.length) return;
       const asset = picked.assets[0];
       setBusy(true);
-      const form = new FormData();
-      form.append(
-        'file',
-        { uri: asset.uri, name: asset.fileName || 'photo.jpg', type: asset.mimeType || 'image/jpeg' } as never,
+      const url = await uploadMediaImage(
+        token,
+        asset.uri,
+        asset.fileName || 'photo.jpg',
+        asset.mimeType || 'image/jpeg',
       );
-      const res = await fetch(`${apiBase()}/media/image`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
-      });
-      const data = (await res.json().catch(() => null)) as { url?: string; detail?: string } | null;
-      if (!res.ok || !data?.url) {
-        throw new Error(typeof data?.detail === 'string' ? data.detail : `Photo upload failed (${res.status})`);
-      }
       setBusy(false);
-      await sendBody(data.url);
+      await sendBody(url);
     } catch (e) {
       setBusy(false);
       setErr(e instanceof Error ? e.message : 'Could not send photo');
