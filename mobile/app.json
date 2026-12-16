@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Whatnot",
-    "slug": "whatnot-clone",
+    "name": "ShopOn",
+    "slug": "shopon",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -23,7 +23,7 @@
       }
     },
     "android": {
-      "package": "com.whatnotclone.app",
+      "package": "com.shopon",
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
