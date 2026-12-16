@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 // LiveKit (WebRTC) is loaded only when a live room is opened, so the
 // home feed bundle stays small; the product-video stage shows meanwhile.
@@ -65,6 +65,7 @@ type Order = {
 };
 type View = 'home' | 'categories' | 'seller' | 'orders' | 'dashboard' | 'settings' | 'adPanel' | 'createlisting' | 'inventory' | 'scheduleshow' | 'profileshop' | 'showdetail' | 'prelive' | 'rehearsal' | 'showsummary';
 type DmMsg = { id: number; sender_id: number; recipient_id: number; sender_username: string; body: string; created_at: string };
+type Conversation = { user_id: number; username: string; full_name: string; last_body: string; last_at: string };
 type WsEventMsg = {
   type?: string; product_id?: number; amount?: string; current_price?: string;
   remaining_seconds?: number; username?: string; user_id?: number; text?: string; status?: string; detail?: string;
@@ -2105,6 +2106,124 @@ function CategoriesPage(props: { onPick: (name: string, isSearch?: boolean) => v
   );
 }
 
+/* ------------------------------ DM screen ------------------------------ */
+/** Full-screen 1:1 conversation (dark, like the real app): centered
+ *  profile header, message thread (polled), photo + text sending.
+ *  Used from the live-room seller sheet and the Account inbox. */
+function DmScreen(props: {
+  token: string | null;
+  meId?: number;
+  otherUserId: number;
+  username: string;
+  displayName: string;
+  onClose: () => void;
+  onViewProfile?: () => void;
+}) {
+  const [messages, setMessages] = useState<DmMsg[]>([]);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (!props.token) return;
+    let cancelled = false;
+    const loadThread = () => {
+      apiJson<DmMsg[]>(`/messages/thread/${props.otherUserId}`, { token: props.token })
+        .then((msgs) => { if (!cancelled && Array.isArray(msgs)) setMessages(msgs); })
+        .catch(() => { /* transient — next poll retries */ });
+    };
+    loadThread();
+    const iv = setInterval(loadThread, 3000);
+    return () => { cancelled = true; clearInterval(iv); };
+  }, [props.otherUserId, props.token]);
+
+  const sendBody = async (body: string) => {
+    if (!props.token) {
+      setErr('Log in to send messages.');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    try {
+      const msg = await apiJson<DmMsg>('/messages', {
+        method: 'POST',
+        body: { recipient_id: props.otherUserId, body },
+        token: props.token,
+      });
+      setMessages((prev) => [...prev, msg]);
+    } catch (err2) {
+      setErr(err2 instanceof ApiError ? err2.message : 'Could not send — try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendText = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const t = text.trim();
+    if (!t || busy) return;
+    setText('');
+    await sendBody(t);
+  };
+
+  const sendPhoto = async (file: File | undefined) => {
+    if (!file || !props.token) return;
+    setBusy(true);
+    setErr('');
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await fetch(`${API_URL}/media/image`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${props.token}` },
+        body: form,
+      });
+      const data = (await res.json().catch(() => null)) as { url?: string; detail?: string } | null;
+      if (!res.ok || !data?.url) {
+        throw new ApiError(res.status, typeof data?.detail === 'string' ? data.detail : `Photo upload failed (${res.status})`);
+      }
+      await sendBody(data.url);
+    } catch (err2) {
+      setErr(err2 instanceof ApiError ? err2.message : 'Could not send photo — try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="dm-screen" role="dialog" aria-modal="true" aria-label={`Messages with ${props.displayName}`}>
+      <button type="button" className="dm-back" onClick={props.onClose} aria-label="Back">‹</button>
+      <div className="dm-head">
+        <span className="dm-avatar" aria-hidden>{props.displayName.slice(0, 1)}</span>
+        <strong className="dm-username">{props.username}</strong>
+        <span className="dm-displayname">{props.displayName}</span>
+        {props.onViewProfile && (
+          <button type="button" className="dm-view-profile" onClick={props.onViewProfile}>View Profile</button>
+        )}
+      </div>
+      <div className="dm-list">
+        {messages.map((m) => (
+          <div key={m.id} className={'dm-bubble-row' + (m.sender_id === props.meId ? ' me' : '')}>
+            <div className="dm-bubble">
+              {m.body.startsWith('/media/') ? <img src={mediaSrc(m.body)} alt="" /> : m.body}
+            </div>
+          </div>
+        ))}
+        {messages.length === 0 && <p className="dm-empty">No messages yet — say hi to {props.displayName}!</p>}
+      </div>
+      {err && <p className="dm-err" role="alert">{err}</p>}
+      <form className="dm-inputbar" onSubmit={sendText}>
+        <label className="dm-camera" aria-label="Send a photo">
+          📷
+          <input type="file" accept="image/*" hidden onChange={(e) => { void sendPhoto(e.target.files?.[0]); e.target.value = ''; }} />
+        </label>
+        <input className="dm-text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Send Message..." aria-label="Message" />
+        <button type="submit" className="dm-send" disabled={busy || !text.trim()}>Send</button>
+      </form>
+    </div>
+  );
+}
+
 /* -------------------------------- Live room -------------------------------- */
 
 function LiveRoom(props: {
@@ -2220,12 +2339,8 @@ function LiveRoom(props: {
   // Seller profile bottom sheet (tap seller header in the live room).
   const [sellerSheetOpen, setSellerSheetOpen] = useState(false);
   const [sheetAction, setSheetAction] = useState<'tip' | 'message' | 'block' | 'report' | null>(null);
-  // DM conversation with the seller (full-screen, like the real app).
+  // DM conversation with the seller (full-screen DmScreen, like the real app).
   const [dmOpen, setDmOpen] = useState(false);
-  const [dmMessages, setDmMessages] = useState<DmMsg[]>([]);
-  const [dmText, setDmText] = useState('');
-  const [dmBusy, setDmBusy] = useState(false);
-  const [dmErr, setDmErr] = useState('');
   const [sheetReportText, setSheetReportText] = useState('');
   const [sheetMsg, setSheetMsg] = useState('');
   const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
@@ -2475,74 +2590,6 @@ function LiveRoom(props: {
     // props.user?.name only seeds join params; reconnect on token/room change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room.backendId, props.token]);
-
-  // DM thread with the seller: load on open, poll for new messages
-  // while the DM screen is open.
-  useEffect(() => {
-    if (!dmOpen || room.backendSellerId === undefined || !props.token) return;
-    let cancelled = false;
-    const loadThread = () => {
-      apiJson<DmMsg[]>(`/messages/thread/${room.backendSellerId}`, { token: props.token })
-        .then((msgs) => { if (!cancelled && Array.isArray(msgs)) setDmMessages(msgs); })
-        .catch(() => { /* transient — next poll retries */ });
-    };
-    loadThread();
-    const iv = setInterval(loadThread, 3000);
-    return () => { cancelled = true; clearInterval(iv); };
-  }, [dmOpen, room.backendSellerId, props.token]);
-
-  const sendDmBody = async (body: string) => {
-    if (room.backendSellerId === undefined || !props.token) {
-      setDmErr('Messaging is unavailable in this room.');
-      return;
-    }
-    setDmBusy(true);
-    setDmErr('');
-    try {
-      const msg = await apiJson<DmMsg>('/messages', {
-        method: 'POST',
-        body: { recipient_id: room.backendSellerId, body },
-        token: props.token,
-      });
-      setDmMessages((prev) => [...prev, msg]);
-    } catch (err) {
-      setDmErr(err instanceof ApiError ? err.message : 'Could not send — try again.');
-    } finally {
-      setDmBusy(false);
-    }
-  };
-
-  const sendDm = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const t = dmText.trim();
-    if (!t || dmBusy) return;
-    setDmText('');
-    await sendDmBody(t);
-  };
-
-  const sendDmPhoto = async (file: File | undefined) => {
-    if (!file || !props.token) return;
-    setDmBusy(true);
-    setDmErr('');
-    try {
-      const form = new FormData();
-      form.append('file', file);
-      const res = await fetch(`${API_URL}/media/image`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${props.token}` },
-        body: form,
-      });
-      const data = (await res.json().catch(() => null)) as { url?: string; detail?: string } | null;
-      if (!res.ok || !data?.url) {
-        throw new ApiError(res.status, typeof data?.detail === 'string' ? data.detail : `Photo upload failed (${res.status})`);
-      }
-      await sendDmBody(data.url);
-    } catch (err) {
-      setDmErr(err instanceof ApiError ? err.message : 'Could not send photo — try again.');
-    } finally {
-      setDmBusy(false);
-    }
-  };
 
   // In-room resync: poll product states every 5s (and on tab-visible) so a
   // missed WS event (socket hiccup, backgrounded tab) self-heals within
@@ -3220,8 +3267,8 @@ function LiveRoom(props: {
                 <button type="button" className="seller-sheet-row" onClick={() => {
                   if (isOwner) { setSheetMsg('This is your own shop — buyers can message you from their side.'); return; }
                   if (!props.user) { setSellerSheetOpen(false); props.notify('Log in to message the seller.'); return; }
+                  if (room.backendSellerId === undefined) { setSheetMsg('Messaging is unavailable in this room.'); return; }
                   setSellerSheetOpen(false);
-                  setDmErr('');
                   setDmOpen(true);
                 }}>
                   <span className="acct-icon" aria-hidden>💬</span><span>Message</span><span className="acct-chev" aria-hidden>›</span>
@@ -3265,35 +3312,16 @@ function LiveRoom(props: {
               </div>
             </div>
           )}
-          {dmOpen && (
-            <div className="dm-screen" role="dialog" aria-modal="true" aria-label={`Messages with ${room.seller}`}>
-              <button type="button" className="dm-back" onClick={() => setDmOpen(false)} aria-label="Back">‹</button>
-              <div className="dm-head">
-                <span className="dm-avatar" aria-hidden>{room.seller.slice(0, 1)}</span>
-                <strong className="dm-username">{room.handle.replace(/^@/, '')}</strong>
-                <span className="dm-displayname">{room.seller}</span>
-                <button type="button" className="dm-view-profile" onClick={() => { setDmOpen(false); setSellerSheetOpen(true); }}>View Profile</button>
-              </div>
-              <div className="dm-list">
-                {dmMessages.map((m) => (
-                  <div key={m.id} className={'dm-bubble-row' + (m.sender_id === props.user?.id ? ' me' : '')}>
-                    <div className="dm-bubble">
-                      {m.body.startsWith('/media/') ? <img src={mediaSrc(m.body)} alt="" /> : m.body}
-                    </div>
-                  </div>
-                ))}
-                {dmMessages.length === 0 && <p className="dm-empty">No messages yet — say hi to {room.seller}!</p>}
-              </div>
-              {dmErr && <p className="dm-err" role="alert">{dmErr}</p>}
-              <form className="dm-inputbar" onSubmit={sendDm}>
-                <label className="dm-camera" aria-label="Send a photo">
-                  📷
-                  <input type="file" accept="image/*" hidden onChange={(e) => { void sendDmPhoto(e.target.files?.[0]); e.target.value = ''; }} />
-                </label>
-                <input className="dm-text" value={dmText} onChange={(e) => setDmText(e.target.value)} placeholder="Send Message..." aria-label="Message" />
-                <button type="submit" className="dm-send" disabled={dmBusy || !dmText.trim()}>Send</button>
-              </form>
-            </div>
+          {dmOpen && room.backendSellerId !== undefined && (
+            <DmScreen
+              token={props.token}
+              meId={props.user?.id}
+              otherUserId={room.backendSellerId}
+              username={room.handle.replace(/^@/, '')}
+              displayName={room.seller}
+              onClose={() => setDmOpen(false)}
+              onViewProfile={() => { setDmOpen(false); setSellerSheetOpen(true); }}
+            />
           )}
           <div className="right-rail">
             <button
@@ -4356,6 +4384,20 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
   // Firebase providers for the signed-in Firebase user (null = not a
   // Firebase session / not configured) — drives Set/Change password UI.
   const [fbProviders, setFbProviders] = useState<string[] | null>(null);
+  // DM inbox (conversations list + open thread overlay).
+  const [convos, setConvos] = useState<Conversation[]>([]);
+  const [dmPeer, setDmPeer] = useState<Conversation | null>(null);
+  const loadConvos = useCallback(() => {
+    if (!token) return;
+    apiJson<Conversation[]>('/messages/conversations', { token })
+      .then((list) => { if (Array.isArray(list)) setConvos(list); })
+      .catch(() => { /* inbox refresh is best-effort */ });
+  }, [token]);
+  useEffect(() => {
+    loadConvos();
+    const iv = setInterval(loadConvos, 5000);
+    return () => clearInterval(iv);
+  }, [loadConvos]);
 
   useEffect(() => {
     if (!FIREBASE_CONFIGURED) return;
@@ -4538,7 +4580,7 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
   };
   const Row = ({ k, icon, title, sub, children }: { k: string; icon: string; title: string; sub?: string; children: React.ReactNode }) => (
     <div className="acct-row-wrap">
-      <button type="button" className="acct-row" onClick={() => setOpenKey(openKey === k ? null : k)} aria-expanded={openKey === k}>
+      <button type="button" className="acct-row" onClick={() => { if (k === 'messages') loadConvos(); setOpenKey(openKey === k ? null : k); }} aria-expanded={openKey === k}>
         <span className="acct-icon" aria-hidden>{icon}</span>
         <span className="acct-row-text"><strong>{title}</strong>{sub && <small>{sub}</small>}</span>
         <span className="acct-chev" aria-hidden>{openKey === k ? '⌄' : '›'}</span>
@@ -4593,6 +4635,33 @@ function SettingsPage({ user, token, onUserUpdate, onLogout, onViewProfile, go }
           <button className="btn yellow" type="submit">Save address</button>
         </form>
       </Row>
+      <Row k="messages" icon="💬" title="Messages">
+        {convos.length === 0 ? (
+          <p className="acct-note">No conversations yet. Message a seller from their profile in a live room — replies will appear here.</p>
+        ) : (
+          <div className="dm-conv-list">
+            {convos.map((c) => (
+              <button key={c.user_id} type="button" className="dm-conv-row" onClick={() => setDmPeer(c)}>
+                <span className="avatar" aria-hidden>{(c.full_name || c.username || '?').slice(0, 1)}</span>
+                <span className="dm-conv-meta">
+                  <strong>{c.username}</strong>
+                  <small>{c.last_body.startsWith('/media/') ? '📷 Photo' : c.last_body}</small>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </Row>
+      {dmPeer && (
+        <DmScreen
+          token={token}
+          meId={user.id}
+          otherUserId={dmPeer.user_id}
+          username={dmPeer.username}
+          displayName={dmPeer.full_name || dmPeer.username}
+          onClose={() => { setDmPeer(null); loadConvos(); }}
+        />
+      )}
       <Row k="notifications" icon="🔔" title="Notifications">
         {([['win', 'When I win an auction'], ['outbid', 'When I am outbid'], ['giveaway', 'Giveaway results'], ['reminders', 'Show reminders & bookmarks']] as const).map(([k, label]) => (
           <label key={k} className="acct-toggle">

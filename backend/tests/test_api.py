@@ -363,6 +363,18 @@ def test_direct_messages_thread_isolation_and_validation(client):
     r = client.get(f"/messages/thread/{alice['id']}", headers=auth(ctok))
     assert r.status_code == 200 and r.json() == []
 
+    # Inbox summaries: both participants see the conversation (latest last),
+    # the third user sees none.
+    for tok, other in ((atok, bob), (btok, alice)):
+        r = client.get("/messages/conversations", headers=auth(tok))
+        assert r.status_code == 200, r.text
+        convs = r.json()
+        mine = [c for c in convs if c["user_id"] == other["id"]]
+        assert len(mine) == 1 and mine[0]["last_body"] == "Yes — £10 starts!"
+        assert mine[0]["username"] == other["username"]
+    r = client.get("/messages/conversations", headers=auth(ctok))
+    assert r.status_code == 200 and r.json() == []
+
     # Validation: whitespace-only 400, self-message 400, unknown recipient 404.
     assert client.post("/messages", json={"recipient_id": bob["id"], "body": "   "}, headers=auth(atok)).status_code == 400
     assert client.post("/messages", json={"recipient_id": alice["id"], "body": "note to self"}, headers=auth(atok)).status_code == 400

@@ -88,6 +88,14 @@ class DirectMessageOut(BaseModel):
     created_at: datetime
 
 
+class ConversationOut(BaseModel):
+    user_id: int
+    username: str = ""
+    full_name: str = ""
+    last_body: str = ""
+    last_at: datetime
+
+
 # ---------------------------------------------------------------- admin
 
 class AdminSuspendRequest(BaseModel):
