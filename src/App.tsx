@@ -3332,16 +3332,18 @@ function LiveRoom(props: {
           </div>
           <div className="stage-head">
             <div className="stage-head-left">
-              <button type="button" className="seller-chip" onClick={() => { setSellerSheetOpen(true); setSheetAction(null); setSheetMsg(''); }} aria-label={`View seller profile for ${room.seller}`}>
+              <button type="button" className="seller-chip" onClick={() => { if (isOwner) { props.onViewShop?.(); } else { setSellerSheetOpen(true); setSheetAction(null); setSheetMsg(''); } }} aria-label={isOwner ? 'View your seller profile' : `View seller profile for ${room.seller}`}>
                 <span className="avatar" aria-hidden>{room.seller.slice(0, 1)}</span>
                 <span className="stage-head-meta">
                   <strong>{room.seller}</strong>
                   <span>★ {room.rating.toFixed(1)} · 🚚 {'<1d'}</span>
                 </span>
               </button>
-              <button className={'btn small' + (props.following ? ' ghost' : ' primary')} onClick={props.onFollow}>
-                {props.following ? 'Following' : 'Follow'}
-              </button>
+              {!isOwner && (
+                <button className={'btn small' + (props.following ? ' ghost' : ' primary')} onClick={props.onFollow}>
+                  {props.following ? 'Following' : 'Follow'}
+                </button>
+              )}
             </div>
             <div className="stage-head-right">
               <button className="head-pill-btn" aria-label="Top supporters" onClick={() => props.notify('👑 Top supporters get a shout-out in chat!')}>👑</button>
@@ -3639,7 +3641,7 @@ function LiveRoom(props: {
               username={room.handle.replace(/^@/, '')}
               displayName={room.seller}
               onClose={() => setDmOpen(false)}
-              onViewProfile={() => { setDmOpen(false); setSellerSheetOpen(true); }}
+              onViewProfile={() => { setDmOpen(false); if (isOwner) props.onViewShop?.(); else setSellerSheetOpen(true); }}
             />
           )}
           <div className="right-rail">
