@@ -12,8 +12,9 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
 
-import { C, DmMsg, apiJson, loadSession, mediaSrc } from '../../lib/api';
+import { C, DmMsg, apiBase, apiJson, loadSession, mediaSrc } from '../../lib/api';
 
 export default function ChatScreen() {
   const params = useLocalSearchParams<{ userId: string; username?: string; name?: string }>();
@@ -58,11 +59,9 @@ export default function ChatScreen() {
     return () => clearInterval(iv);
   }, [load]);
 
-  const send = async () => {
-    const body = text.trim();
+  const sendBody = async (body: string) => {
     const token = tokenRef.current;
-    if (!body || busy || !token) return;
-    setText('');
+    if (!token || busy) return;
     setBusy(true);
     setErr('');
     try {
@@ -76,6 +75,53 @@ export default function ChatScreen() {
       setErr(e instanceof Error ? e.message : 'Could not send — try again.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const send = async () => {
+    const body = text.trim();
+    if (!body) return;
+    setText('');
+    await sendBody(body);
+  };
+
+  const sendPhoto = async () => {
+    const token = tokenRef.current;
+    if (!token || busy) return;
+    setErr('');
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        setErr('Photo permission denied — allow it to send photos.');
+        return;
+      }
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        quality: 0.8,
+      });
+      if (picked.canceled || !picked.assets?.length) return;
+      const asset = picked.assets[0];
+      setBusy(true);
+      const form = new FormData();
+      form.append(
+        'file',
+        { uri: asset.uri, name: asset.fileName || 'photo.jpg', type: asset.mimeType || 'image/jpeg' } as never,
+      );
+      const res = await fetch(`${apiBase()}/media/image`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+      const data = (await res.json().catch(() => null)) as { url?: string; detail?: string } | null;
+      if (!res.ok || !data?.url) {
+        throw new Error(typeof data?.detail === 'string' ? data.detail : `Photo upload failed (${res.status})`);
+      }
+      setBusy(false);
+      await sendBody(data.url);
+    } catch (e) {
+      setBusy(false);
+      setErr(e instanceof Error ? e.message : 'Could not send photo');
     }
   };
 
@@ -111,6 +157,9 @@ export default function ChatScreen() {
         {err ? <Text style={styles.err}>{err}</Text> : null}
       </ScrollView>
       <View style={styles.inputBar}>
+        <Pressable style={styles.camBtn} onPress={sendPhoto} disabled={busy} hitSlop={6}>
+          <Text style={styles.camBtnText}>📷</Text>
+        </Pressable>
         <TextInput
           style={styles.input}
           value={text}
@@ -146,7 +195,9 @@ const styles = StyleSheet.create({
   bubbleTextMe: { color: '#111111', fontWeight: '600' },
   photo: { width: 200, height: 200, borderRadius: 12 },
   err: { color: '#b91c1c', textAlign: 'center', marginTop: 8 },
-  inputBar: { flexDirection: 'row', gap: 8, padding: 10, borderTopWidth: 1, borderTopColor: C.border, backgroundColor: '#ffffff' },
+  inputBar: { flexDirection: 'row', gap: 8, padding: 10, borderTopWidth: 1, borderTopColor: C.border, backgroundColor: '#ffffff', alignItems: 'center' },
+  camBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#111111', alignItems: 'center', justifyContent: 'center' },
+  camBtnText: { fontSize: 18 },
   input: { flex: 1, backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, color: '#111111' },
   sendBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 18, justifyContent: 'center' },
   sendBtnDisabled: { opacity: 0.45 },

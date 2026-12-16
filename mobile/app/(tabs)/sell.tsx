@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 
 import { AUCTION_SECONDS, C, CATEGORIES, StreamRaw, User, apiJson, clearSession, loadSession } from '../../lib/api';
+import { SellerStore, listingPrice, loadStore, saveStore, showBucket } from '../../lib/store';
 
 export default function SellScreen() {
   const router = useRouter();
@@ -23,6 +24,7 @@ export default function SellScreen() {
   const [prodBuyNow, setProdBuyNow] = useState('');
   const [prodBusy, setProdBusy] = useState(false);
   const [prodMsg, setProdMsg] = useState('');
+  const [sellerStore, setSellerStore] = useState<SellerStore | null>(null);
 
   const loadMyShows = useCallback(async (tok: string | null, uid?: number) => {
     try {
@@ -40,7 +42,10 @@ export default function SellScreen() {
       loadSession().then(({ user: u, token: t }) => {
         setUser(u);
         setToken(t);
-        if (u?.role === 'seller') void loadMyShows(t, u.id);
+        if (u?.role === 'seller') {
+          void loadMyShows(t, u.id);
+          void loadStore().then(setSellerStore);
+        }
       });
     }, [loadMyShows]),
   );
@@ -79,6 +84,22 @@ export default function SellScreen() {
     } finally {
       setProdBusy(false);
     }
+  };
+
+  const deleteListing = async (id: string) => {
+    const s = await loadStore();
+    s.listings = s.listings.filter((l) => l.id !== id);
+    for (const sh of s.shows) sh.listingIds = sh.listingIds.filter((x) => x !== id);
+    await saveStore(s);
+    setSellerStore(s);
+  };
+
+  const deleteStoreShow = async (id: string) => {
+    const s = await loadStore();
+    s.shows = s.shows.filter((x) => x.id !== id);
+    for (const l of s.listings) l.showIds = l.showIds.filter((x) => x !== id);
+    await saveStore(s);
+    setSellerStore(s);
   };
 
   if (!user) {
@@ -156,6 +177,73 @@ export default function SellScreen() {
       <Text style={styles.muted}>
         Create a show, then pin each lot in the room to start its {AUCTION_SECONDS}-second auction.
       </Text>
+
+      <View style={styles.card}>
+        <Text style={styles.label}>Seller Hub</Text>
+        <View style={styles.hubRow}>
+          <Pressable style={styles.hubBtn} onPress={() => router.push('/seller/create' as Href)}>
+            <Text style={styles.hubBtnText}>＋ Create Listing</Text>
+          </Pressable>
+          <Pressable style={styles.hubBtn} onPress={() => router.push('/seller/schedule' as Href)}>
+            <Text style={styles.hubBtnText}>📅 Schedule Show</Text>
+          </Pressable>
+        </View>
+
+        <Text style={styles.label}>My listings ({sellerStore?.listings.length ?? 0})</Text>
+        {(sellerStore?.listings ?? []).length === 0 ? (
+          <Text style={styles.muted}>None yet — create your first listing above.</Text>
+        ) : (
+          (sellerStore?.listings ?? []).map((l) => (
+            <View key={l.id} style={styles.hubItem}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.showTitle} numberOfLines={1}>{l.title}</Text>
+                <Text style={styles.muted}>
+                  {l.format === 'auction' ? '🔨 Auction' : l.format === 'buy_now' ? '🛍️ Buy Now' : '🎁 Giveaway'} · £{listingPrice(l) || 0}
+                  {l.quantity > 1 ? ` · qty ${l.quantity}` : ''}{l.productId ? ' · published' : ''}
+                </Text>
+              </View>
+              <Pressable style={styles.smallBtn} onPress={() => void deleteListing(l.id)}>
+                <Text style={styles.smallBtnText}>Delete</Text>
+              </Pressable>
+            </View>
+          ))
+        )}
+
+        <Text style={styles.label}>Scheduled shows ({sellerStore?.shows.length ?? 0})</Text>
+        {(sellerStore?.shows ?? []).length === 0 ? (
+          <Text style={styles.muted}>Nothing scheduled — tap Schedule Show above.</Text>
+        ) : (
+          (sellerStore?.shows ?? []).map((s) => {
+            const bucket = showBucket(s);
+            return (
+              <View key={s.id} style={styles.hubItem}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.showTitle} numberOfLines={1}>{s.title}</Text>
+                  <Text style={styles.muted}>
+                    {new Date(s.dateTime).toLocaleString('en-GB')} · {s.listingIds.length} listing{s.listingIds.length === 1 ? '' : 's'} · {bucket}
+                  </Text>
+                </View>
+                {bucket === 'live' && s.streamId ? (
+                  <Pressable style={styles.smallBtn} onPress={() => router.push(`/room/${s.streamId}` as Href)}>
+                    <Text style={styles.smallBtnText}>Open</Text>
+                  </Pressable>
+                ) : bucket !== 'live' ? (
+                  <Pressable
+                    style={[styles.smallBtn, styles.smallBtnYellow]}
+                    onPress={() => router.push({ pathname: '/seller/prelive', params: { showId: s.id } } as Href)}
+                  >
+                    <Text style={styles.smallBtnText}>Go Live</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable style={styles.smallBtn} onPress={() => void deleteStoreShow(s.id)}>
+                  <Text style={styles.smallBtnText}>Delete</Text>
+                </Pressable>
+              </View>
+            );
+          })
+        )}
+      </View>
+
       <View style={styles.card}>
         <Text style={styles.label}>Show title</Text>
         <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="Friday night grails" placeholderTextColor={C.muted} />
@@ -268,6 +356,10 @@ const styles = StyleSheet.create({
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9 },
   btn: { backgroundColor: C.pink, borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 8 },
   btnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  hubRow: { flexDirection: 'row', gap: 10, marginBottom: 6 },
+  hubBtn: { flex: 1, backgroundColor: C.yellow, borderWidth: 1.5, borderColor: '#111111', borderRadius: 14, paddingVertical: 13, alignItems: 'center' },
+  hubBtnText: { color: '#111111', fontWeight: '800', fontSize: 14 },
+  hubItem: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
   showRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
   showTitle: { color: '#111111', fontWeight: '800', fontSize: 15 },
   smallBtn: { borderWidth: 1.5, borderColor: '#d9d9d9', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },

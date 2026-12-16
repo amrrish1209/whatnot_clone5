@@ -1,0 +1,127 @@
+import { apiJson } from './api';
+import {
+  Listing,
+  ScheduledShow,
+  effectiveQty,
+  isSequentialListing,
+  listingPrice,
+  loadStore,
+  saveStore,
+} from './store';
+
+/**
+ * Go live (Expo mirror of the PWA flow): create the stream and mark it
+ * live immediately so the room opens fast; backend Products for the
+ * show's listings are created in parallel batches in the background
+ * (the room polls products, so lots appear in the queue as they land).
+ */
+export async function goLiveShow(token: string, show: ScheduledShow): Promise<number> {
+  const stream = await apiJson<{ id: number }>('/streams', {
+    method: 'POST',
+    body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles' },
+    token,
+  });
+  await apiJson(`/streams/${stream.id}/status`, {
+    method: 'PATCH',
+    body: { status: 'live' },
+    token,
+  }).catch(() => {});
+
+  const store = await loadStore();
+  const freshShow = store.shows.find((s) => s.id === show.id);
+  if (freshShow) {
+    freshShow.streamId = stream.id;
+    freshShow.status = 'live';
+    freshShow.updatedAt = new Date().toISOString();
+    await saveStore(store);
+  }
+
+  void (async () => {
+    const created: Record<string, { first: number; ids: number[] }> = {};
+    for (const lid of show.listingIds) {
+      const listing = store.listings.find((l) => l.id === lid);
+      if (!listing || listing.productId) continue;
+      const units = await createUnits(token, listing, stream.id);
+      if (units.length) created[listing.id] = { first: units[0].id, ids: units.map((u) => u.id) };
+    }
+    if (Object.keys(created).length) {
+      const next = await loadStore();
+      for (const l of next.listings) {
+        const c = created[l.id];
+        if (c) {
+          l.productId = c.first;
+          l.productIds = c.ids;
+          l.streamId = stream.id;
+          if (!l.showIds.includes(show.id)) l.showIds = [...l.showIds, show.id];
+          l.updatedAt = new Date().toISOString();
+        }
+      }
+      await saveStore(next);
+    }
+  })();
+
+  return stream.id;
+}
+
+async function createOne(
+  token: string,
+  listing: Listing,
+  streamId: number,
+  lot?: { n: number; total: number },
+): Promise<{ id: number } | null> {
+  const firstPhoto = listing.media.find((m) => m.kind === 'photo');
+  const firstVideo = listing.media.find((m) => m.kind === 'video');
+  const imageUrl =
+    firstPhoto && (/^https?:\/\//i.test(firstPhoto.url) || firstPhoto.url.startsWith('/media/'))
+      ? firstPhoto.url
+      : '';
+  try {
+    return await apiJson<{ id: number }>(`/streams/${streamId}/products`, {
+      method: 'POST',
+      token,
+      body: {
+        title: lot ? `${listing.title || 'Untitled'} #${lot.n}` : listing.title || 'Untitled',
+        description: listing.description || 'Listed from Seller Hub.',
+        category: listing.category || 'Collectibles',
+        condition: listing.condition || 'As described',
+        image_url: imageUrl,
+        video_url: firstVideo?.url || '',
+        starting_price:
+          listing.format === 'giveaway' ? '1' : String(Math.max(1, listingPrice(listing) || 1)),
+        buy_now_price:
+          listing.format === 'buy_now' ? String(Math.max(1, listingPrice(listing) || 1)) : null,
+        listing_type: listing.format,
+        stock: lot ? 1 : Math.max(1, effectiveQty(listing)),
+        lot_number: lot?.n ?? null,
+        lot_total: lot?.total ?? null,
+        allow_pre_bids: !!listing.allowPreBids,
+        accept_offers: !!listing.acceptOffers,
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function createUnits(
+  token: string,
+  listing: Listing,
+  streamId: number,
+): Promise<{ id: number }[]> {
+  if (!isSequentialListing(listing)) {
+    const p = await createOne(token, listing, streamId);
+    return p ? [p] : [];
+  }
+  const total = Math.min(100, effectiveQty(listing));
+  const results: Array<{ id: number } | null> = new Array(total).fill(null);
+  for (let i = 0; i < total; i += 8) {
+    const batch = await Promise.all(
+      Array.from({ length: Math.min(8, total - i) }, (_, k) =>
+        createOne(token, listing, streamId, { n: i + k + 1, total })),
+    );
+    batch.forEach((p, k) => {
+      results[i + k] = p;
+    });
+  }
+  return results.filter((p): p is { id: number } => !!p);
+}
