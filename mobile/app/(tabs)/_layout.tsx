@@ -1,5 +1,7 @@
-import { Tabs } from 'expo-router';
-import { Text, View } from 'react-native';
+import { Tabs, useRouter } from 'expo-router';
+import { Alert, Text, View } from 'react-native';
+
+import { loadSession } from '../../lib/api';
 
 function icon(emoji: string) {
   return function TabIcon({ color, size, focused }: any) {
@@ -41,6 +43,7 @@ function sellIcon({ size }: any) {
 }
 
 export default function TabsLayout() {
+  const router = useRouter();
   return (
     <Tabs
       screenOptions={{
@@ -54,7 +57,30 @@ export default function TabsLayout() {
     >
       <Tabs.Screen name="index" options={{ title: 'Home', headerTitle: 'whatnot', tabBarIcon: icon('🏠') }} />
       <Tabs.Screen name="categories" options={{ title: 'Categories', headerTitle: 'Categories', tabBarIcon: icon('🔍') }} />
-      <Tabs.Screen name="sell" options={{ title: 'Sell', tabBarIcon: sellIcon }} />
+      <Tabs.Screen
+        name="sell"
+        options={{ title: 'Sell', tabBarIcon: sellIcon }}
+        listeners={{
+          // Like the PWA: tapping Sell opens the sell sheet for sellers,
+          // sends buyers to sign up as a seller, and logged-out users to
+          // the Account/auth screen — it never just switches tabs.
+          tabPress: (e) => {
+            e.preventDefault();
+            void (async () => {
+              const { user } = await loadSession();
+              if (!user) {
+                router.push('/(tabs)/account' as never);
+                return;
+              }
+              if (user.role !== 'seller') {
+                Alert.alert('Seller accounts only', 'Only seller accounts can create listings — log out and sign up as a seller to sell.');
+                return;
+              }
+              router.push('/sell-menu' as never);
+            })();
+          },
+        }}
+      />
       <Tabs.Screen name="orders" options={{ title: 'Activity', headerTitle: 'Activity', tabBarIcon: icon('♥') }} />
       <Tabs.Screen name="account" options={{ title: 'Account', tabBarIcon: icon('👤') }} />
     </Tabs>
