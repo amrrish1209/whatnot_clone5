@@ -699,12 +699,18 @@ export default function App() {
       return p ? [p] : [];
     }
     const total = Math.min(100, effectiveQty(listing));
-    const out: ApiProduct[] = [];
-    for (let n = 1; n <= total; n++) {
-      const p = await createBackendProduct(listing, streamId, { n, total });
-      if (p) out.push(p);
+    // Create units in parallel batches (lot numbers are explicit in each
+    // request body, and results are reassembled in lot order) — creating
+    // e.g. 50 lots one-by-one made "going live" take tens of seconds.
+    const results: Array<ApiProduct | null> = new Array(total).fill(null);
+    for (let i = 0; i < total; i += 8) {
+      const batch = await Promise.all(
+        Array.from({ length: Math.min(8, total - i) }, (_, k) =>
+          createBackendProduct(listing, streamId, { n: i + k + 1, total })),
+      );
+      batch.forEach((p, k) => { results[i + k] = p; });
     }
-    return out;
+    return results.filter((p): p is ApiProduct => !!p);
   };
   const publishListingToBackend = async (listing: Listing) => {
     if (!token) return;
@@ -730,26 +736,39 @@ export default function App() {
         const pref = sessionStorage.getItem('bidlive-stage-mode-pref');
         if (pref === 'camera' || pref === 'image') sessionStorage.setItem(`stage-mode-${stream.id}`, pref);
       } catch { /* ignore */ }
-      const created: Record<string, { first: number; ids: number[] }> = {};
-      for (const lid of show.listingIds) {
-        const listing = sellerStore.listings.find((l) => l.id === lid);
-        if (!listing || listing.productId) continue;
-        const units = await createBackendProductUnits(listing, stream.id);
-        if (units.length) created[listing.id] = { first: units[0].id, ids: units.map((u) => u.id) };
-      }
+      // Open the room as soon as the stream is live. Products are created
+      // in the background (parallel batches) and appear in the queue as
+      // they land (the room polls product states), instead of blocking
+      // "going live" on every single product upload first.
       setSellerStore((prev) => ({
         ...prev,
         shows: prev.shows.map((s) => (s.id === show.id ? { ...s, streamId: stream.id, status: 'live' } : s)),
-        listings: prev.listings.map((l) => (created[l.id] ? { ...l, productId: created[l.id].first, productIds: created[l.id].ids, streamId: stream.id } : l)),
         sessions: [...prev.sessions, {
           id: 'session-' + Date.now(), showId: show.id, streamId: stream.id, title: show.title,
           startedAt: new Date().toISOString(), peakViewers: 0, salesTotal: 0, ordersCount: 0,
           tipsTotal: 0, itemsSold: 0, giveawaysWon: 0, topItemTitle: '', chat: [],
         }],
       }));
-      fetchBackendRooms().then((fresh) => { if (fresh.length) setRooms(fresh); }).catch(() => {});
+      const fresh = await fetchBackendRooms().catch(() => [] as Room[]);
+      if (fresh.length) setRooms(fresh);
       setOpenRoomId(`be-stream-${stream.id}`);
       setToast('🔴 You are LIVE!');
+      void (async () => {
+        const created: Record<string, { first: number; ids: number[] }> = {};
+        for (const lid of show.listingIds) {
+          const listing = sellerStore.listings.find((l) => l.id === lid);
+          if (!listing || listing.productId) continue;
+          const units = await createBackendProductUnits(listing, stream.id);
+          if (units.length) created[listing.id] = { first: units[0].id, ids: units.map((u) => u.id) };
+        }
+        if (Object.keys(created).length) {
+          setSellerStore((prev) => ({
+            ...prev,
+            listings: prev.listings.map((l) => (created[l.id] ? { ...l, productId: created[l.id].first, productIds: created[l.id].ids, streamId: stream.id } : l)),
+          }));
+        }
+        fetchBackendRooms().then((fresh2) => { if (fresh2.length) setRooms(fresh2); }).catch(() => {});
+      })();
     } catch (err) {
       setToast(err instanceof ApiError ? err.message : 'Could not go live — backend unreachable.');
     }
@@ -1685,7 +1704,7 @@ export default function App() {
             show={preShow}
             listings={preShow.listingIds.map((id) => sellerStore.listings.find((l) => l.id === id)).filter((l): l is Listing => !!l)}
             sellerName={user?.name ?? 'Seller'}
-            onStart={() => void goLiveShow(preShow)}
+            onStart={() => goLiveShow(preShow)}
             onBack={() => go('scheduleshow')}
             notify={setToast}
           />

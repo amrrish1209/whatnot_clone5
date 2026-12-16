@@ -1485,7 +1485,7 @@ export function PreLivePage(props: {
   show: ScheduledShow;
   listings: Listing[];
   sellerName: string;
-  onStart: () => void;
+  onStart: () => void | Promise<void>;
   onBack: () => void;
   notify: (m: string) => void;
 }) {
@@ -1506,6 +1506,7 @@ export function PreLivePage(props: {
     try { sessionStorage.setItem('bidlive-stage-mode-pref', camOn ? 'camera' : 'image'); } catch { /* ignore */ }
   }, [camOn]);
   const [confirmStart, setConfirmStart] = useState(false);
+  const [starting, setStarting] = useState(false);
   const counts = {
     auction: props.listings.filter((l) => l.format === 'auction').length,
     buy_now: props.listings.filter((l) => l.format === 'buy_now').length,
@@ -1579,8 +1580,8 @@ export function PreLivePage(props: {
         {props.listings.length === 0 && <p className="warning-box" role="alert">⚠️ This show has no products yet — you can go live and add lots from the queue.</p>}
       </section>
       <div className="success-actions">
-        <button className="btn yellow big full" onClick={() => { if (!confirmStart) { setConfirmStart(true); return; } props.onStart(); }}>
-          {confirmStart ? 'Confirm — Start Show 🔴' : 'Start Show / Go Live'}
+        <button className="btn yellow big full" disabled={starting} onClick={() => { if (!confirmStart) { setConfirmStart(true); return; } if (starting) return; setStarting(true); void Promise.resolve(props.onStart()).catch(() => {}).finally(() => setStarting(false)); }}>
+          {starting ? 'Starting your show…' : confirmStart ? 'Confirm — Start Show 🔴' : 'Start Show / Go Live'}
         </button>
         <button className="btn ghost big full" onClick={props.onBack}>Back</button>
       </div>
