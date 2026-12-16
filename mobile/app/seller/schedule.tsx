@@ -9,7 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 
 import { C, CATEGORIES } from '../../lib/api';
 import {
@@ -31,6 +31,9 @@ function fmtDate(iso: string): string {
 
 export default function ScheduleShowScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ preselectListingId?: string; fromAddToShow?: string }>();
+  const preselectListingId = params.preselectListingId as string | undefined;
+  const fromAddToShow = params.fromAddToShow === '1';
   const [store, setStore] = useState<SellerStore | null>(null);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('Collectibles');
@@ -48,8 +51,14 @@ export default function ScheduleShowScreen() {
   const [err, setErr] = useState('');
 
   const refresh = useCallback(async () => {
-    setStore(await loadStore());
-  }, []);
+    const s = await loadStore();
+    setStore(s);
+    // Arriving via "Add to Show" on the listing-success screen: keep
+    // going — that listing stays picked in the running order.
+    if (preselectListingId && s.listings.some((l) => l.id === preselectListingId)) {
+      setPicked((prev) => (prev.includes(preselectListingId) ? prev : [preselectListingId]));
+    }
+  }, [preselectListingId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -97,7 +106,13 @@ export default function ScheduleShowScreen() {
       setTitle('');
       setPicked([]);
       setDoneMsg(`✓ "${show.title}" scheduled — find it in My shows below.`);
-      router.replace({ pathname: '/seller/show-success', params: { showId: show.id } } as Href);
+      if (fromAddToShow) {
+        // Continuous flow from Add to Show: straight to the live
+        // (pre-live) page instead of dropping back down.
+        router.replace({ pathname: '/seller/prelive', params: { showId: show.id } } as Href);
+      } else {
+        router.replace({ pathname: '/seller/show-success', params: { showId: show.id } } as Href);
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not schedule show');
     } finally {
