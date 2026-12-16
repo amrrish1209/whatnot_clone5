@@ -64,8 +64,9 @@ type Order = {
   status: 'Awaiting payment' | 'Paid' | 'Shipped' | 'Delivered' | 'Cancelled' | 'Refunded';
 };
 type View = 'home' | 'categories' | 'seller' | 'orders' | 'dashboard' | 'settings' | 'adPanel' | 'createlisting' | 'inventory' | 'scheduleshow' | 'profileshop' | 'showdetail' | 'prelive' | 'rehearsal' | 'showsummary';
-type DmMsg = { id: number; sender_id: number; recipient_id: number; sender_username: string; body: string; created_at: string };
-type Conversation = { user_id: number; username: string; full_name: string; last_body: string; last_at: string };
+type DmMsg = { id: number; sender_id: number; recipient_id: number; sender_username: string; body: string; created_at: string; read_at?: string | null };
+type Conversation = { user_id: number; username: string; full_name: string; role?: string; last_body: string; last_at: string; unread_count?: number };
+type DmPeer = { user_id: number; username: string; full_name: string };
 type WsEventMsg = {
   type?: string; product_id?: number; amount?: string; current_price?: string;
   remaining_seconds?: number; username?: string; user_id?: number; text?: string; status?: string; detail?: string;
@@ -464,6 +465,25 @@ export default function App() {
   const [category, setCategory] = useState<string>('All');
   const [productLot, setProductLot] = useState<Lot | null>(null);
   const [toast, setToast] = useState('');
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxUnread, setInboxUnread] = useState(0);
+  const reloadInboxUnread = useCallback(() => {
+    if (!user || !token) {
+      setInboxUnread(0);
+      return;
+    }
+    apiJson<Conversation[]>('/messages/conversations', { token })
+      .then((list) => {
+        if (Array.isArray(list)) setInboxUnread(list.reduce((s, c) => s + (c.unread_count || 0), 0));
+      })
+      .catch(() => { /* badge refresh is best-effort */ });
+  }, [user, token]);
+  useEffect(() => {
+    reloadInboxUnread();
+    if (!user || !token) return;
+    const iv = setInterval(reloadInboxUnread, 15000);
+    return () => clearInterval(iv);
+  }, [reloadInboxUnread, user, token]);
   const [accountOpen, setAccountOpen] = useState(false);
   // PWA install (phone app): capture Chrome's install prompt; hide the
   // banner entirely when already running installed/standalone.
@@ -1386,9 +1406,10 @@ export default function App() {
           <button
             className="icon-head-btn"
             aria-label="Messages"
-            onClick={() => setToast(user ? 'No new messages — chat lives inside each live room.' : 'Log in to see your messages.')}
+            onClick={() => (user ? setInboxOpen(true) : setAuthOpen('login'))}
           >
             💬
+            {inboxUnread > 0 && <span className="msgs-badge">{inboxUnread > 9 ? '9+' : inboxUnread}</span>}
           </button>
           <button
             className="icon-head-btn"
@@ -1812,6 +1833,15 @@ export default function App() {
         </div>
       )}
 
+      {inboxOpen && user && (
+        <InboxScreen
+          token={token}
+          meId={user.id}
+          notify={setToast}
+          onClose={() => { setInboxOpen(false); reloadInboxUnread(); }}
+        />
+      )}
+
       {authOpen && (
         <AuthModal
           mode={authOpen}
@@ -2118,6 +2148,7 @@ function DmScreen(props: {
   displayName: string;
   onClose: () => void;
   onViewProfile?: () => void;
+  onRead?: () => void;
 }) {
   const [messages, setMessages] = useState<DmMsg[]>([]);
   const [text, setText] = useState('');
@@ -2129,7 +2160,16 @@ function DmScreen(props: {
     let cancelled = false;
     const loadThread = () => {
       apiJson<DmMsg[]>(`/messages/thread/${props.otherUserId}`, { token: props.token })
-        .then((msgs) => { if (!cancelled && Array.isArray(msgs)) setMessages(msgs); })
+        .then((msgs) => {
+          if (cancelled || !Array.isArray(msgs)) return;
+          setMessages(msgs);
+          // Viewing the thread marks incoming messages read (Inbox unread).
+          if (props.meId !== undefined && msgs.some((m) => m.sender_id !== props.meId && !m.read_at)) {
+            apiJson(`/messages/read/${props.otherUserId}`, { method: 'POST', token: props.token })
+              .then(() => { if (!cancelled) props.onRead?.(); })
+              .catch(() => { /* next poll retries */ });
+          }
+        })
         .catch(() => { /* transient — next poll retries */ });
     };
     loadThread();
@@ -2220,6 +2260,285 @@ function DmScreen(props: {
         <input className="dm-text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Send Message..." aria-label="Message" />
         <button type="submit" className="dm-send" disabled={busy || !text.trim()}>Send</button>
       </form>
+    </div>
+  );
+}
+
+/* ------------------------------ Inbox (top-bar chat icon) ------------------------------ */
+function fmtInboxTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], { month: 'numeric', day: 'numeric', year: 'numeric' });
+}
+
+/** Compose: search any user by username/name (or pick a recent conversation)
+ *  and open a DM with them. */
+function ComposeScreen(props: {
+  token: string | null;
+  recent: Conversation[];
+  onClose: () => void;
+  onPick: (peer: DmPeer) => void;
+}) {
+  const [q, setQ] = useState('');
+  const [results, setResults] = useState<DmPeer[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const term = q.trim();
+    if (!term || !props.token) {
+      setResults([]);
+      setBusy(false);
+      return;
+    }
+    setBusy(true);
+    const t = setTimeout(() => {
+      apiJson<Array<{ id: number; username: string; full_name: string }>>(
+        `/messages/search-users?q=${encodeURIComponent(term)}`,
+        { token: props.token },
+      )
+        .then((list) => setResults(Array.isArray(list) ? list.map((u) => ({ user_id: u.id, username: u.username, full_name: u.full_name })) : []))
+        .catch(() => setResults([]))
+        .finally(() => setBusy(false));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [q, props.token]);
+
+  const searching = q.trim() !== '';
+  return (
+    <div className="compose-screen" role="dialog" aria-modal="true" aria-label="New message">
+      <button type="button" className="dm-back" onClick={props.onClose} aria-label="Back">‹</button>
+      <div className="compose-title">New message</div>
+      <input
+        className="compose-search"
+        autoFocus
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="Search by username or name"
+        aria-label="Search people"
+      />
+      <div className="compose-list">
+        {!searching && props.recent.length > 0 && <p className="compose-hint">Recent conversations</p>}
+        {!searching && props.recent.length === 0 && (
+          <p className="compose-hint">Search by username or name to message someone new.</p>
+        )}
+        {!searching && props.recent.map((c) => (
+          <button
+            key={c.user_id}
+            type="button"
+            className="inbox-row"
+            onClick={() => props.onPick({ user_id: c.user_id, username: c.username, full_name: c.full_name })}
+          >
+            <span className="inbox-avatar" aria-hidden>{(c.full_name || c.username || '?').slice(0, 1)}</span>
+            <span className="inbox-meta">
+              <strong>{c.username}</strong>
+              <small>{c.last_body.startsWith('/media/') ? '📷 Photo' : c.last_body}</small>
+            </span>
+          </button>
+        ))}
+        {searching && busy && results.length === 0 && <p className="compose-hint">Searching…</p>}
+        {searching && !busy && results.length === 0 && <p className="compose-hint">No people found for “{q.trim()}”.</p>}
+        {searching && results.map((p) => (
+          <button key={p.user_id} type="button" className="inbox-row" onClick={() => props.onPick(p)}>
+            <span className="inbox-avatar" aria-hidden>{(p.full_name || p.username || '?').slice(0, 1)}</span>
+            <span className="inbox-meta">
+              <strong>{p.username}</strong>
+              <small>{p.full_name}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Full-screen Inbox (dark, like the real app): every DM conversation with
+ *  Newest/Oldest sort, Purchases (seller) and Unread filters, an options
+ *  menu, and a Compose button to start a new conversation. */
+function InboxScreen(props: {
+  token: string | null;
+  meId?: number;
+  onClose: () => void;
+  notify: (msg: string) => void;
+}) {
+  const [convos, setConvos] = useState<Conversation[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [sort, setSort] = useState<'newest' | 'oldest'>('newest');
+  const [sortOpen, setSortOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [purchasesOnly, setPurchasesOnly] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [peer, setPeer] = useState<DmPeer | null>(null);
+
+  const loadConvos = useCallback(() => {
+    if (!props.token) return;
+    apiJson<Conversation[]>('/messages/conversations', { token: props.token })
+      .then((list) => { if (Array.isArray(list)) setConvos(list); })
+      .catch(() => { /* inbox refresh is best-effort */ })
+      .finally(() => setLoading(false));
+  }, [props.token]);
+
+  useEffect(() => {
+    loadConvos();
+    const iv = setInterval(loadConvos, 5000);
+    return () => clearInterval(iv);
+  }, [loadConvos]);
+
+  const markAllRead = async () => {
+    setMenuOpen(false);
+    const targets = convos.filter((c) => (c.unread_count || 0) > 0);
+    if (!targets.length) {
+      props.notify('No unread messages.');
+      return;
+    }
+    try {
+      await Promise.all(targets.map((c) => apiJson(`/messages/read/${c.user_id}`, { method: 'POST', token: props.token })));
+      loadConvos();
+      props.notify('All messages marked as read.');
+    } catch {
+      props.notify('Could not mark all read — try again.');
+    }
+  };
+
+  const filtered = convos
+    .filter((c) => (!purchasesOnly || c.role === 'seller') && (!unreadOnly || (c.unread_count || 0) > 0))
+    .slice()
+    .sort((a, b) => (sort === 'newest'
+      ? +new Date(b.last_at) - +new Date(a.last_at)
+      : +new Date(a.last_at) - +new Date(b.last_at)));
+
+  const emptyTitle = convos.length === 0 ? 'No messages' : purchasesOnly ? 'No purchases yet' : unreadOnly ? 'No unread messages' : 'No messages';
+  const emptySub = convos.length === 0
+    ? "When you have messages, they'll appear here."
+    : purchasesOnly
+      ? 'Conversations with sellers about your purchases will appear here.'
+      : "You're all caught up.";
+
+  const openPeer = (p: DmPeer) => {
+    setPeer(p);
+    setComposeOpen(false);
+    setMenuOpen(false);
+    setSortOpen(false);
+  };
+  const closePeer = () => {
+    setPeer(null);
+    loadConvos();
+  };
+
+  return (
+    <div className="inbox-screen" role="dialog" aria-modal="true" aria-label="Inbox">
+      <div className="inbox-head">
+        <button type="button" className="inbox-back" onClick={props.onClose} aria-label="Back">‹</button>
+        <strong className="inbox-title">Inbox</strong>
+        <button
+          type="button"
+          className="inbox-menu-btn"
+          onClick={() => { setMenuOpen((o) => !o); setSortOpen(false); }}
+          aria-label="Inbox options"
+          aria-expanded={menuOpen}
+        >
+          ☰
+        </button>
+        {menuOpen && (
+          <div className="inbox-menu">
+            <button type="button" onClick={() => { setMenuOpen(false); loadConvos(); }}>Refresh inbox</button>
+            <button type="button" onClick={() => { void markAllRead(); }}>Mark all read</button>
+            <button type="button" onClick={() => { setMenuOpen(false); setComposeOpen(true); }}>New message</button>
+          </div>
+        )}
+      </div>
+      <p className="inbox-banner">Messages from BidLive, employees of BidLive, or outside partners like postal carriers will never be sent here.</p>
+      <div className="inbox-chips">
+        <div className="inbox-sort-wrap">
+          <button
+            type="button"
+            className="inbox-chip"
+            onClick={() => { setSortOpen((o) => !o); setMenuOpen(false); }}
+            aria-expanded={sortOpen}
+            aria-label="Sort conversations"
+          >
+            {sort === 'newest' ? 'Newest' : 'Oldest'} <span aria-hidden>⌄</span>
+          </button>
+          {sortOpen && (
+            <div className="inbox-sort-menu">
+              <button type="button" onClick={() => { setSort('newest'); setSortOpen(false); }}>{sort === 'newest' ? '✓ Newest first' : 'Newest first'}</button>
+              <button type="button" onClick={() => { setSort('oldest'); setSortOpen(false); }}>{sort === 'oldest' ? '✓ Oldest first' : 'Oldest first'}</button>
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          className={'inbox-chip' + (purchasesOnly ? ' active' : '')}
+          onClick={() => setPurchasesOnly((v) => !v)}
+          aria-pressed={purchasesOnly}
+        >
+          Purchases
+        </button>
+        <button
+          type="button"
+          className={'inbox-chip' + (unreadOnly ? ' active' : '')}
+          onClick={() => setUnreadOnly((v) => !v)}
+          aria-pressed={unreadOnly}
+        >
+          Unread
+        </button>
+      </div>
+      <div className="inbox-list">
+        {loading && convos.length === 0 ? (
+          <p className="inbox-loading">Loading messages…</p>
+        ) : filtered.length === 0 ? (
+          <div className="inbox-empty">
+            <div className="inbox-empty-logo" aria-hidden>W</div>
+            <strong>{emptyTitle}</strong>
+            <span>{emptySub}</span>
+          </div>
+        ) : (
+          filtered.map((c) => (
+            <button
+              key={c.user_id}
+              type="button"
+              className="inbox-row"
+              onClick={() => openPeer({ user_id: c.user_id, username: c.username, full_name: c.full_name })}
+            >
+              <span className="inbox-avatar" aria-hidden>{(c.full_name || c.username || '?').slice(0, 1)}</span>
+              <span className="inbox-meta">
+                <span className="inbox-row-top">
+                  <strong>{c.username}</strong>
+                  <small>{fmtInboxTime(c.last_at)}</small>
+                </span>
+                <small className={'inbox-preview' + ((c.unread_count || 0) > 0 ? ' unread' : '')}>
+                  {c.last_body.startsWith('/media/') ? '📷 Photo' : c.last_body}
+                </small>
+              </span>
+              {(c.unread_count || 0) > 0 && <span className="inbox-unread-badge">{c.unread_count}</span>}
+            </button>
+          ))
+        )}
+      </div>
+      <button type="button" className="inbox-compose-fab" onClick={() => setComposeOpen(true)}>
+        <span aria-hidden>✎</span> Compose
+      </button>
+      {composeOpen && (
+        <ComposeScreen token={props.token} recent={convos} onClose={() => setComposeOpen(false)} onPick={openPeer} />
+      )}
+      {peer && (
+        <DmScreen
+          token={props.token}
+          meId={props.meId}
+          otherUserId={peer.user_id}
+          username={peer.username}
+          displayName={peer.full_name || peer.username}
+          onClose={closePeer}
+          onRead={loadConvos}
+        />
+      )}
     </div>
   );
 }
