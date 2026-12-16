@@ -12,6 +12,7 @@
     "cap:ios": "npx cap add ios && npm run cap:sync && npx cap open ios"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
     "@capacitor/core": "^9.1.1",
     "firebase": "^13.5.1",
     "livekit-client": "^2.26.3",
