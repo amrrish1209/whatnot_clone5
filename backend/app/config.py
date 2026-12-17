@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     # Google Sign-In: OAuth Web Client ID (also set as VITE_GOOGLE_CLIENT_ID
     # at frontend build time). Empty = aud check skipped (dev only).
     GOOGLE_CLIENT_ID: str = ""
+    # Additional accepted OAuth Web Client IDs (comma-separated) for Google
+    # ID tokens — e.g. the Firebase project's web client used by the Expo
+    # app's native Google Sign-In (see mobile/google-services.json).
+    GOOGLE_CLIENT_IDS: str = ""
     # Firebase Auth: project id used as the audience/issuer check for
     # Firebase ID tokens posted to /auth/firebase. No service-account key
     # is needed — tokens are verified against Google's public certs.
