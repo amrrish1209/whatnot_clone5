@@ -802,3 +802,28 @@ def test_admin_endpoints_require_admin_and_list_users(client, accounts):
     assert detail.json()["email"] == seller["email"]
     assert client.get("/admin/users/999999", headers=auth(b1_tok)).status_code == 404
 
+
+def test_viewer_count_excludes_seller(client, accounts):
+    """Real presence: seller alone counts 0, one buyer watching counts 1,
+    and the count drops back to 0 when that buyer leaves."""
+    stream, _ = make_live_stream_and_product(client, accounts)
+    st, _seller = accounts["seller"]
+    b1t, _b1 = accounts["buyer1"]
+
+    def recv_viewer_count(conn):
+        while True:
+            m = conn.receive_json()
+            if m.get("type") == "viewer:count":
+                return m["viewer_count"]
+
+    with ws(client, stream["id"], st) as seller_conn:
+        hello = recv(seller_conn)
+        assert hello["type"] == "connected"
+        assert hello["viewer_count"] == 0  # seller alone is not a viewer
+        assert recv_viewer_count(seller_conn) == 0  # drain own-join broadcast
+        with ws(client, stream["id"], b1t) as buyer_conn:
+            assert recv_viewer_count(seller_conn) == 1
+            hello_b = recv(buyer_conn)
+            assert hello_b["viewer_count"] == 1
+        assert recv_viewer_count(seller_conn) == 0
+

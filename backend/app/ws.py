@@ -128,9 +128,15 @@ class ConnectionManager:
         # they can see what was said before they arrived.
         self._chat_history: dict[int, list[dict]] = {}
 
-    def viewer_count(self, stream_id: int) -> int:
+    def viewer_count(self, stream_id: int, exclude_user_id: int | None = None) -> int:
         room = self._rooms.get(stream_id, set())
-        return len({self._users[w] for w in room if w in self._users})
+        return len(
+            {
+                self._users[w]
+                for w in room
+                if w in self._users and self._users[w] != exclude_user_id
+            }
+        )
 
     def append_chat(self, stream_id: int, payload: dict) -> None:
         history = self._chat_history.setdefault(stream_id, [])
@@ -497,25 +503,35 @@ def _auction_payload(state: AuctionState, product: Product) -> dict:
 
 
 async def _broadcast_viewer_count(stream_id: int, session_factory) -> None:
-    """Real presence: unique connected users per room, persisted onto the
-    stream row so the home feed shows live viewer counts too."""
-    count = manager.viewer_count(stream_id)
+    """Real presence: unique connected viewers per room (the seller's own
+    connection is not a viewer), persisted onto the stream row so the home
+    feed shows live viewer counts too. Published via feed_manager as well
+    so Phoenix-relay clients receive it."""
+    seller_id = None
+    count = 0
     try:
         db = session_factory()
         try:
             stream = db.get(Stream, stream_id)
-            if stream is not None and stream.viewer_count != count:
-                stream.viewer_count = count
-                db.commit()
+            if stream is not None:
+                seller_id = stream.seller_id
+                count = manager.viewer_count(stream_id, exclude_user_id=seller_id)
+                if stream.viewer_count != count:
+                    stream.viewer_count = count
+                    db.commit()
+            else:
+                count = manager.viewer_count(stream_id)
         finally:
             db.close()
     except Exception:
-        pass
-    await manager.broadcast(stream_id, {
+        count = manager.viewer_count(stream_id, exclude_user_id=seller_id)
+    payload = {
         "type": "viewer:count",
         "viewer_count": count,
         "server_time": _server_time_ms(),
-    })
+    }
+    feed_manager.publish(payload)
+    await manager.broadcast(stream_id, payload)
 
 
 def _offer_payload(offer, buyer_username: str | None = None) -> dict:
@@ -541,10 +557,13 @@ async def stream_socket(
 ):
     # --- authenticate (browsers cannot set WS headers -> ?token=) ---
     token = websocket.query_params.get("token") or websocket.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    stream_seller_id = None
     db = session_factory()
     try:
         user: User | None = user_from_token(db, token) if token else None
-        stream_exists = db.get(Stream, stream_id) is not None
+        _stream_row = db.get(Stream, stream_id)
+        stream_exists = _stream_row is not None
+        stream_seller_id = _stream_row.seller_id if _stream_row is not None else None
     finally:
         db.close()
     if user is None:
@@ -618,7 +637,7 @@ async def stream_socket(
         "pinned_product_id": pinned_product_id,
         "auction": auction_payload,
         "giveaway": giveaway_payload,
-        "viewer_count": manager.viewer_count(stream_id),
+        "viewer_count": manager.viewer_count(stream_id, exclude_user_id=stream_seller_id),
         "chat_enabled": stream_id not in _chat_disabled,
         "slow_mode": stream_id in _slow_mode,
         "stage_mode": _stage_modes.get(stream_id),

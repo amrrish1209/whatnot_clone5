@@ -115,6 +115,7 @@ export default function RoomScreen() {
   const [nowTick, setNowTick] = useState(Date.now());
   const [simOn, setSimOn] = useState(false);
   const [simViewers, setSimViewers] = useState<number | null>(null);
+  const [liveViewers, setLiveViewers] = useState<number | null>(null);
   const [flashPriceInput, setFlashPriceInput] = useState('');
   const [flashDurSel, setFlashDurSel] = useState(300);
   const [offerAmt, setOfferAmt] = useState('');
@@ -277,7 +278,7 @@ export default function RoomScreen() {
     const names = ['collector_k', 'maya.j', 'retro_fan88', 'sneaker_mia', 'watchguy_uk'];
     const lines = ['this is clean 🔥', 'last one?', 'shipping to UK?', '£1 starts are wild', 'host this is my grail'];
     const iv = setInterval(() => {
-      setSimViewers((v) => Math.max(1, (v ?? 128) + Math.floor(Math.random() * 21) - 8));
+      setSimViewers((v) => Math.max(1, (v ?? 0) + Math.floor(Math.random() * 21) - 8));
       const name = names[Math.floor(Math.random() * names.length)];
       setChat((prev) => [...prev.slice(-60), { user: name, text: lines[Math.floor(Math.random() * lines.length)] }]);
     }, 4000);
@@ -314,10 +315,15 @@ export default function RoomScreen() {
     status?: string;
     winner_id?: number | null;
     winner_username?: string | null;
+    viewer_count?: number;
     mode?: string;
     messages?: { username?: string; user?: string; text?: string }[];
     detail?: string;
   }) => {
+    if ((msg.type === 'viewer:count' || msg.type === 'connected') && typeof msg.viewer_count === 'number') {
+      setLiveViewers(msg.viewer_count);
+      if (msg.type === 'viewer:count') return;
+    }
     if (msg.type === 'stage:mode' || msg.type === 'stage_mode') {
       setRemoteCamera(msg.mode === 'camera');
       return;
@@ -417,11 +423,16 @@ export default function RoomScreen() {
             status?: string;
             winner_id?: number | null;
             winner_username?: string | null;
+            viewer_count?: number;
             detail?: string;
             messages?: { username?: string; user?: string; text?: string }[];
           };
           // Phoenix relay already delivered this frame — don't double-process.
           if (liveJoinedRef.current) return;
+          if ((msg.type === 'viewer:count' || msg.type === 'connected') && typeof msg.viewer_count === 'number') {
+            setLiveViewers(msg.viewer_count);
+            if (msg.type === 'viewer:count') return;
+          }
           if (msg.type === 'stage:mode' || msg.type === 'stage_mode') {
             setRemoteCamera((msg as { mode?: string }).mode === 'camera');
             return;
@@ -956,7 +967,7 @@ export default function RoomScreen() {
         ) : null}
         <View style={{ flex: 1 }} />
         <View style={styles.viewersPill}>
-          <Text style={styles.viewersText}>👁 {simOn && simViewers ? simViewers : stream.viewer_count || 128}</Text>
+          <Text style={styles.viewersText}>👁 {simOn && simViewers !== null ? simViewers : liveViewers ?? stream.viewer_count ?? 0}</Text>
         </View>
         <Pressable
           style={styles.circleBtn}
@@ -1117,7 +1128,7 @@ export default function RoomScreen() {
                 value={simOn}
                 onValueChange={(v) => {
                   setSimOn(v);
-                  if (v && simViewers === null) setSimViewers(stream.viewer_count || 128);
+                  if (v && simViewers === null) setSimViewers(liveViewers ?? stream.viewer_count ?? 0);
                 }}
                 trackColor={{ true: '#ffe414' }}
               />
