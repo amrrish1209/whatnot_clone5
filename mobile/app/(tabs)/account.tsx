@@ -14,7 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import PaymentMethods from '../../lib/PaymentMethods';
 import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
-import { pushPermissionStatus, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
+import { pushPermissionStatus, registerPushToken, syncExpoPushToken } from '../../lib/push';
 import {
   FIREBASE_CONFIGURED,
   exchangeFirebaseToken,
@@ -78,10 +78,10 @@ export default function AccountScreen() {
     setPushBusy(true);
     setPushMsg('');
     try {
-      const t = await registerExpoPushToken();
-      if (t) {
-        try { await AsyncStorage.setItem('expo-push-token', t); } catch { /* ignore */ }
-        await apiJson('/push/tokens', { method: 'POST', body: { token: t, platform: 'expo' }, token }).catch(() => {});
+      const r = await registerPushToken();
+      if (r) {
+        try { await AsyncStorage.setItem('expo-push-token', r.token); } catch { /* ignore */ }
+        await apiJson('/push/tokens', { method: 'POST', body: { token: r.token, platform: r.platform }, token }).catch(() => {});
         setPushState('granted');
         setPushMsg('🔴 On — you will get a notification when a seller you follow goes live.');
       } else {
