@@ -13,6 +13,8 @@ import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useLiveFeedRefresh } from '../../lib/feedLive';
+
 import {
   C,
   CATEGORIES,
@@ -65,6 +67,9 @@ export default function CategoriesScreen() {
       load();
     }, [load]),
   );
+
+  // Stay fresh automatically when shows/products change (see lib/feedLive.ts).
+  useLiveFeedRefresh(load);
 
   const countFor = (c: string) =>
     rooms.filter((r) =>

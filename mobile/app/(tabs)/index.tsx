@@ -15,6 +15,8 @@ import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useLiveFeedRefresh } from '../../lib/feedLive';
+
 import {
   C,
   CATEGORIES,
@@ -96,6 +98,10 @@ export default function HomeScreen() {
       load();
     }, [load]),
   );
+
+  // Refresh automatically when a seller goes live / feed changes —
+  // no manual reload needed (see lib/feedLive.ts).
+  useLiveFeedRefresh(load);
 
   const q = query.trim().toLowerCase();
   const filtered = rooms.filter((r) => {
