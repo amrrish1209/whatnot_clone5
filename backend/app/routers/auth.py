@@ -11,6 +11,7 @@ from app.database import get_db
 from app.firebase_auth import FirebaseNotConfiguredError, verify_firebase_id_token
 from app.google_auth import verify_google_credential
 from app.models import Role, User
+from app.routers.referrals import resolve_inviter_id
 from app.schemas import (
     FirebaseLogin,
     GoogleLogin,
@@ -48,6 +49,7 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
         role=payload.role,
         country=payload.country,
         phone=(payload.phone or "").strip()[:30],
+        referred_by_id=resolve_inviter_id(db, payload.referral_code),
     )
     db.add(user)
     db.commit()
@@ -100,6 +102,7 @@ def _find_or_create_social_user(
     conflict_detail: str,
     country: str = "",
     phone: str = "",
+    referral_code: str = "",
 ) -> User:
     """Find-or-create the local account for a verified external identity.
 
@@ -127,6 +130,7 @@ def _find_or_create_social_user(
             role=role if role in (Role.BUYER, Role.SELLER) else Role.BUYER,
             country=(country or "")[:80],
             phone=(phone or "").strip()[:30],
+            referred_by_id=resolve_inviter_id(db, referral_code),
         )
         setattr(user, uid_column, uid)
         db.add(user)
@@ -166,6 +170,7 @@ def google_login(payload: GoogleLogin, db: Session = Depends(get_db)):
         full_name=full_name,
         role=payload.role,
         conflict_detail="This email is linked to a different Google account",
+        referral_code=payload.referral_code,
     )
 
     if not user.is_active:
@@ -209,6 +214,7 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
                 conflict_detail="This email is linked to a different Google account",
                 country=payload.country,
                 phone=payload.phone,
+                referral_code=payload.referral_code,
             )
             if not guser.is_active:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
@@ -237,6 +243,7 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
         conflict_detail="This email is linked to a different Firebase account",
         country=payload.country,
         phone=payload.phone,
+        referral_code=payload.referral_code,
     )
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")

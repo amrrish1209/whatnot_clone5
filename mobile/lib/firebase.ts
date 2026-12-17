@@ -90,7 +90,7 @@ export async function firebaseSignOut(): Promise<void> {
 /** Exchange a verified Firebase ID token for our backend session JWT. */
 export async function exchangeFirebaseToken(
   idToken: string,
-  profile?: { role?: 'buyer' | 'seller'; full_name?: string; country?: string },
+  profile?: { role?: 'buyer' | 'seller'; full_name?: string; country?: string; referral_code?: string },
 ): Promise<{ access_token: string; user: User }> {
   return apiJson<{ access_token: string; user: User }>('/auth/firebase', {
     method: 'POST',
@@ -99,6 +99,7 @@ export async function exchangeFirebaseToken(
       role: profile?.role || 'buyer',
       full_name: profile?.full_name || '',
       country: profile?.country || '',
+      referral_code: profile?.referral_code || '',
     },
   });
 }

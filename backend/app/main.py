@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import Base, engine, get_session_factory
-from app.routers import admin, auction, auth, livekit, media, messages, payments, social, streams
+from app.routers import admin, auction, auth, livekit, media, messages, notifications, payments, referrals, social, streams
 from app.routers.media import UPLOAD_DIR
 from app.ws import router as ws_router
 
@@ -93,6 +93,8 @@ app.include_router(payments.router)
 app.include_router(media.router)
 app.include_router(messages.router)
 app.include_router(social.router)
+app.include_router(notifications.router)
+app.include_router(referrals.router)
 app.include_router(ws_router)
 
 # Serve uploaded product videos (POST /media/video) at /media/<filename>.

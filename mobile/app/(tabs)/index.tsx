@@ -169,7 +169,7 @@ export default function HomeScreen() {
                 </View>
               ) : null}
             </Pressable>
-            <Pressable style={styles.iconBtn} onPress={() => router.push('/orders' as Href)} accessibilityLabel="Activity">
+            <Pressable style={styles.iconBtn} onPress={() => router.push('/notifications' as Href)} accessibilityLabel="Notifications">
               <Text style={{ fontSize: 20 }}>🔔</Text>
             </Pressable>
             <Pressable

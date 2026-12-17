@@ -106,6 +106,13 @@ class User(Base):
     # Saved delivery address as a JSON string (see app/address.py);
     # required before bidding so won orders can actually ship.
     shipping_address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Referral invite code (generated lazily) + who referred this user.
+    referral_code: Mapped[str | None] = mapped_column(
+        String(80), nullable=True, unique=True, index=True
+    )
+    referred_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
@@ -388,6 +395,28 @@ class Order(Base):
     seller: Mapped[User] = relationship("User", foreign_keys=[seller_id], back_populates="sales")
     bid: Mapped[Bid | None] = relationship(back_populates="order")
     payment_method: Mapped["PaymentMethod | None"] = relationship(back_populates="orders")
+
+
+class Notification(Base):
+    """In-app inbox entry (seller-live, won/outbid, order updates). Created
+    server-side at the event; mirrors the push sent to the user's devices."""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    body: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    data: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON string
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    user: Mapped["User"] = relationship("User", foreign_keys=[user_id])
 
 
 class PaymentMethod(Base):

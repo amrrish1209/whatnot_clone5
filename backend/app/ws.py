@@ -65,6 +65,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy import select, update
 
 from app.address import has_valid_shipping_address
+from app.notifications import add_notification
 from app.database import get_session_factory
 from app.events import feed_manager, product_payload
 from app.models import Bid, GiveawayEntry, Offer, Order, OrderStatus, PaymentMethod, Product, ProductStatus, Role, Stream, StreamStatus, User
@@ -275,6 +276,9 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
                 f"Bid must exceed the current price of {product.current_price} "
                 f"by at least {inc} (minimum bid {product.current_price + inc})"
             )
+        _prev_top = db.scalar(
+            select(Bid).where(Bid.product_id == product_id).order_by(Bid.amount.desc()).limit(1)
+        )
         # Atomic compare-and-swap: only moves the price UP.
         result = db.execute(
             update(Product)
@@ -300,6 +304,15 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
         )
         db.add(bid)
         db.flush()
+        if _prev_top is not None and _prev_top.user_id != user_id:
+            add_notification(
+                db,
+                user_id=_prev_top.user_id,
+                type="outbid",
+                title="You've been outbid",
+                body=f"Bid again to win it back — now at {amount}",
+                data={"stream_id": product.stream_id, "product_id": product_id},
+            )
         db.expire(product)
         order = None
         if product.buy_now_price is not None and amount >= product.buy_now_price:

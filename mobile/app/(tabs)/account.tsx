@@ -42,6 +42,7 @@ export default function AccountScreen() {
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'buyer' | 'seller'>('buyer');
   const [ageOk, setAgeOk] = useState(false);
+  const [referralCode, setReferralCode] = useState('');
   const [authError, setAuthError] = useState('');
   const [authNotice, setAuthNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -268,7 +269,7 @@ export default function AccountScreen() {
       try {
         if (mode === 'signup') {
           const idToken = await firebaseEmailSignup(email, password);
-          await exchangeFirebaseToken(idToken, { role, full_name: name.trim(), country: 'United Kingdom' });
+          await exchangeFirebaseToken(idToken, { role, full_name: name.trim(), country: 'United Kingdom', referral_code: referralCode.trim() });
           await firebaseSignOut();
           setMode('login');
           setPassword('');
@@ -302,7 +303,7 @@ export default function AccountScreen() {
           method: 'POST',
           body:
             mode === 'signup'
-              ? { email, username, full_name: name.trim(), password, role, country: 'United Kingdom' }
+              ? { email, username, full_name: name.trim(), password, role, country: 'United Kingdom', referral_code: referralCode.trim() }
               : { email, password },
         },
       );
@@ -331,6 +332,7 @@ export default function AccountScreen() {
       const data = await exchangeFirebaseToken(idToken, {
         role: mode === 'signup' ? role : 'buyer',
         full_name: mode === 'signup' ? name.trim() : '',
+        referral_code: mode === 'signup' ? referralCode.trim() : '',
       });
       if (mode === 'signup') {
         await googleSignOutAll();
@@ -520,6 +522,9 @@ export default function AccountScreen() {
             <Text style={styles.checkText}>I am at least 18 years old</Text>
           </Pressable>
         )}
+        {mode === 'signup' ? (
+          <TextInput style={styles.input} value={referralCode} onChangeText={setReferralCode} placeholder="Referral code (optional)" placeholderTextColor={C.muted} autoCapitalize="none" autoCorrect={false} />
+        ) : null}
         {/* Shown on both Sign up and Log in tabs. If the Google client ID
             env is not set yet, tapping shows a clear setup message. */}
         <Pressable style={styles.googleBtn} onPress={googleLogin} disabled={busy}>
@@ -691,6 +696,8 @@ export default function AccountScreen() {
         ))}
         <Text style={styles.muted}>Preferences are saved on this device.</Text>
       </Row>
+
+      <Row k="referrals" icon="🎁" title="Referrals & Rewards" sub="Invite friends, earn credits" onNav={() => router.push('/referrals' as Href)} />
 
       <Row k="controls" icon="👤⚙️" title="Account Controls">
         <Text style={styles.label}>Full name</Text>
