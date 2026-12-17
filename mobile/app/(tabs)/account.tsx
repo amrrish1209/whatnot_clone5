@@ -14,7 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import PaymentMethods from '../../lib/PaymentMethods';
 import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
-import { pushPermissionStatus, registerPushToken, syncExpoPushToken } from '../../lib/push';
+import { pushPermissionStatus, readPushWanted, registerPushToken, syncExpoPushToken, writePushWanted } from '../../lib/push';
 import {
   FIREBASE_CONFIGURED,
   exchangeFirebaseToken,
@@ -138,6 +138,8 @@ export default function AccountScreen() {
   const [pushMsg, setPushMsg] = useState('');
   const [pushBusy, setPushBusy] = useState(false);
   const [pushOptOut, setPushOptOut] = useState(false);
+  // Persisted ON/OFF choice (survives closing/reopening the app).
+  const [pushWanted, setPushWanted] = useState(false);
 
   const enablePush = async () => {
     if (!token) return;
@@ -146,8 +148,9 @@ export default function AccountScreen() {
     try {
       const r = await registerPushToken();
       if (r) {
-        try { await AsyncStorage.removeItem('expo-push-optout'); } catch { /* ignore */ }
+        await writePushWanted(true);
         setPushOptOut(false);
+        setPushWanted(true);
         try { await AsyncStorage.setItem('expo-push-token', r.token); } catch { /* ignore */ }
         await apiJson('/push/tokens', { method: 'POST', body: { token: r.token, platform: r.platform }, token }).catch(() => {});
         setPushState('granted');
@@ -174,8 +177,9 @@ export default function AccountScreen() {
     try {
       // App-level opt-out: Android cannot revoke the OS permission from
       // code, so remember the choice and stop re-registering the token.
-      try { await AsyncStorage.setItem('expo-push-optout', '1'); } catch { /* ignore */ }
+      await writePushWanted(false);
       setPushOptOut(true);
+      setPushWanted(false);
       const t = await AsyncStorage.getItem('expo-push-token').catch(() => null);
       if (t && token) {
         await apiJson('/push/tokens', { method: 'DELETE', body: { token: t }, token }).catch(() => {});
@@ -201,6 +205,15 @@ export default function AccountScreen() {
       } catch {
         // defaults stand
       }
+      // Restore the persisted push ON/OFF choice immediately (device-local,
+      // no network) so reopening the app never flips it back to off.
+      try {
+        setPushOptOut((await AsyncStorage.getItem('expo-push-optout').catch(() => null)) === '1');
+        setPushWanted(await readPushWanted());
+        setPushState(await pushPermissionStatus());
+      } catch {
+        // defaults stand
+      }
     })();
   }, []);
 
@@ -211,13 +224,18 @@ export default function AccountScreen() {
         setToken(t);
         setLoading(false);
         if (u && t) {
+          // Push state comes from device-local storage only — never gated
+          // on the /auth/me network call (a slow backend must not flip
+          // the toggle off after the app is reopened).
+          setPushOptOut((await AsyncStorage.getItem('expo-push-optout').catch(() => null)) === '1');
+          setPushWanted(await readPushWanted());
+          setPushState(await pushPermissionStatus());
+          void syncExpoPushToken(t);
           try {
             const me = await apiJson<User>('/auth/me', { token: t });
             setUser(me);
             setFullName(me.full_name || me.username);
             setCountry(me.country || 'United Kingdom');
-            setPushState(await pushPermissionStatus());
-            setPushOptOut((await AsyncStorage.getItem('expo-push-optout').catch(() => null)) === '1');
             try {
               const saved = await apiJson<{ address: Addr | null }>('/auth/shipping-address', { token: t });
               if (saved.address) {
@@ -228,7 +246,6 @@ export default function AccountScreen() {
             } catch {
               // keep device-local copy
             }
-            void syncExpoPushToken(t);
             try {
               const orders = await apiJson<OrderRaw[]>('/orders', { token: t });
               setBoughtCount(orders.filter((o) => o.buyer_id === me.id).length);
@@ -668,7 +685,7 @@ export default function AccountScreen() {
         {pushState === 'denied' ? (
           <Text style={styles.muted}>Notifications are blocked in your device settings — allow them for this app to turn alerts on.</Text>
         ) : null}
-        {pushState === 'granted' && !pushOptOut ? (
+        {pushState === 'granted' && !pushOptOut && pushWanted ? (
           <Pressable style={styles.primaryBtn} onPress={disablePush} disabled={pushBusy}>
             <Text style={styles.primaryText}>{pushBusy ? 'Turning off…' : 'Turn off on this device'}</Text>
           </Pressable>

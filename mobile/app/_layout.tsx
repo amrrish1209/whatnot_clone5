@@ -1,14 +1,32 @@
 import { useEffect } from 'react';
+import { AppState } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
-import { addPushListeners } from '../lib/push';
+import { loadSession } from '../lib/api';
+import { addPushListeners, syncExpoPushToken } from '../lib/push';
 
 export default function RootLayout() {
   const router = useRouter();
 
-  // Live-push taps deep-link straight into the seller's live room.
+  // Keep this device's push token registered on every app launch and
+  // foreground (only when the user turned push ON — syncExpoPushToken
+  // checks the persisted intent), so alerts arrive even after the app
+  // was closed and reopened, without visiting the Account tab.
   useEffect(() => {
+    const autoSync = () => {
+      loadSession()
+        .then(({ token }) => {
+          if (token) void syncExpoPushToken(token);
+        })
+        .catch(() => {});
+    };
+    autoSync();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') autoSync();
+    });
+
+    // Live-push taps deep-link straight into the seller's live room.
     const unsub = addPushListeners({
       onTapRoom: (streamId) => {
         try {
@@ -17,8 +35,12 @@ export default function RootLayout() {
           // navigation not ready yet — ignore
         }
       },
+      onTokenRefresh: () => autoSync(),
     });
-    return unsub;
+    return () => {
+      sub.remove();
+      unsub();
+    };
   }, [router]);
 
   return (
