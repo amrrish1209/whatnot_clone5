@@ -63,15 +63,31 @@ async function registerExpoTokenInternal(): Promise<string | null> {
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-function loadMessaging(): any | null {
+// @react-native-firebase/messaging v27 uses the modular API
+// (getMessaging()/getToken(messaging)/...); older versions used a legacy
+// default-function API (messaging().getToken()). Support both shapes.
+function loadMessagingModule(): any | null {
   if (Platform.OS === 'web') return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = require('@react-native-firebase/messaging');
-    return mod?.default || mod || null;
+    return require('@react-native-firebase/messaging');
   } catch {
     return null;
   }
+}
+
+function messagingInstance(mod: any): any | null {
+  try {
+    if (mod && typeof mod.getMessaging === 'function') return mod.getMessaging();
+    const fn = mod?.default || mod;
+    return typeof fn === 'function' ? fn() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isModularMessaging(mod: any): boolean {
+  return !!(mod && typeof mod.getMessaging === 'function');
 }
 
 /**
@@ -80,19 +96,21 @@ function loadMessaging(): any | null {
  * credentials involved — the backend sends via FCM HTTP v1.
  */
 async function registerFcmToken(): Promise<string | null> {
-  const messaging = loadMessaging();
-  if (!messaging || !Device.isDevice) {
+  const mod = loadMessagingModule();
+  const inst = mod ? messagingInstance(mod) : null;
+  if (!mod || !inst || !Device.isDevice) {
     try { await AsyncStorage.setItem('expo-fcm-error', 'messaging module unavailable'); } catch { /* ignore */ }
     return null;
   }
+  const modular = isModularMessaging(mod);
   try {
-    const status = await messaging().requestPermission();
+    const status = modular ? await mod.requestPermission(inst) : await inst.requestPermission();
     // AuthorizationStatus: DENIED=0, AUTHORIZED=1, PROVISIONAL=2, EPHEMERAL=3
     if (status !== 1 && status !== 2 && status !== 3) {
       try { await AsyncStorage.setItem('expo-fcm-error', `permission status=${status}`); } catch { /* ignore */ }
       return null;
     }
-    const token = await messaging().getToken();
+    const token = modular ? await mod.getToken(inst) : await inst.getToken();
     try { await AsyncStorage.removeItem('expo-fcm-error'); } catch { /* ignore */ }
     return token;
   } catch (e) {
@@ -155,25 +173,32 @@ export function addPushListeners(handlers: {
         if (streamId) handlers.onTapRoom?.(streamId);
       }),
     );
-    // Direct-FCM listeners (native builds using @react-native-firebase).
+    // Direct-FCM listeners (native builds using @react-native-firebase,
+    // modular v27 API with legacy fallback).
     try {
-      const messaging = loadMessaging();
-      if (messaging) {
-        const unsubMsg = messaging().onMessage(async (remoteMessage: any) => {
+      const mod = loadMessagingModule();
+      const inst = mod ? messagingInstance(mod) : null;
+      if (mod && inst) {
+        const modular = isModularMessaging(mod);
+        const onMsg = async (remoteMessage: any) => {
           handlers.onForeground?.(
             remoteMessage?.notification?.title || 'Seller is LIVE',
             remoteMessage?.notification?.body || '',
             (remoteMessage?.data || {}) as Record<string, unknown>,
           );
-        });
-        subs.push({ remove: () => unsubMsg() } as never);
-        const unsubOpen = messaging().onNotificationOpenedApp((remoteMessage: any) => {
+        };
+        const onOpen = (remoteMessage: any) => {
           const streamId = Number(remoteMessage?.data?.stream_id);
           if (streamId) handlers.onTapRoom?.(streamId);
-        });
+        };
+        const unsubMsg = modular ? mod.onMessage(inst, onMsg) : inst.onMessage(onMsg);
+        subs.push({ remove: () => unsubMsg() } as never);
+        const unsubOpen = modular
+          ? mod.onNotificationOpenedApp(inst, onOpen)
+          : inst.onNotificationOpenedApp(onOpen);
         subs.push({ remove: () => unsubOpen() } as never);
-        messaging()
-          .getInitialNotification()
+        const initialP = modular ? mod.getInitialNotification(inst) : inst.getInitialNotification();
+        Promise.resolve(initialP)
           .then((remoteMessage: any) => {
             const streamId = Number(remoteMessage?.data?.stream_id);
             if (streamId) handlers.onTapRoom?.(streamId);
