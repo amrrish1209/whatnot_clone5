@@ -17,7 +17,6 @@ import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } fr
 import { pushPermissionStatus, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 import {
   FIREBASE_CONFIGURED,
-  GOOGLE_WEB_CLIENT_ID,
   exchangeFirebaseToken,
   firebaseEmailLogin,
   firebaseEmailSignup,
@@ -180,6 +179,7 @@ export default function AccountScreen() {
           await exchangeFirebaseToken(idToken, { role, full_name: name.trim(), country: 'United Kingdom' });
           await firebaseSignOut();
           setMode('login');
+          setPassword('');
           setAuthNotice('Account created — now log in.');
           setBusy(false);
           return;
@@ -214,6 +214,14 @@ export default function AccountScreen() {
               : { email, password },
         },
       );
+      if (mode === 'signup') {
+        // Create-only signup: account exists now, but do not log in here —
+        // send the user to Log in to type their credentials.
+        setMode('login');
+        setPassword('');
+        setAuthNotice('Account created — now log in.');
+        return;
+      }
       await applySession(data);
     } catch (e) {
       setAuthError(e instanceof Error ? e.message : 'Could not sign in');
@@ -232,6 +240,26 @@ export default function AccountScreen() {
         role: mode === 'signup' ? role : 'buyer',
         full_name: mode === 'signup' ? name.trim() : '',
       });
+      if (mode === 'signup') {
+        // Create-only signup (same as email): account created, then send
+        // the user to Log in — they can log in by typing email/password
+        // or by tapping Continue with Google again there.
+        try {
+          const payload = JSON.parse(
+            (globalThis as { atob?: (s: string) => string }).atob?.(
+              idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'),
+            ) || '{}',
+          ) as { email?: string; name?: string };
+          if (payload.email) setEmail(payload.email);
+          if (payload.name && !name.trim()) setName(payload.name);
+        } catch {
+          // prefill is best-effort only
+        }
+        setMode('login');
+        setPassword('');
+        setAuthNotice('Account created — now log in with Google or email.');
+        return;
+      }
       await applySession(data);
     } catch (e) {
       setAuthError(firebaseErrorMessage(e));
@@ -364,11 +392,11 @@ export default function AccountScreen() {
             <Text style={styles.checkText}>I am at least 18 years old</Text>
           </Pressable>
         )}
-        {GOOGLE_WEB_CLIENT_ID ? (
-          <Pressable style={styles.googleBtn} onPress={googleLogin} disabled={busy}>
-            <Text style={styles.googleBtnText}>G  Continue with Google</Text>
-          </Pressable>
-        ) : null}
+        {/* Shown on both Sign up and Log in tabs. If the Google client ID
+            env is not set yet, tapping shows a clear setup message. */}
+        <Pressable style={styles.googleBtn} onPress={googleLogin} disabled={busy}>
+          <Text style={styles.googleBtnText}>G  Continue with Google</Text>
+        </Pressable>
         {authError ? <Text style={styles.error}>{authError}</Text> : null}
         {authNotice ? <Text style={styles.ok}>{authNotice}</Text> : null}
         <Pressable style={styles.primaryBtn} onPress={submitAuth} disabled={busy}>
