@@ -1,14 +1,17 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  GoogleAuthProvider,
   createUserWithEmailAndPassword,
   getAuth,
   initializeAuth,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   type Auth,
 } from 'firebase/auth';
 import * as AuthSession from 'expo-auth-session';
+import { Platform } from 'react-native';
 
 import { User, apiJson } from './api';
 
@@ -43,20 +46,26 @@ function ensureAuth(): Auth {
   if (!FIREBASE_CONFIGURED) throw new Error('Firebase is not configured');
   if (!app) app = getApps()[0] ?? initializeApp(config);
   if (!auth) {
-    try {
-      // The RN entry of firebase/auth exports getReactNativePersistence
-      // at runtime (the web types used by tsc don't declare it).
-      let persistence: unknown;
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const rnAuth = require('firebase/auth') as { getReactNativePersistence?: (s: typeof AsyncStorage) => unknown };
-        persistence = rnAuth.getReactNativePersistence?.(AsyncStorage);
-      } catch {
-        persistence = undefined;
-      }
-      auth = initializeAuth(app, persistence ? { persistence: persistence as never } : undefined);
-    } catch {
+    if (Platform.OS === 'web') {
+      // Web must use the standard web auth (default persistence) —
+      // RN persistence breaks popup sign-in (auth/argument-error).
       auth = getAuth(app);
+    } else {
+      try {
+        // The RN entry of firebase/auth exports getReactNativePersistence
+        // at runtime (the web types used by tsc don't declare it).
+        let persistence: unknown;
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const rnAuth = require('firebase/auth') as { getReactNativePersistence?: (s: typeof AsyncStorage) => unknown };
+          persistence = rnAuth.getReactNativePersistence?.(AsyncStorage);
+        } catch {
+          persistence = undefined;
+        }
+        auth = initializeAuth(app, persistence ? { persistence: persistence as never } : undefined);
+      } catch {
+        auth = getAuth(app);
+      }
     }
   }
   return auth;
@@ -99,6 +108,11 @@ export async function exchangeFirebaseToken(
  * Requires EXPO_PUBLIC_GOOGLE_CLIENT_ID (Web OAuth client).
  */
 export async function googleIdToken(): Promise<string> {
+  // Web: Firebase popup (no OAuth client ID needed — Firebase handles it).
+  if (Platform.OS === 'web' && FIREBASE_CONFIGURED) {
+    const cred = await signInWithPopup(ensureAuth(), new GoogleAuthProvider());
+    return cred.user.getIdToken();
+  }
   if (!GOOGLE_WEB_CLIENT_ID) throw new Error('Google sign-in is not configured yet.');
   const redirectUri = AuthSession.makeRedirectUri({ scheme: 'whatnotclone' });
   const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
