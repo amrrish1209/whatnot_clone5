@@ -1,3 +1,4 @@
+import json
 import re
 import secrets
 
@@ -5,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.address import parse_shipping_address, validate_shipping_address
 from app.database import get_db
 from app.firebase_auth import FirebaseNotConfiguredError, verify_firebase_id_token
 from app.google_auth import verify_google_credential
@@ -13,6 +15,7 @@ from app.schemas import (
     FirebaseLogin,
     GoogleLogin,
     PasswordChange,
+    ShippingAddressIn,
     TokenOut,
     UserLogin,
     UserOut,
@@ -243,6 +246,28 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 def me(current_user: User = Depends(get_current_user)):
     return current_user
+
+
+@router.get("/shipping-address")
+def get_shipping_address(current_user: User = Depends(get_current_user)):
+    """The buyer's saved delivery address (null when none saved yet)."""
+    return {"address": parse_shipping_address(current_user.shipping_address)}
+
+
+@router.put("/shipping-address")
+def put_shipping_address(
+    payload: ShippingAddressIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Save (replace) the buyer's delivery address after validation."""
+    try:
+        normalized = validate_shipping_address(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    current_user.shipping_address = json.dumps(normalized)
+    db.commit()
+    return {"address": normalized}
 
 
 @router.patch("/me", response_model=UserOut)

@@ -45,6 +45,17 @@ import LiveCamera from '../../lib/LiveKitStage';
 type ChatMsg = { user: string; text: string; sys?: boolean };
 type BidRow = { user: string; amount: string; userId?: number };
 
+function addressLooksValid(a: any): boolean {
+  if (!a || typeof a !== 'object') return false;
+  const line = String(a.line || '').trim();
+  const city = String(a.city || '').trim();
+  const state = String(a.state || '').trim();
+  const pin = String(a.postcode || '').trim();
+  if (!line || !city || !state || !pin) return false;
+  const country = String(a.country || '').trim();
+  return /india/i.test(country) || !country ? /^\d{6}$/.test(pin) : pin.length >= 3;
+}
+
 /** Auto-playing product video, fullscreen. */
 function LotVideo({ source }: { source: string }) {
   const player = useVideoPlayer(source, (p) => {
@@ -116,6 +127,7 @@ export default function RoomScreen() {
   const [simOn, setSimOn] = useState(false);
   const [simViewers, setSimViewers] = useState<number | null>(null);
   const [liveViewers, setLiveViewers] = useState<number | null>(null);
+  const [addrOk, setAddrOk] = useState<boolean | null>(null);
   const [flashPriceInput, setFlashPriceInput] = useState('');
   const [flashDurSel, setFlashDurSel] = useState(300);
   const [offerAmt, setOfferAmt] = useState('');
@@ -168,6 +180,28 @@ export default function RoomScreen() {
       const { user: me, token: tok } = await loadSession();
       setUser(me);
       setToken(tok);
+      // Delivery-address validity for the bid/buy gate (backend enforces too).
+      try {
+        let ok = false;
+        if (tok) {
+          const saved = await apiJson<{ address: any }>('/auth/shipping-address', { token: tok }).catch(() => null);
+          if (saved?.address) ok = addressLooksValid(saved.address);
+        }
+        if (!ok) {
+          const AS = (await import('@react-native-async-storage/async-storage')).default;
+          const raw = await AS.getItem('expo-shipping-address').catch(() => null);
+          if (raw) {
+            try {
+              ok = addressLooksValid(JSON.parse(raw));
+            } catch {
+              ok = false;
+            }
+          }
+        }
+        setAddrOk(ok);
+      } catch {
+        setAddrOk(false);
+      }
       const s = await apiJson<StreamRaw>(`/streams/${streamId}`);
       const ps = await apiJson<ProductRaw[]>(`/streams/${streamId}/products`);
       setStream(s);
@@ -654,6 +688,11 @@ export default function RoomScreen() {
       router.push('/account' as Href);
       return;
     }
+    if (addrOk === false) {
+      setNotice('Add a valid delivery address before buying');
+      router.push('/account' as Href);
+      return;
+    }
     try {
       await apiJson(`/products/${p.id}/buy-now`, { method: 'POST', token });
       setNotice('🎉 You bought this item — see Activity for your order.');
@@ -819,6 +858,12 @@ export default function RoomScreen() {
       (top.userId != null ? top.userId === user.id : top.user === (user.full_name || user.username));
     if (topIsMe) {
       setNotice("You're already the highest bidder");
+      return;
+    }
+    // Delivery address required before bidding (backend enforces too).
+    if (addrOk === false) {
+      setNotice('Add a valid delivery address before bidding');
+      router.push('/account' as Href);
       return;
     }
     const custom = Number(customBid);
