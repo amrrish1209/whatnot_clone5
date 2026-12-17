@@ -22,6 +22,55 @@ try {
   // Not supported in this runtime (e.g. Expo Go / web) — non-fatal.
 }
 
+// High-importance channel matching the backend FCM payload's channel_id,
+// so go-live alerts appear (heads-up) even when the app is closed.
+if (Platform.OS === 'android') {
+  try {
+    Notifications.setNotificationChannelAsync('default', {
+      name: 'Live alerts',
+      description: 'Seller-you-follow-is-live alerts',
+      importance: Notifications.AndroidImportance.HIGH,
+      sound: 'default',
+    }).catch(() => {});
+  } catch {
+    // channel API unavailable in this runtime — non-fatal
+  }
+}
+
+const OPT_OUT_KEY = 'expo-push-optout';
+const INTENT_KEY = 'expo-push-enabled';
+const TOKEN_KEY = 'expo-push-token';
+
+/**
+ * Whether the user has turned push ON on this device. Persisted across
+ * app restarts: ON stays ON when the app is closed/reopened. Users who
+ * enabled push before the intent flag existed have a saved token instead.
+ */
+export async function readPushWanted(): Promise<boolean> {
+  try {
+    if ((await AsyncStorage.getItem(OPT_OUT_KEY).catch(() => null)) === '1') return false;
+    if ((await AsyncStorage.getItem(INTENT_KEY).catch(() => null)) === '1') return true;
+    return !!(await AsyncStorage.getItem(TOKEN_KEY).catch(() => null));
+  } catch {
+    return false;
+  }
+}
+
+/** Persist the user's push choice (survives app close/reopen). */
+export async function writePushWanted(on: boolean): Promise<void> {
+  try {
+    if (on) {
+      await AsyncStorage.removeItem(OPT_OUT_KEY);
+      await AsyncStorage.setItem(INTENT_KEY, '1');
+    } else {
+      await AsyncStorage.removeItem(INTENT_KEY);
+      await AsyncStorage.setItem(OPT_OUT_KEY, '1');
+    }
+  } catch {
+    // storage unavailable — in-memory state still applies this session
+  }
+}
+
 /** Current OS notification permission on this device. */
 export async function pushPermissionStatus(): Promise<'granted' | 'denied' | 'undetermined' | 'unsupported'> {
   try {
@@ -138,15 +187,16 @@ export async function registerExpoPushToken(): Promise<string | null> {
 export async function syncExpoPushToken(apiToken: string | null): Promise<boolean> {
   if (!apiToken || !Device.isDevice) return false;
   try {
-    // User explicitly turned push off on this device — never re-register
-    // silently (OS permission may still be granted; Android apps cannot
-    // revoke it programmatically, so this flag is the app-level opt-out).
-    if ((await AsyncStorage.getItem('expo-push-optout').catch(() => null)) === '1') return false;
+    // Only (re-)register when the user has turned push ON on this device
+    // (persisted intent — see readPushWanted). Never register silently for
+    // users who turned it off or never turned it on.
+    if (!(await readPushWanted())) return false;
     const perm = await Notifications.getPermissionsAsync();
     if (perm.status !== 'granted') return false;
     const r = await registerPushToken();
     if (!r) return false;
     await apiJson('/push/tokens', { method: 'POST', body: { token: r.token, platform: r.platform }, token: apiToken });
+    try { await AsyncStorage.setItem(TOKEN_KEY, r.token); } catch { /* ignore */ }
     return true;
   } catch {
     return false;
@@ -157,6 +207,7 @@ export async function syncExpoPushToken(apiToken: string | null): Promise<boolea
 export function addPushListeners(handlers: {
   onForeground?: (title: string, body: string, data: Record<string, unknown>) => void;
   onTapRoom?: (streamId: number) => void;
+  onTokenRefresh?: (token: string) => void;
 }): () => void {
   const subs: { remove: () => void }[] = [];
   try {
@@ -197,6 +248,12 @@ export function addPushListeners(handlers: {
           ? mod.onNotificationOpenedApp(inst, onOpen)
           : inst.onNotificationOpenedApp(onOpen);
         subs.push({ remove: () => unsubOpen() } as never);
+        // FCM token rotation: re-register the fresh token with the backend.
+        const onRefresh = (newToken: string) => handlers.onTokenRefresh?.(newToken);
+        const unsubRefresh = modular
+          ? mod.onTokenRefresh(inst, onRefresh)
+          : (typeof inst.onTokenRefresh === 'function' ? inst.onTokenRefresh(onRefresh) : null);
+        if (unsubRefresh) subs.push({ remove: () => unsubRefresh() } as never);
         const initialP = modular ? mod.getInitialNotification(inst) : inst.getInitialNotification();
         Promise.resolve(initialP)
           .then((remoteMessage: any) => {

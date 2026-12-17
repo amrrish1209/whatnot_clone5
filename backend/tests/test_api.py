@@ -512,6 +512,36 @@ def test_expo_push_tokens_routed_via_expo_service(monkeypatch):
     assert result == {"sent": 1, "dead": ["ExpoPushToken[def]"], "configured": True}
 
 
+def test_fcm_payload_high_priority_default_channel(monkeypatch):
+    import app.push as pushmod
+
+    calls = []
+
+    class Resp:
+        status_code = 200
+        text = "{}"
+
+    def fake_post(url, json=None, headers=None, timeout=None, data=None):
+        calls.append({"url": url, "json": json})
+        return Resp()
+
+    monkeypatch.setattr(pushmod.httpx, "post", fake_post)
+    monkeypatch.setattr(pushmod, "_access_token", lambda: "test-access")
+    monkeypatch.setattr(pushmod.settings, "FIREBASE_SERVICE_ACCOUNT_EMAIL", "svc@example.iam.gserviceaccount.com")
+    monkeypatch.setattr(pushmod.settings, "FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY", "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----")
+    monkeypatch.setattr(pushmod.settings, "FIREBASE_PROJECT_ID", "whatnot-clone5")
+    result = pushmod.send_push_to_tokens(
+        ["fcm-token-1"], "Seller is LIVE", "Show started", data={"stream_id": 3}
+    )
+    assert result["sent"] == 1
+    msg = calls[0]["json"]["message"]
+    # Closed/killed app must still wake and display: HIGH priority + channel.
+    assert msg["android"]["priority"] == "HIGH"
+    assert msg["android"]["notification"]["channel_id"] == "default"
+    assert msg["notification"]["title"] == "Seller is LIVE"
+    assert msg["data"]["stream_id"] == "3"
+
+
 def test_admin_push_diagnostics(client):
     btok, buyer = register(client, "diag.buyer@example.com", "diagbuyer", "buyer")
     stok, seller = register(client, "diag.seller@example.com", "diagseller", "seller")
