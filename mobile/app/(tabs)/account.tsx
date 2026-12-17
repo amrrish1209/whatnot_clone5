@@ -241,6 +241,7 @@ export default function AccountScreen() {
         full_name: mode === 'signup' ? name.trim() : '',
       });
       if (mode === 'signup') {
+        await firebaseSignOut();
         // Create-only signup (same as email): account created, then send
         // the user to Log in — they can log in by typing email/password
         // or by tapping Continue with Google again there.
