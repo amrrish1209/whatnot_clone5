@@ -932,14 +932,14 @@ export default function RoomScreen() {
     (bids[0].userId != null ? bids[0].userId === user.id : bids[0].user === (user.full_name || user.username));
   const iWon = sold && lot?.status === 'sold' && topIsMe;
   const iAmWinning = !sold && !!lotIsLive && topIsMe;
-  const winBannerText = (() => {
-    if (!winBanner) return '';
-    const amt = winBanner.amount || products.find((p) => p.id === winBanner.productId)?.current_price || '';
-    if (!isOwner && user && winBanner.winnerId != null && winBanner.winnerId === user.id) {
-      return `🎉 You won for ${money(amt)}!`;
-    }
-    return `🎉 Sold to ${winBanner.winnerName ?? 'the high bidder'} for ${money(amt)}`;
-  })();
+  const winIsMe =
+    !isOwner && !!user && !!winBanner && winBanner.winnerId != null && winBanner.winnerId === user.id;
+  const winName = !winBanner ? '' : winIsMe ? 'You' : winBanner.winnerName ?? 'The high bidder';
+  const winInitial = (
+    !winBanner ? '?' : winIsMe ? user?.username || user?.full_name || 'Y' : winBanner.winnerName || '?'
+  )
+    .charAt(0)
+    .toUpperCase();
   const waitingHost = !lot || lot.status === 'queued';
   const sName = sellerNameOf(stream);
   const showStartLabel = stream.started_at
@@ -1043,7 +1043,11 @@ export default function RoomScreen() {
       {/* Winner announcement: seller sees buyer name, winning buyer sees "You won!" */}
       {winBanner ? (
         <View style={styles.winBanner} pointerEvents="none">
-          <Text style={styles.winBannerText} numberOfLines={2}>{winBannerText}</Text>
+          <View style={styles.winAvatar}>
+            <Text style={styles.winAvatarText}>{winInitial}</Text>
+          </View>
+          <Text style={styles.winName} numberOfLines={1}>{winName}</Text>
+          <Text style={styles.winTitle}>Won the auction!</Text>
         </View>
       ) : null}
 
@@ -1654,8 +1658,11 @@ const styles = StyleSheet.create({
   dockTimer: { color: '#ffffff', backgroundColor: 'rgba(255,255,255,0.16)', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, fontWeight: '900', fontSize: 14, overflow: 'hidden' },
   dockTimerUrgent: { color: '#ff5c5c' },
   dockSold: { color: '#ffe414', fontWeight: '800' },
-  winBanner: { position: 'absolute', top: '40%', right: 16, maxWidth: '75%', alignItems: 'flex-end' },
-  winBannerText: { backgroundColor: '#ffe414', color: '#111111', borderWidth: 1.5, borderColor: '#111111', borderRadius: 999, paddingHorizontal: 18, paddingVertical: 10, fontWeight: '900', fontSize: 15, textAlign: 'right', overflow: 'hidden' },
+  winBanner: { position: 'absolute', top: '28%', left: 0, right: 0, alignItems: 'center' },
+  winAvatar: { width: 88, height: 88, borderRadius: 44, backgroundColor: 'rgba(20,20,20,0.92)', borderWidth: 2, borderColor: 'rgba(255,255,255,0.85)', alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
+  winAvatarText: { color: '#ffffff', fontSize: 44, fontWeight: '800' },
+  winName: { color: '#ffe414', fontSize: 30, fontWeight: '900', textAlign: 'center', paddingHorizontal: 16, textShadowColor: 'rgba(0,0,0,0.55)', textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 },
+  winTitle: { color: '#ffffff', fontSize: 22, fontWeight: '800', marginTop: 2, textAlign: 'center', textShadowColor: 'rgba(0,0,0,0.55)', textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 },
   dockWaiting: { color: '#dddddd', fontWeight: '600' },
   dockRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
   bidBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 22, justifyContent: 'center', paddingVertical: 12 },
