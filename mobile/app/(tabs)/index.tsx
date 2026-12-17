@@ -225,7 +225,7 @@ export default function HomeScreen() {
             <View style={[styles.cover, { backgroundColor: colorFor(item.stream.id) }]}>
               <View style={[styles.livePill, ended && styles.livePillEnded]}>
                 <Text style={styles.livePillText}>
-                  {ended ? 'ENDED' : `Live • ${fmtViewers(item.stream.viewer_count || 128)}`}
+                  {ended ? 'ENDED' : `Live • ${fmtViewers(item.stream.viewer_count || 0)}`}
                 </Text>
               </View>
               {lot?.image_url ? (
