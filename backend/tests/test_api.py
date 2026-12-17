@@ -1562,3 +1562,70 @@ def test_shipping_address_required_to_bid(client, accounts):
     assert len(mine) == 1
     assert mine[0]["shipping_address"]["postcode"] == "560001"
     assert mine[0]["shipping_address"]["city"] == "Bengaluru"
+
+
+def test_notifications_inbox_and_referrals(client, accounts):
+    seller_token, seller = accounts["seller"]
+    buyer_token, _buyer = accounts["buyer"]
+
+    fol = client.post(f"/follows/{seller['id']}", headers=auth(buyer_token))
+    assert fol.status_code in (201, 409), fol.text
+
+    s = client.post("/streams", json={"title": "Notif Room", "category": "Sneakers"}, headers=auth(seller_token))
+    assert s.status_code == 201, s.text
+    sid = s.json()["id"]
+    p = client.post(
+        f"/streams/{sid}/products",
+        json={"title": "Notif Lot", "description": "x", "category": "Sneakers",
+              "condition": "New", "starting_price": "10"},
+        headers=auth(seller_token),
+    )
+    assert p.status_code == 201, p.text
+    pid = p.json()["id"]
+    lp = client.patch(f"/products/{pid}/status", json={"status": "live"}, headers=auth(seller_token))
+    assert lp.status_code == 200, lp.text
+    ls = client.patch(f"/streams/{sid}/status", json={"status": "live"}, headers=auth(seller_token))
+    assert ls.status_code == 200, ls.text
+
+    notifs = client.get("/notifications", headers=auth(buyer_token)).json()
+    live_n = [n for n in notifs if n["type"] == "seller_live" and n["data"] and n["data"].get("stream_id") == sid]
+    assert len(live_n) == 1, notifs[:3]
+
+    read = client.post(f"/notifications/{live_n[0]['id']}/read", headers=auth(buyer_token))
+    assert read.status_code == 200, read.text
+    after = client.get("/notifications", headers=auth(buyer_token)).json()
+    assert [n for n in after if n["id"] == live_n[0]["id"]][0]["is_read"] is True
+
+    bid = client.post(f"/products/{pid}/bids", json={"amount": "12"}, headers=auth(buyer_token))
+    assert bid.status_code == 201, bid.text
+    closed = client.post(f"/products/{pid}/close", headers=auth(seller_token))
+    assert closed.status_code == 200, closed.text
+
+    notifs = client.get("/notifications", headers=auth(buyer_token)).json()
+    won = [n for n in notifs if n["type"] == "auction_won" and n["data"] and n["data"].get("product_id") == pid]
+    assert len(won) == 1, notifs[:3]
+    seller_notifs = client.get("/notifications", headers=auth(seller_token)).json()
+    sold = [n for n in seller_notifs if n["type"] == "item_sold" and n["data"] and n["data"].get("product_id") == pid]
+    assert len(sold) == 1, seller_notifs[:3]
+
+    ra = client.post("/notifications/read-all", headers=auth(buyer_token))
+    assert ra.status_code == 200, ra.text
+    cnt = client.get("/notifications/unread-count", headers=auth(buyer_token)).json()
+    assert cnt["count"] == 0
+
+    me = client.get("/referrals/me", headers=auth(seller_token))
+    assert me.status_code == 200, me.text
+    code = me.json()["code"]
+    assert code and code in me.json()["invite_url"]
+
+    r = client.post("/auth/register", json={
+        "email": "refbuyer@test.com", "username": "refbuyer",
+        "full_name": "Ref Buyer", "password": "password123",
+        "role": "buyer", "country": "India", "referral_code": code,
+    })
+    assert r.status_code == 201, r.text
+
+    me2 = client.get("/referrals/me", headers=auth(seller_token)).json()
+    assert me2["invited_count"] >= 1
+    entry = [x for x in me2["referrals"] if x["username"] == "refbuyer"]
+    assert len(entry) == 1 and entry[0]["rewarded"] is False

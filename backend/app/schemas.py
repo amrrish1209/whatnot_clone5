@@ -17,6 +17,7 @@ class UserRegister(BaseModel):
     role: Role = Role.BUYER
     country: str = Field(default="", max_length=80)
     phone: str = Field(default="", max_length=30)
+    referral_code: str = Field(default="", max_length=80)
 
 
 class UserLogin(BaseModel):
@@ -27,6 +28,7 @@ class UserLogin(BaseModel):
 class GoogleLogin(BaseModel):
     credential: str  # Google ID token (JWT) from Identity Services
     role: Role = Role.BUYER  # only used when creating a new account
+    referral_code: str = Field(default="", max_length=80)
 
 
 class ShippingAddressIn(BaseModel):
@@ -45,6 +47,7 @@ class FirebaseLogin(BaseModel):
     full_name: str = Field(default="", max_length=120)
     country: str = Field(default="", max_length=80)
     phone: str = Field(default="", max_length=30)
+    referral_code: str = Field(default="", max_length=80)
 
 
 class UserUpdate(BaseModel):
@@ -312,6 +315,29 @@ class OrderOut(BaseModel):
     @field_validator("shipping_address", mode="before")
     @classmethod
     def _parse_shipping_address(cls, v):
+        if isinstance(v, str):
+            try:
+                parsed = json.loads(v)
+            except ValueError:
+                return None
+            return parsed if isinstance(parsed, dict) else None
+        return v
+
+
+class NotificationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    type: str
+    title: str
+    body: str
+    data: dict | None = None
+    is_read: bool
+    created_at: datetime
+
+    @field_validator("data", mode="before")
+    @classmethod
+    def _parse_data(cls, v):
         if isinstance(v, str):
             try:
                 parsed = json.loads(v)
