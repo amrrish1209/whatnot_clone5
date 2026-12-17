@@ -24,6 +24,7 @@
     },
     "android": {
       "package": "com.shopon",
+      "googleServicesFile": "./google-services.json",
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
@@ -47,7 +48,8 @@
       "expo-router",
       "expo-video",
       "expo-notifications",
-      "expo-image-picker"
+      "expo-image-picker",
+      "@react-native-google-signin/google-signin"
     ],
     "extra": {
       "router": {
