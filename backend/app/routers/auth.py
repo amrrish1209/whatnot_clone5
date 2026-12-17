@@ -188,6 +188,28 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
             detail="Firebase sign-in is not configured on the server",
         )
     except ValueError as exc:
+        # Fallback: raw Google ID token (native clients without Firebase
+        # config send Google tokens here) — verify via the Google path and
+        # link by google_sub, exactly like POST /auth/google.
+        try:
+            gclaims = verify_google_credential(payload.id_token)
+        except ValueError:
+            gclaims = None
+        if gclaims is not None:
+            guser = _find_or_create_social_user(
+                db,
+                uid_column="google_sub",
+                uid=str(gclaims["sub"]),
+                email=str(gclaims["email"]).strip().lower(),
+                full_name=payload.full_name.strip() or str(gclaims.get("name") or "").strip(),
+                role=payload.role,
+                conflict_detail="This email is linked to a different Google account",
+                country=payload.country,
+                phone=payload.phone,
+            )
+            if not guser.is_active:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
+            return TokenOut(access_token=create_access_token(guser), user=UserOut.model_validate(guser))
         reason = str(exc)
         detail = (
             f"Could not verify Firebase sign-in ({reason[:160]}) — try again"
