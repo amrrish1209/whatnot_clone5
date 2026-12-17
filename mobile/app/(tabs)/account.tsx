@@ -72,6 +72,7 @@ export default function AccountScreen() {
   const [pushState, setPushState] = useState<string>('');
   const [pushMsg, setPushMsg] = useState('');
   const [pushBusy, setPushBusy] = useState(false);
+  const [pushOptOut, setPushOptOut] = useState(false);
 
   const enablePush = async () => {
     if (!token) return;
@@ -80,6 +81,8 @@ export default function AccountScreen() {
     try {
       const r = await registerPushToken();
       if (r) {
+        try { await AsyncStorage.removeItem('expo-push-optout'); } catch { /* ignore */ }
+        setPushOptOut(false);
         try { await AsyncStorage.setItem('expo-push-token', r.token); } catch { /* ignore */ }
         await apiJson('/push/tokens', { method: 'POST', body: { token: r.token, platform: r.platform }, token }).catch(() => {});
         setPushState('granted');
@@ -104,6 +107,10 @@ export default function AccountScreen() {
   const disablePush = async () => {
     setPushBusy(true);
     try {
+      // App-level opt-out: Android cannot revoke the OS permission from
+      // code, so remember the choice and stop re-registering the token.
+      try { await AsyncStorage.setItem('expo-push-optout', '1'); } catch { /* ignore */ }
+      setPushOptOut(true);
       const t = await AsyncStorage.getItem('expo-push-token').catch(() => null);
       if (t && token) {
         await apiJson('/push/tokens', { method: 'DELETE', body: { token: t }, token }).catch(() => {});
@@ -141,6 +148,7 @@ export default function AccountScreen() {
             setFullName(me.full_name || me.username);
             setCountry(me.country || 'United Kingdom');
             setPushState(await pushPermissionStatus());
+            setPushOptOut((await AsyncStorage.getItem('expo-push-optout').catch(() => null)) === '1');
             void syncExpoPushToken(t);
             try {
               const orders = await apiJson<OrderRaw[]>('/orders', { token: t });
@@ -513,7 +521,7 @@ export default function AccountScreen() {
         {pushState === 'denied' ? (
           <Text style={styles.muted}>Notifications are blocked in your device settings — allow them for this app to turn alerts on.</Text>
         ) : null}
-        {pushState === 'granted' ? (
+        {pushState === 'granted' && !pushOptOut ? (
           <Pressable style={styles.primaryBtn} onPress={disablePush} disabled={pushBusy}>
             <Text style={styles.primaryText}>{pushBusy ? 'Turning off…' : 'Turn off on this device'}</Text>
           </Pressable>
