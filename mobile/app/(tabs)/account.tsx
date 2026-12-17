@@ -83,7 +83,12 @@ export default function AccountScreen() {
         try { await AsyncStorage.setItem('expo-push-token', r.token); } catch { /* ignore */ }
         await apiJson('/push/tokens', { method: 'POST', body: { token: r.token, platform: r.platform }, token }).catch(() => {});
         setPushState('granted');
-        setPushMsg('🔴 On — you will get a notification when a seller you follow goes live.');
+        const fcmErr = await AsyncStorage.getItem('expo-fcm-error').catch(() => null);
+        setPushMsg(
+          r.platform === 'fcm'
+            ? '🔴 On (Firebase) — you will get a notification when a seller you follow goes live.'
+            : `🔴 On (Expo fallback) — you will get a notification when a seller you follow goes live.${fcmErr ? ` FCM: ${fcmErr}` : ''}`,
+        );
       } else {
         const s = await pushPermissionStatus();
         setPushState(s);

@@ -2,6 +2,7 @@ import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { apiJson } from './api';
 
@@ -80,13 +81,24 @@ function loadMessaging(): any | null {
  */
 async function registerFcmToken(): Promise<string | null> {
   const messaging = loadMessaging();
-  if (!messaging || !Device.isDevice) return null;
+  if (!messaging || !Device.isDevice) {
+    try { await AsyncStorage.setItem('expo-fcm-error', 'messaging module unavailable'); } catch { /* ignore */ }
+    return null;
+  }
   try {
     const status = await messaging().requestPermission();
     // AuthorizationStatus: DENIED=0, AUTHORIZED=1, PROVISIONAL=2, EPHEMERAL=3
-    if (status !== 1 && status !== 2 && status !== 3) return null;
-    return await messaging().getToken();
-  } catch {
+    if (status !== 1 && status !== 2 && status !== 3) {
+      try { await AsyncStorage.setItem('expo-fcm-error', `permission status=${status}`); } catch { /* ignore */ }
+      return null;
+    }
+    const token = await messaging().getToken();
+    try { await AsyncStorage.removeItem('expo-fcm-error'); } catch { /* ignore */ }
+    return token;
+  } catch (e) {
+    try {
+      await AsyncStorage.setItem('expo-fcm-error', e instanceof Error ? e.message : String(e));
+    } catch { /* ignore */ }
     return null;
   }
 }
