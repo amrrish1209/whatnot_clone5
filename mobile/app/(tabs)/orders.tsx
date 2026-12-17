@@ -117,6 +117,13 @@ export default function OrdersScreen() {
                 {tab === 'bought' ? `from Seller #${o.seller_id}` : `to Buyer #${o.buyer_id}`} ·{' '}
                 {STATUS_LABEL[o.status] ?? o.status}
               </Text>
+              {o.shipping_address ? (
+                <Text style={styles.muted}>
+                  📦 {o.shipping_address.line}, {o.shipping_address.city}, {o.shipping_address.state} —{' '}
+                  {o.shipping_address.postcode}
+                  {o.shipping_address.phone ? ` · ${o.shipping_address.phone}` : ''}
+                </Text>
+              ) : null}
             </View>
             <Text style={styles.amount}>{money(o.amount)}</Text>
             {tab === 'bought' ? (

@@ -65,6 +65,17 @@ def register(client, email, username, role, password="password123"):
     body = r.json()
     assert body["token_type"] == "bearer"
     assert body["user"]["role"] == role
+    if role == "buyer":
+        # Buyers need a valid delivery address before bidding.
+        ra = client.put(
+            "/auth/shipping-address",
+            json={
+                "line": "1 MG Road", "city": "Bengaluru", "state": "Karnataka",
+                "postcode": "560001", "country": "India", "phone": "9876543210",
+            },
+            headers=auth(body["access_token"]),
+        )
+        assert ra.status_code == 200, ra.text
     return body["access_token"], body["user"]
 
 
@@ -1491,3 +1502,63 @@ def test_livekit_token_unknown_stream_404(client, accounts, monkeypatch):
     seller_token, _ = accounts["seller"]
     r = client.post("/streams/999999/livekit-token", headers=auth(seller_token))
     assert r.status_code == 404
+
+
+def test_shipping_address_required_to_bid(client, accounts):
+    seller_token, _seller = accounts["seller"]
+    # Fresh buyer WITHOUT a saved address (raw register bypasses the
+    # helper's auto-address) but WITH a payment method.
+    r = client.post("/auth/register", json={
+        "email": "noaddr-buyer@test.com", "username": "noaddrbuyer",
+        "full_name": "No Addr", "password": "password123",
+        "role": "buyer", "country": "India",
+    })
+    assert r.status_code == 201, r.text
+    tok = r.json()["access_token"]
+    pm = client.post("/payments/method", json={"payment_method_id": "pm_card_visa"}, headers=auth(tok))
+    assert pm.status_code == 201, pm.text
+
+    s = client.post("/streams", json={"title": "Addr Room", "category": "Sneakers"}, headers=auth(seller_token))
+    assert s.status_code == 201, s.text
+    p = client.post(
+        f"/streams/{s.json()['id']}/products",
+        json={"title": "Addr Lot", "description": "x", "category": "Sneakers",
+              "condition": "New", "starting_price": "10"},
+        headers=auth(seller_token),
+    )
+    assert p.status_code == 201, p.text
+    pid = p.json()["id"]
+    live = client.patch(f"/products/{pid}/status", json={"status": "live"}, headers=auth(seller_token))
+    assert live.status_code == 200, live.text
+
+    blocked = client.post(f"/products/{pid}/bids", json={"amount": "12"}, headers=auth(tok))
+    assert blocked.status_code == 400, blocked.text
+    assert "delivery address" in blocked.text
+
+    bad = client.put("/auth/shipping-address", json={
+        "line": "1 MG Road", "city": "Bengaluru", "state": "Karnataka",
+        "postcode": "123", "country": "India",
+    }, headers=auth(tok))
+    assert bad.status_code == 400, bad.text
+
+    ok = client.put("/auth/shipping-address", json={
+        "line": "1 MG Road", "city": "Bengaluru", "state": "Karnataka",
+        "postcode": "560001", "country": "India", "phone": "9876543210",
+    }, headers=auth(tok))
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["address"]["postcode"] == "560001"
+
+    got = client.get("/auth/shipping-address", headers=auth(tok))
+    assert got.status_code == 200, got.text
+    assert got.json()["address"]["city"] == "Bengaluru"
+
+    bid = client.post(f"/products/{pid}/bids", json={"amount": "12"}, headers=auth(tok))
+    assert bid.status_code == 201, bid.text
+
+    closed = client.post(f"/products/{pid}/close", headers=auth(seller_token))
+    assert closed.status_code == 200, closed.text
+    orders = client.get("/orders", headers=auth(tok)).json()
+    mine = [o for o in orders if o["product_id"] == pid]
+    assert len(mine) == 1
+    assert mine[0]["shipping_address"]["postcode"] == "560001"
+    assert mine[0]["shipping_address"]["city"] == "Bengaluru"

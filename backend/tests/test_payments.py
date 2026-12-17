@@ -55,7 +55,18 @@ def register(client, email, username, role):
         "email": email, "username": username, "full_name": username,
         "password": "password123", "role": role, "country": "United Kingdom"})
     assert r.status_code == 201, r.text
-    return r.json()["access_token"], r.json()["user"]
+    tok = r.json()["access_token"]
+    if role == "buyer":
+        ra = client.put(
+            "/auth/shipping-address",
+            json={
+                "line": "1 MG Road", "city": "Bengaluru", "state": "Karnataka",
+                "postcode": "560001", "country": "India", "phone": "9876543210",
+            },
+            headers=auth(tok),
+        )
+        assert ra.status_code == 200, ra.text
+    return tok, r.json()["user"]
 
 
 def auth(tok):

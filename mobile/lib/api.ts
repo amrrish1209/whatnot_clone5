@@ -96,6 +96,15 @@ export type OfferRaw = {
   username?: string | null;
 };
 
+export type ShippingAddress = {
+  line: string;
+  city: string;
+  state: string;
+  postcode: string;
+  country: string;
+  phone: string;
+};
+
 export type OrderRaw = {
   id: number;
   product_id: number;
@@ -106,6 +115,7 @@ export type OrderRaw = {
   status: string;
   payment_status?: string;
   payment_intent_id?: string | null;
+  shipping_address?: ShippingAddress | null;
 };
 
 export type PaymentMethodRaw = {
