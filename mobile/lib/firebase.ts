@@ -6,6 +6,7 @@ import {
   getAuth,
   initializeAuth,
   signInWithEmailAndPassword,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type Auth,
@@ -107,11 +108,59 @@ export async function exchangeFirebaseToken(
  * token to exchange at /auth/firebase (which links by uid/email).
  * Requires EXPO_PUBLIC_GOOGLE_CLIENT_ID (Web OAuth client).
  */
+const GOOGLE_FALLBACK_WEB_CLIENT_ID =
+  '34789583983-v2uns2u5hq1n3vh875839buplk9l9f4m.apps.googleusercontent.com';
+
+type GoogleSigninModule = {
+  configure: (o: { webClientId: string }) => void;
+  hasPlayServices: (o?: { showPlayServicesUpdateDialog?: boolean }) => Promise<boolean>;
+  signIn: () => Promise<{ data?: { idToken?: string | null } | null } & Record<string, unknown>>;
+  signOut: () => Promise<unknown>;
+};
+
+let googleConfigured = false;
+
+function loadGoogleSignin(): GoogleSigninModule | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return (require('@react-native-google-signin/google-signin') as { GoogleSignin: GoogleSigninModule }).GoogleSignin;
+  } catch {
+    return null;
+  }
+}
+
+/** Sign out of both the native Google session and Firebase Auth. */
+export async function googleSignOutAll(): Promise<void> {
+  try {
+    await loadGoogleSignin()?.signOut();
+  } catch {
+    // native module unavailable (web) — Firebase sign-out below covers it
+  }
+  await firebaseSignOut();
+}
+
 export async function googleIdToken(): Promise<string> {
   // Web: Firebase popup (no OAuth client ID needed — Firebase handles it).
   if (Platform.OS === 'web' && FIREBASE_CONFIGURED) {
     const cred = await signInWithPopup(ensureAuth(), new GoogleAuthProvider());
     return cred.user.getIdToken();
+  }
+  // Native (Android/iOS): GoogleSignin SDK -> Firebase credential.
+  const gs = loadGoogleSignin();
+  if (gs) {
+    if (!googleConfigured) {
+      gs.configure({ webClientId: GOOGLE_WEB_CLIENT_ID || GOOGLE_FALLBACK_WEB_CLIENT_ID });
+      googleConfigured = true;
+    }
+    await gs.hasPlayServices({ showPlayServicesUpdateDialog: true });
+    const resp = (await gs.signIn()) as { data?: { idToken?: string | null } | null; idToken?: string };
+    const googleToken = resp.data?.idToken || resp.idToken;
+    if (!googleToken) throw new Error('Google sign-in was cancelled.');
+    if (FIREBASE_CONFIGURED) {
+      const cred = await signInWithCredential(ensureAuth(), GoogleAuthProvider.credential(googleToken));
+      return cred.user.getIdToken();
+    }
+    return googleToken;
   }
   if (!GOOGLE_WEB_CLIENT_ID) throw new Error('Google sign-in is not configured yet.');
   const redirectUri = AuthSession.makeRedirectUri({ scheme: 'whatnotclone' });

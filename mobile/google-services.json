@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "34789583983",
+    "project_id": "whatnot-clone5",
+    "storage_bucket": "whatnot-clone5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:34789583983:android:7290698ab94222d006b19a",
+        "android_client_info": {
+          "package_name": "com.shopon"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "34789583983-v2uns2u5hq1n3vh875839buplk9l9f4m.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD9HdJOHyq79urt8RiRTsBiKi4l3aEJpXI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "34789583983-v2uns2u5hq1n3vh875839buplk9l9f4m.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
