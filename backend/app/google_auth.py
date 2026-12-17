@@ -35,18 +35,29 @@ def verify_google_credential(credential: str) -> dict:
     # Raises JwksError (a ValueError) with the exact fetch cause.
     signing_key = get_key_for_token(credential)
 
-    client_id = (settings.GOOGLE_CLIENT_ID or "").strip()
     decode_kwargs: dict = {
         "algorithms": ["RS256"],
         "issuer": GOOGLE_ISSUER,
-        "options": {"require": ["exp", "iat", "iss", "sub"]},
+        "options": {"require": ["exp", "iat", "iss", "sub"], "verify_aud": False},
     }
-    if client_id:
-        decode_kwargs["audience"] = client_id
     try:
         claims = jwt.decode(credential, signing_key, **decode_kwargs)
     except jwt.PyJWTError as exc:
         raise ValueError("Invalid Google credential") from exc
+    # Audience: accept the configured web client ID, any extra IDs from
+    # GOOGLE_CLIENT_IDS, and this Firebase project's web client (the one
+    # native Google Sign-In uses via google-services.json). Empty set =
+    # skip check (local dev only).
+    allowed_audiences = {
+        (settings.GOOGLE_CLIENT_ID or "").strip(),
+        "34789583983-v2uns2u5hq1n3vh875839buplk9l9f4m.apps.googleusercontent.com",
+    }
+    allowed_audiences.update(
+        x.strip() for x in (getattr(settings, "GOOGLE_CLIENT_IDS", "") or "").split(",") if x.strip()
+    )
+    allowed_audiences.discard("")
+    if allowed_audiences and claims.get("aud") not in allowed_audiences:
+        raise ValueError("Invalid Google credential")
 
     # email_verified may arrive as bool True or the string "true".
     email_verified = claims.get("email_verified")
