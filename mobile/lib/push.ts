@@ -120,6 +120,10 @@ export async function registerExpoPushToken(): Promise<string | null> {
 export async function syncExpoPushToken(apiToken: string | null): Promise<boolean> {
   if (!apiToken || !Device.isDevice) return false;
   try {
+    // User explicitly turned push off on this device — never re-register
+    // silently (OS permission may still be granted; Android apps cannot
+    // revoke it programmatically, so this flag is the app-level opt-out).
+    if ((await AsyncStorage.getItem('expo-push-optout').catch(() => null)) === '1') return false;
     const perm = await Notifications.getPermissionsAsync();
     if (perm.status !== 'granted') return false;
     const r = await registerPushToken();
