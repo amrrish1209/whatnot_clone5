@@ -1,6 +1,7 @@
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 
 import { apiJson } from './api';
 
@@ -39,7 +40,7 @@ export async function pushPermissionStatus(): Promise<'granted' | 'denied' | 'un
  * development builds; in Expo Go, push tokens are unavailable on
  * SDK 53+ — the same code path runs unchanged in EAS builds.
  */
-export async function registerExpoPushToken(): Promise<string | null> {
+async function registerExpoTokenInternal(): Promise<string | null> {
   try {
     if (!Device.isDevice) return null;
     const existing = await Notifications.getPermissionsAsync();
@@ -60,15 +61,58 @@ export async function registerExpoPushToken(): Promise<string | null> {
   }
 }
 
-/** Register (or re-register) this device's Expo token with the backend. */
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function loadMessaging(): any | null {
+  if (Platform.OS === 'web') return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@react-native-firebase/messaging');
+    return mod?.default || mod || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Direct Firebase (FCM) token via @react-native-firebase/messaging.
+ * This is the Studio/Android path: no Expo Push service or EAS
+ * credentials involved — the backend sends via FCM HTTP v1.
+ */
+async function registerFcmToken(): Promise<string | null> {
+  const messaging = loadMessaging();
+  if (!messaging || !Device.isDevice) return null;
+  try {
+    const status = await messaging().requestPermission();
+    // AuthorizationStatus: DENIED=0, AUTHORIZED=1, PROVISIONAL=2, EPHEMERAL=3
+    if (status !== 1 && status !== 2 && status !== 3) return null;
+    return await messaging().getToken();
+  } catch {
+    return null;
+  }
+}
+
+/** Preferred registration: FCM token first, Expo token as fallback. */
+export async function registerPushToken(): Promise<{ token: string; platform: 'fcm' | 'expo' } | null> {
+  const fcm = await registerFcmToken().catch(() => null);
+  if (fcm) return { token: fcm, platform: 'fcm' };
+  const expo = await registerExpoTokenInternal().catch(() => null);
+  return expo ? { token: expo, platform: 'expo' } : null;
+}
+
+export async function registerExpoPushToken(): Promise<string | null> {
+  const r = await registerPushToken();
+  return r?.token ?? null;
+}
+
+/** Register (or re-register) this device's push token with the backend. */
 export async function syncExpoPushToken(apiToken: string | null): Promise<boolean> {
   if (!apiToken || !Device.isDevice) return false;
   try {
     const perm = await Notifications.getPermissionsAsync();
     if (perm.status !== 'granted') return false;
-    const t = await registerExpoPushToken();
-    if (!t) return false;
-    await apiJson('/push/tokens', { method: 'POST', body: { token: t, platform: 'expo' }, token: apiToken });
+    const r = await registerPushToken();
+    if (!r) return false;
+    await apiJson('/push/tokens', { method: 'POST', body: { token: r.token, platform: r.platform }, token: apiToken });
     return true;
   } catch {
     return false;
@@ -95,6 +139,34 @@ export function addPushListeners(handlers: {
         if (streamId) handlers.onTapRoom?.(streamId);
       }),
     );
+    // Direct-FCM listeners (native builds using @react-native-firebase).
+    try {
+      const messaging = loadMessaging();
+      if (messaging) {
+        const unsubMsg = messaging().onMessage(async (remoteMessage: any) => {
+          handlers.onForeground?.(
+            remoteMessage?.notification?.title || 'Seller is LIVE',
+            remoteMessage?.notification?.body || '',
+            (remoteMessage?.data || {}) as Record<string, unknown>,
+          );
+        });
+        subs.push({ remove: () => unsubMsg() } as never);
+        const unsubOpen = messaging().onNotificationOpenedApp((remoteMessage: any) => {
+          const streamId = Number(remoteMessage?.data?.stream_id);
+          if (streamId) handlers.onTapRoom?.(streamId);
+        });
+        subs.push({ remove: () => unsubOpen() } as never);
+        messaging()
+          .getInitialNotification()
+          .then((remoteMessage: any) => {
+            const streamId = Number(remoteMessage?.data?.stream_id);
+            if (streamId) handlers.onTapRoom?.(streamId);
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // messaging unavailable — Expo listeners above still cover Expo tokens
+    }
   } catch {
     // Notifications unavailable in this runtime.
   }
