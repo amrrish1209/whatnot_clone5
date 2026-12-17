@@ -64,6 +64,7 @@ from decimal import Decimal, InvalidOperation
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy import select, update
 
+from app.address import has_valid_shipping_address
 from app.database import get_session_factory
 from app.events import feed_manager, product_payload
 from app.models import Bid, GiveawayEntry, Offer, Order, OrderStatus, PaymentMethod, Product, ProductStatus, Role, Stream, StreamStatus, User
@@ -265,6 +266,9 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
             raise BidRejected(
                 "Save a payment method before bidding (POST /payments/method)"
             )
+        bidder = db.get(User, user_id)
+        if not has_valid_shipping_address(bidder):
+            raise BidRejected("Add a valid delivery address before bidding")
         inc = effective_increment(product)
         if amount < product.current_price + inc:
             raise BidRejected(

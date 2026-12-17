@@ -1,7 +1,8 @@
+import json
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.models import OrderStatus, ProductStatus, Role, StreamStatus
 
@@ -26,6 +27,15 @@ class UserLogin(BaseModel):
 class GoogleLogin(BaseModel):
     credential: str  # Google ID token (JWT) from Identity Services
     role: Role = Role.BUYER  # only used when creating a new account
+
+
+class ShippingAddressIn(BaseModel):
+    line: str = Field(max_length=300)
+    city: str = Field(max_length=120)
+    state: str = Field(max_length=120)
+    postcode: str = Field(max_length=20)
+    country: str = Field(default="India", max_length=80)
+    phone: str = Field(default="", max_length=30)
 
 
 class FirebaseLogin(BaseModel):
@@ -296,7 +306,19 @@ class OrderOut(BaseModel):
     payment_error: str = ""
     payment_method_id: int | None = None
     paid_at: datetime | None
+    shipping_address: dict | None = None
     created_at: datetime
+
+    @field_validator("shipping_address", mode="before")
+    @classmethod
+    def _parse_shipping_address(cls, v):
+        if isinstance(v, str):
+            try:
+                parsed = json.loads(v)
+            except ValueError:
+                return None
+            return parsed if isinstance(parsed, dict) else None
+        return v
 
 
 # ---------------------------------------------------------------- payments

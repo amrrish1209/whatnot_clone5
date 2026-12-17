@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -26,7 +26,7 @@ import {
   googleSignOutAll,
 } from '../../lib/firebase';
 
-type Addr = { line: string; city: string; postcode: string; country: string };
+type Addr = { line: string; city: string; state: string; postcode: string; country: string; phone: string };
 type NotifPrefs = { win: boolean; outbid: boolean; giveaway: boolean; reminders: boolean };
 
 export default function AccountScreen() {
@@ -60,8 +60,72 @@ export default function AccountScreen() {
 
   // rows state
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const [addr, setAddr] = useState<Addr>({ line: '', city: '', postcode: '', country: 'United Kingdom' });
+  const [addr, setAddr] = useState<Addr>({ line: '', city: '', state: '', postcode: '', country: 'India', phone: '' });
   const [addrMsg, setAddrMsg] = useState('');
+  const [addrErr, setAddrErr] = useState('');
+  const [addrSuggestions, setAddrSuggestions] = useState<Array<{ label: string; line: string; city: string; state: string; postcode: string; country: string }>>([]);
+  const pickedLineRef = useRef('');
+  const pinFetchedRef = useRef('');
+
+  // Photon (OpenStreetMap) street-level autocomplete as the user types.
+  useEffect(() => {
+    const q = addr.line.trim();
+    if (q.length < 4 || q === pickedLineRef.current) {
+      setAddrSuggestions([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lang=en`);
+        const j = await r.json();
+        const feats = Array.isArray(j?.features) ? j.features : [];
+        setAddrSuggestions(
+          feats
+            .map((f: any) => {
+              const p = f?.properties || {};
+              const line = [p.housenumber, p.street || p.name].filter(Boolean).join(' ') || p.name || '';
+              const city = p.city || p.town || p.village || '';
+              return {
+                label: [line, city, p.state, p.postcode].filter(Boolean).join(', '),
+                line,
+                city,
+                state: p.state || '',
+                postcode: p.postcode || '',
+                country: p.country || '',
+              };
+            })
+            .filter((s: any) => s.label),
+        );
+      } catch {
+        setAddrSuggestions([]);
+      }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [addr.line]);
+
+  // India Post PIN lookup: 6-digit PIN auto-fills City/State.
+  useEffect(() => {
+    const pin = addr.postcode.trim();
+    if (!/^\d{6}$/.test(pin) || pinFetchedRef.current === pin) return;
+    pinFetchedRef.current = pin;
+    (async () => {
+      try {
+        const r = await fetch(`https://api.postalpincode.in/pincode/${pin}`);
+        const j = await r.json();
+        const office = Array.isArray(j?.[0]?.PostOffice) ? j[0].PostOffice[0] : null;
+        if (office) {
+          setAddr((prev) => ({
+            ...prev,
+            city: office.District || prev.city,
+            state: office.State || prev.state,
+            country: 'India',
+          }));
+        }
+      } catch {
+        // manual entry stands
+      }
+    })();
+  }, [addr.postcode]);
   const [notif, setNotif] = useState<NotifPrefs>({ win: true, outbid: true, giveaway: true, reminders: false });
   const [boughtCount, setBoughtCount] = useState(0);
   const [soldCount, setSoldCount] = useState(0);
@@ -127,7 +191,11 @@ export default function AccountScreen() {
     (async () => {
       try {
         const [a, n] = await AsyncStorage.multiGet(['expo-shipping-address', 'expo-notif-prefs']);
-        if (a[1]) setAddr({ line: '', city: '', postcode: '', country: 'United Kingdom', ...(JSON.parse(a[1]) as Partial<Addr>) });
+        if (a[1]) {
+          const merged: Addr = { line: '', city: '', state: '', postcode: '', country: 'India', phone: '', ...(JSON.parse(a[1]) as Partial<Addr>) };
+          pickedLineRef.current = merged.line;
+          setAddr(merged);
+        }
         if (n[1]) setNotif({ win: true, outbid: true, giveaway: true, reminders: false, ...(JSON.parse(n[1]) as Partial<NotifPrefs>) });
       } catch {
         // defaults stand
@@ -149,6 +217,16 @@ export default function AccountScreen() {
             setCountry(me.country || 'United Kingdom');
             setPushState(await pushPermissionStatus());
             setPushOptOut((await AsyncStorage.getItem('expo-push-optout').catch(() => null)) === '1');
+            try {
+              const saved = await apiJson<{ address: Addr | null }>('/auth/shipping-address', { token: t });
+              if (saved.address) {
+                const merged: Addr = { line: '', city: '', state: '', postcode: '', country: 'India', phone: '', ...(saved.address as Partial<Addr>) };
+                pickedLineRef.current = merged.line;
+                setAddr(merged);
+              }
+            } catch {
+              // keep device-local copy
+            }
             void syncExpoPushToken(t);
             try {
               const orders = await apiJson<OrderRaw[]>('/orders', { token: t });
@@ -322,12 +400,47 @@ export default function AccountScreen() {
   };
 
   const saveAddress = async () => {
-    try {
-      await AsyncStorage.setItem('expo-shipping-address', JSON.stringify(addr));
-      setAddrMsg('Address saved on this device.');
-    } catch {
-      setAddrMsg('Could not save address.');
+    setAddrErr('');
+    setAddrMsg('');
+    const pin = addr.postcode.trim();
+    const isIndia = !addr.country.trim() || /india/i.test(addr.country);
+    if (!addr.line.trim() || !addr.city.trim() || !addr.state.trim() || !pin) {
+      setAddrErr('Please fill street address, city, state and PIN code.');
+      return;
     }
+    if (isIndia && !/^\d{6}$/.test(pin)) {
+      setAddrErr('Enter a valid 6-digit Indian PIN code.');
+      return;
+    }
+    const phoneDigits = addr.phone.replace(/\D/g, '');
+    if (addr.phone.trim() && !(phoneDigits.length === 10 || (phoneDigits.length === 12 && phoneDigits.startsWith('91')))) {
+      setAddrErr('Enter a valid 10-digit phone number.');
+      return;
+    }
+    const normalized: Addr = {
+      line: addr.line.trim(),
+      city: addr.city.trim(),
+      state: addr.state.trim(),
+      postcode: pin,
+      country: addr.country.trim() || 'India',
+      phone: phoneDigits.length === 12 && phoneDigits.startsWith('91') ? phoneDigits.slice(2) : phoneDigits,
+    };
+    setAddr(normalized);
+    try {
+      await AsyncStorage.setItem('expo-shipping-address', JSON.stringify(normalized));
+    } catch {
+      // device copy is best-effort; backend save below is authoritative
+    }
+    if (token) {
+      try {
+        await apiJson('/auth/shipping-address', { method: 'PUT', body: normalized, token });
+        setAddrMsg('Address saved — sellers can ship to this address.');
+        return;
+      } catch {
+        // fall through to device-only saved message
+      }
+    }
+    setAddrMsg('Address saved on this device.');
   };
 
   const toggleNotif = async (k: keyof NotifPrefs) => {
@@ -498,13 +611,42 @@ export default function AccountScreen() {
 
       <Row k="payship" icon="💳" title="Payments & Shipping">
         <PaymentMethods token={token} />
-        <Text style={styles.label}>Delivery address (saved on this device)</Text>
-        <TextInput style={styles.input} value={addr.line} onChangeText={(v) => setAddr({ ...addr, line: v })} placeholder="Street address" placeholderTextColor={C.muted} />
+        <Text style={styles.label}>Delivery address</Text>
+        <TextInput style={styles.input} value={addr.line} onChangeText={(v) => setAddr({ ...addr, line: v })} placeholder="Street address (start typing for suggestions)" placeholderTextColor={C.muted} autoCorrect={false} />
+        {addrSuggestions.length > 0 ? (
+          <View style={styles.addrSugWrap}>
+            {addrSuggestions.map((s, i) => (
+              <Pressable
+                key={`${s.label}-${i}`}
+                style={styles.addrSugItem}
+                onPress={() => {
+                  pickedLineRef.current = s.line;
+                  setAddrSuggestions([]);
+                  setAddr((prev) => ({
+                    ...prev,
+                    line: s.line,
+                    city: s.city || prev.city,
+                    state: s.state || prev.state,
+                    postcode: s.postcode || prev.postcode,
+                    country: s.country || prev.country,
+                  }));
+                }}
+              >
+                <Text style={styles.addrSugText}>📍 {s.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
         <View style={styles.row2}>
           <TextInput style={[styles.input, { flex: 1 }]} value={addr.city} onChangeText={(v) => setAddr({ ...addr, city: v })} placeholder="City" placeholderTextColor={C.muted} />
-          <TextInput style={[styles.input, { width: 120 }]} value={addr.postcode} onChangeText={(v) => setAddr({ ...addr, postcode: v })} placeholder="Postcode" placeholderTextColor={C.muted} autoCapitalize="characters" />
+          <TextInput style={[styles.input, { flex: 1 }]} value={addr.state} onChangeText={(v) => setAddr({ ...addr, state: v })} placeholder="State" placeholderTextColor={C.muted} />
+        </View>
+        <View style={styles.row2}>
+          <TextInput style={[styles.input, { width: 130 }]} value={addr.postcode} onChangeText={(v) => setAddr({ ...addr, postcode: v.replace(/[^\dA-Za-z ]/g, '') })} placeholder="PIN code" placeholderTextColor={C.muted} autoCapitalize="characters" keyboardType="number-pad" />
+          <TextInput style={[styles.input, { flex: 1 }]} value={addr.phone} onChangeText={(v) => setAddr({ ...addr, phone: v })} placeholder="Phone (10-digit)" placeholderTextColor={C.muted} keyboardType="phone-pad" />
         </View>
         <TextInput style={styles.input} value={addr.country} onChangeText={(v) => setAddr({ ...addr, country: v })} placeholder="Country" placeholderTextColor={C.muted} />
+        {addrErr ? <Text style={styles.error}>{addrErr}</Text> : null}
         {addrMsg ? <Text style={styles.ok}>{addrMsg}</Text> : null}
         <Pressable style={styles.primaryBtn} onPress={saveAddress}>
           <Text style={styles.primaryText}>Save address</Text>
@@ -635,6 +777,9 @@ const styles = StyleSheet.create({
   checkText: { color: '#111111', fontWeight: '600' },
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9 },
   ok: { color: C.green, fontWeight: '700', marginTop: 8 },
+  addrSugWrap: { borderWidth: 1, borderColor: C.border, borderRadius: 12, overflow: 'hidden', marginBottom: 8 },
+  addrSugItem: { paddingHorizontal: 12, paddingVertical: 10, backgroundColor: '#ffffff', borderBottomWidth: 1, borderBottomColor: C.border },
+  addrSugText: { color: C.text, fontSize: 14 },
   primaryBtn: { backgroundColor: '#111111', borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 10 },
   primaryText: { color: '#fff', fontWeight: '800', fontSize: 16 },
   muted: { color: C.muted, lineHeight: 20 },

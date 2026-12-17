@@ -22,6 +22,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -102,6 +103,9 @@ class User(Base):
     firebase_uid: Mapped[str | None] = mapped_column(
         String(255), nullable=True, unique=True, index=True
     )
+    # Saved delivery address as a JSON string (see app/address.py);
+    # required before bidding so won orders can actually ship.
+    shipping_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
@@ -358,6 +362,9 @@ class Order(Base):
         ForeignKey("payment_methods.id", ondelete="SET NULL"), nullable=True
     )
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Delivery-address snapshot (JSON string) copied from the buyer at win
+    # time so the seller can ship even if the buyer later edits their profile.
+    shipping_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

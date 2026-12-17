@@ -44,6 +44,7 @@ from app.imagegen import (
     find_sample_image,
     product_image_url,
 )
+from app.address import has_valid_shipping_address
 from app.payments import charge_winner, has_payment_method
 from app.routers.media import UPLOAD_DIR
 from app.security import get_current_user, require_role
@@ -78,6 +79,7 @@ def _close_product(db: Session, product: Product) -> Order | None:
     amount = winning_bid.amount
     if product.buy_now_price is not None and amount > product.buy_now_price:
         amount = product.buy_now_price  # Buy Now caps the winning price
+    _buyer = db.get(User, winning_bid.user_id)
     order = Order(
         product_id=product.id,
         stream_id=product.stream_id,
@@ -86,6 +88,7 @@ def _close_product(db: Session, product: Product) -> Order | None:
         bid_id=winning_bid.id,
         amount=amount,
         status=OrderStatus.PENDING_PAYMENT,
+        shipping_address=_buyer.shipping_address if _buyer is not None else None,
     )
     db.add(order)
     return order
@@ -445,6 +448,11 @@ def place_bid(
             status_code=402,
             detail="Save a payment method before bidding (POST /payments/method)",
         )
+    if not has_valid_shipping_address(bidder):
+        raise HTTPException(
+            status_code=400,
+            detail="Add a valid delivery address before bidding",
+        )
     pre_bid_ok = bool(getattr(product, "allow_pre_bids", False)) and product.status in (
         ProductStatus.QUEUED,
         ProductStatus.PINNED,
@@ -583,6 +591,11 @@ def buy_now_fixed_price(
             status_code=402,
             detail="Save a payment method before buying (POST /payments/method)",
         )
+    if not has_valid_shipping_address(buyer):
+        raise HTTPException(
+            status_code=400,
+            detail="Add a valid delivery address before buying",
+        )
     if product.stock <= 0 or product.status == ProductStatus.SOLD:
         raise HTTPException(status_code=409, detail="This item is out of stock")
     stream = db.get(Stream, product.stream_id)
@@ -600,6 +613,7 @@ def buy_now_fixed_price(
         bid_id=None,
         amount=active_flash_price(product) or product.buy_now_price,
         status=OrderStatus.PENDING_PAYMENT,
+        shipping_address=buyer.shipping_address,
     )
     db.add(order)
     db.commit()

@@ -63,9 +63,18 @@ def accounts(client):
     st, seller = register(client, "ws-seller@test.com", "wsseller", "seller")
     b1t, buyer1 = register(client, "ws-buyer1@test.com", "wsbuyer1", "buyer")
     b2t, buyer2 = register(client, "ws-buyer2@test.com", "wsbuyer2", "buyer")
-    for tok in (b1t, b2t):  # payment method required before bidding
+    for tok in (b1t, b2t):  # payment method + delivery address required before bidding
         r = client.post("/payments/method", json={"payment_method_id": "pm_card_visa"}, headers={"Authorization": f"Bearer {tok}"})
         assert r.status_code == 201, r.text
+        ra = client.put(
+            "/auth/shipping-address",
+            json={
+                "line": "1 MG Road", "city": "Bengaluru", "state": "Karnataka",
+                "postcode": "560001", "country": "India", "phone": "9876543210",
+            },
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert ra.status_code == 200, ra.text
     return {"seller": (st, seller), "buyer1": (b1t, buyer1), "buyer2": (b2t, buyer2)}
 
 
@@ -341,7 +350,10 @@ def test_place_bid_atomic_concurrent_threads(tmp_path):
     bidder_ids = []
     for i in range(4):
         u = User(email=f"race-b{i}@test.com", username=f"raceb{i}", full_name="B",
-                 hashed_password="x", role="buyer")
+                 hashed_password="x", role="buyer",
+                 shipping_address='{"line": "1 MG Road", "city": "Bengaluru", '
+                                  '"state": "Karnataka", "postcode": "560001", '
+                                  '"country": "India", "phone": "9876543210"}')
         db.add(u); db.commit(); db.refresh(u)
         bidder_ids.append(u.id)
         db.add(PaymentMethod(user_id=u.id, provider="stripe_fake",
