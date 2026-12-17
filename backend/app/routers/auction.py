@@ -45,6 +45,7 @@ from app.imagegen import (
     product_image_url,
 )
 from app.address import has_valid_shipping_address
+from app.notifications import add_notification
 from app.payments import charge_winner, has_payment_method
 from app.routers.media import UPLOAD_DIR
 from app.security import get_current_user, require_role
@@ -91,6 +92,23 @@ def _close_product(db: Session, product: Product) -> Order | None:
         shipping_address=_buyer.shipping_address if _buyer is not None else None,
     )
     db.add(order)
+    db.flush()
+    add_notification(
+        db,
+        user_id=winning_bid.user_id,
+        type="auction_won",
+        title="🎉 You won the auction!",
+        body=f"You won {product.title} for {amount}",
+        data={"stream_id": product.stream_id, "product_id": product.id, "order_id": order.id},
+    )
+    add_notification(
+        db,
+        user_id=product.seller_id,
+        type="item_sold",
+        title="Your item sold 🎉",
+        body=f"{(_buyer.username if _buyer is not None else 'A buyer')} won {product.title} for {amount}",
+        data={"stream_id": product.stream_id, "product_id": product.id, "order_id": order.id},
+    )
     return order
 
 
@@ -481,6 +499,9 @@ def place_bid(
             ends = ends.replace(tzinfo=_timezone.utc)
         if utcnow() >= ends:
             raise HTTPException(status_code=409, detail="Auction has ended")
+    _prev_top = db.scalars(
+        select(Bid).where(Bid.product_id == product.id).order_by(Bid.amount.desc()).limit(1)
+    ).first()
     bid = Bid(
         product_id=product.id,
         stream_id=product.stream_id,
@@ -490,6 +511,15 @@ def place_bid(
     db.add(bid)
     product.current_price = payload.amount
     db.flush()  # make the bid visible to the Buy Now close query below
+    if _prev_top is not None and _prev_top.user_id != bidder.id:
+        add_notification(
+            db,
+            user_id=_prev_top.user_id,
+            type="outbid",
+            title="You've been outbid",
+            body=f"{product.title} is now at {payload.amount} — bid again to win it back",
+            data={"stream_id": product.stream_id, "product_id": product.id},
+        )
     order = None
     if product.buy_now_price is not None and payload.amount >= product.buy_now_price:
         order = _close_product(db, product)  # winning bid is this bid (highest amount)
@@ -700,6 +730,21 @@ def update_order_status(
     order.status = payload.status
     if payload.status == OrderStatus.PAID:
         order.paid_at = utcnow()
+    _order_notes = {
+        OrderStatus.PAID: ("Payment received 💰", f"Buyer paid {order.amount} for product #{order.product_id}"),
+        OrderStatus.SHIPPED: ("Your order shipped 📦", f"Product #{order.product_id} is on its way"),
+        OrderStatus.DELIVERED: ("Order delivered ✅", f"Product #{order.product_id} was marked delivered"),
+    }
+    if payload.status in _order_notes:
+        _t, _b = _order_notes[payload.status]
+        add_notification(
+            db,
+            user_id=order.seller_id if is_buyer else order.buyer_id,
+            type=f"order_{payload.status.value}",
+            title=_t,
+            body=_b,
+            data={"order_id": order.id, "stream_id": order.stream_id, "product_id": order.product_id},
+        )
     db.commit()
     db.refresh(order)
     return order

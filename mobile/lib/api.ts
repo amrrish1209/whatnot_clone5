@@ -105,6 +105,16 @@ export type ShippingAddress = {
   phone: string;
 };
 
+export type NotificationRaw = {
+  id: number;
+  type: string;
+  title: string;
+  body: string;
+  data: Record<string, unknown> | null;
+  is_read: boolean;
+  created_at: string;
+};
+
 export type OrderRaw = {
   id: number;
   product_id: number;

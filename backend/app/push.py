@@ -14,6 +14,7 @@ import httpx
 import jwt as pyjwt
 
 from app.config import settings
+from app.notifications import add_notification
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +177,19 @@ def notify_followers_live(stream_id: int) -> None:
             return
         seller = db.get(User, stream.seller_id)
         seller_name = (seller.full_name or seller.username) if seller else "A seller you follow"
+        follower_ids = db.scalars(
+            select(Follow.follower_id).where(Follow.seller_id == stream.seller_id)
+        ).all()
+        for uid in dict.fromkeys(follower_ids):
+            add_notification(
+                db,
+                user_id=uid,
+                type="seller_live",
+                title=f"{seller_name} is LIVE 🔴",
+                body=f"{stream.title} just started — tap to watch",
+                data={"stream_id": stream.id, "seller_id": stream.seller_id},
+            )
+        db.commit()
         tokens = db.scalars(
             select(PushToken.token)
             .join(Follow, Follow.follower_id == PushToken.user_id)
