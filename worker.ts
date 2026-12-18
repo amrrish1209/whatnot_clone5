@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Frontend + API proxy worker.
  *
  * The static PWA (./dist) is served from Workers assets. API paths are
@@ -45,7 +45,7 @@ const ISO3_COUNTRY: Record<string, string> = {
   BHR: "Bahrain",
   BHS: "Bahamas",
   BIH: "Bosnia & Herzegovina",
-  BLM: "St. Barthélemy",
+  BLM: "St. BarthÃ©lemy",
   BLR: "Belarus",
   BLZ: "Belize",
   BMU: "Bermuda",
@@ -224,7 +224,7 @@ const ISO3_COUNTRY: Record<string, string> = {
   SPM: "St. Pierre & Miquelon",
   SRB: "Serbia",
   SSD: "South Sudan",
-  STP: "São Tomé & Príncipe",
+  STP: "SÃ£o TomÃ© & PrÃ­ncipe",
   SUR: "Suriname",
   SVK: "Slovakia",
   SVN: "Slovenia",
@@ -318,7 +318,7 @@ function geoPlace(opts: {
 type GeoDebug = { photon: string[]; nominatim: string[]; arcgis: string[]; google: string[] };
 
 // Bump when the search pipeline/ranking changes so stale edge caches are skipped.
-const GEO_SEARCH_VERSION = 'v4';
+const GEO_SEARCH_VERSION = 'v5';
 const GEO_ARCGIS_BASE = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer';
 
 function geoQ(base: string, params: Record<string, string>): string {
@@ -912,6 +912,8 @@ function geoPublic(row: any) {
     state: row.state,
     postcode: row.postcode,
     country: row.country,
+    src: row._src || '',
+    type: row._type || '',
   };
 }
 
@@ -1232,9 +1234,19 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
         score: Math.round(geoScore(r, q) * 1000) / 1000,
       })),
     };
+  // If the Google provider failed (rate-limited etc.), the response is
+  // "degraded": it may still be useful from other providers, but the caller
+  // (backend) must fetch Google rows itself and re-rank the merged set.
+  const googleOk = dbg.google.some((s: any) => typeof s === 'string' && s.startsWith('page='));
+  const degraded = !googleOk;
   const resp = Response.json(body, {
-    // Only cache successful non-empty responses; empty ones should be retried.
-    headers: { 'Cache-Control': results.length > 0 ? 'public, max-age=21600' : 'no-store' },
+    // Empty responses are retried; degraded ones are cached briefly since the
+    // backend re-merges fresh Google rows anyway.
+    headers: {
+      'Cache-Control':
+        results.length === 0 ? 'no-store' : degraded ? 'public, max-age=1800' : 'public, max-age=21600',
+      ...(degraded ? { 'X-Geo-Degraded': '1' } : {}),
+    },
   });
   if (cache && results.length > 0 && !debug) {
     const put = cache.put(cacheKey, resp.clone()).catch(() => {});
@@ -1253,6 +1265,39 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
   return resp;
 }
 
+// Re-rank a caller-provided set of rows (used when the backend fetched
+// Google rows directly because the worker's own Google provider failed).
+// Rows must carry the public fields plus `src`/`type` (as emitted by
+// geoPublic), so the same geoScore/geoDedupeKey rules apply.
+function geoInternalFromPublic(r: any, i: number): any {
+  const row: any = { ...r };
+  if (!row._src) row._src = String(r.src || 'photon');
+  if (!row._type) row._type = String(r.type || '');
+  if (row._src === 'google') {
+    row._googleIdx = i;
+    if (!['PointAddress', 'Subaddress', 'StreetAddress', 'StreetName', 'Locality', 'PostalLoc', 'Postal', 'Zone'].includes(String(row._type))) {
+      row._type = row.line2 ? 'PointAddress' : 'Locality';
+    }
+  }
+  if (!row.key) row.key = `merged-${i}`;
+  return row;
+}
+
+async function handleGeoMerge(request: Request): Promise<Response> {
+  let body: any;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ results: [] });
+  }
+  const q = String((body && body.q) || '').trim().replace(/\s+/g, ' ');
+  const rows = Array.isArray(body?.rows) ? body.rows : [];
+  if (q.length < 2) return Response.json({ results: [] });
+  const internal = rows.map((r: any, i: number) => geoInternalFromPublic(r, i));
+  const selected = geoRankRows(internal, q);
+  return Response.json({ results: selected.map(geoPublic) });
+}
+
 export default {
   async fetch(request: Request, env: { ASSETS: Fetcher }, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -1260,6 +1305,9 @@ export default {
     // Render backend; mobile never talks to geocoder hosts directly).
     if (url.pathname === '/geo/search') {
       return handleGeoSearch(url, ctx);
+    }
+    if (url.pathname === '/geo/merge') {
+      return handleGeoMerge(request);
     }
     const isApi =
       url.pathname.startsWith('/api/') ||
@@ -1282,7 +1330,7 @@ export default {
         return await fetch(target, init);
       } catch {
         return Response.json(
-          { detail: 'Backend is waking up or unreachable — try again in a few seconds.' },
+          { detail: 'Backend is waking up or unreachable â€” try again in a few seconds.' },
           { status: 502 },
         );
       }
