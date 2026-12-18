@@ -120,7 +120,7 @@ export default function CategoriesScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 16 }]}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 16 }]} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
       {/* Same top row as Home: search + chat/bell/gift, no page title. */}
       <View style={styles.searchRow}>
         <View style={styles.searchBox}>
