@@ -235,7 +235,7 @@ def search_addresses(q: str = Query(default="", max_length=200)):
     query = q.strip()
     if len(query) < 2:
         return {"results": []}
-    cache_key = f"v3:{query.lower()}"
+    cache_key = f"v4:{query.lower()}"
     cached = _cache_get(cache_key)
     if cached is not None:
         return {"results": cached}
