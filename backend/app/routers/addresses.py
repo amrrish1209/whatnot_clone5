@@ -8,6 +8,7 @@ snapshot logic continue to work without changes.
 import json
 import logging
 import os
+import time
 import urllib.parse
 import urllib.request
 
@@ -63,7 +64,7 @@ def _worker_results(q: str) -> list[dict]:
 def _get_json(url: str, timeout: float = 8.0):
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": _USER_AGENT, "Accept": "application/json"},
+        headers={"User-Agent": _USER_AGENT, "Accept": "application/json", "Accept-Language": "en"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "replace"))
@@ -159,7 +160,14 @@ def _photon_results(q: str) -> list[dict]:
 def _nominatim_results(q: str) -> list[dict]:
     """Fallback geocoder: OSM Nominatim (accepts a proper User-Agent)."""
     url = "https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(
-        {"q": q, "format": "jsonv2", "addressdetails": 1, "limit": 8}
+        {
+            "q": q,
+            "format": "jsonv2",
+            "addressdetails": 1,
+            "namedetails": 1,
+            "accept-language": "en",
+            "limit": 8,
+        }
     )
     data = _get_json(url)
     out: list[dict] = []
@@ -167,27 +175,56 @@ def _nominatim_results(q: str) -> list[dict]:
         if not isinstance(item, dict):
             continue
         a = item.get("address") or {}
-        name = str(item.get("name") or "").strip()
-        road = _first(a.get("road"), a.get("pedestrian"), a.get("path"), a.get("footway"))
+        nd = item.get("namedetails") or {}
+        name = str(nd.get("name:en") or item.get("name") or "").strip()
+        road = _first(nd.get("road:en"), a.get("road"), a.get("pedestrian"), a.get("path"), a.get("footway"))
         if not name and not road:
             # Fall back to the first component of display_name.
             name = str(item.get("display_name") or "").split(",")[0].strip()
         city = _first(a.get("city"), a.get("town"), a.get("village"), a.get("municipality"), a.get("hamlet"))
-        state = _first(a.get("state"), a.get("region"), a.get("county"))
+        state = _first(nd.get("state:en"), a.get("state"), a.get("region"), a.get("county"))
+        house = str(a.get("house_number") or "").strip()
+        use_house = bool(house) and bool(road)
         place = _build_place(
             key=f"n{i}-{item.get('place_id', i)}",
             name=name,
-            street=road,
-            housenumber=str(a.get("house_number") or "").strip(),
+            street=road if use_house else (name or road),
+            housenumber=house if use_house else "",
             city=city,
             state=state,
             postcode=str(a.get("postcode") or "").strip(),
-            country=str(a.get("country") or "").strip(),
+            country=_first(nd.get("country:en"), a.get("country")),
             extras=[str(a.get("suburb") or ""), str(a.get("neighbourhood") or ""), str(a.get("city_district") or ""), str(a.get("county") or "")],
         )
         if place:
             out.append(place)
     return out
+
+
+# Small in-process cache for geocoder results (queries are typed character by
+# character and users retry the same searches). Bounded to avoid growth.
+_SEARCH_TTL_S = 1800.0
+_SEARCH_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_SEARCH_CACHE_MAX = 400
+
+
+def _cache_get(key: str) -> list[dict] | None:
+    hit = _SEARCH_CACHE.get(key)
+    if not hit:
+        return None
+    at, rows = hit
+    if time.monotonic() - at > _SEARCH_TTL_S:
+        _SEARCH_CACHE.pop(key, None)
+        return None
+    return [dict(r) for r in rows]
+
+
+def _cache_put(key: str, rows: list[dict]) -> None:
+    if len(_SEARCH_CACHE) >= _SEARCH_CACHE_MAX:
+        # Drop the oldest quarter (insertion order ≈ age in modern Python).
+        for old in list(_SEARCH_CACHE.keys())[: _SEARCH_CACHE_MAX // 4]:
+            _SEARCH_CACHE.pop(old, None)
+    _SEARCH_CACHE[key] = (time.monotonic(), [dict(r) for r in rows])
 
 
 @router.get("/search")
@@ -198,6 +235,10 @@ def search_addresses(q: str = Query(default="", max_length=200)):
     query = q.strip()
     if len(query) < 2:
         return {"results": []}
+    cache_key = query.lower()
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return {"results": cached}
     results: list[dict] = []
     for name, fn in (
         ("geo-proxy", _worker_results),
@@ -211,6 +252,8 @@ def search_addresses(q: str = Query(default="", max_length=200)):
             results = []
         if results:
             break
+    if results:
+        _cache_put(cache_key, results)
     return {"results": results}
 
 
