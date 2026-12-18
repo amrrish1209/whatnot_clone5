@@ -560,6 +560,30 @@ class Follow(Base):
     )
 
 
+class UserAddress(Base):
+    """One saved address in a user's address book (delivery / return)."""
+
+    __tablename__ = "user_addresses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    line1: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    line2: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    city: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    state: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    postcode: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    country: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    phone: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    is_default_shipping: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_return_address: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class PushToken(Base):
     """One FCM device token per (user, device/browser) for web push."""
 

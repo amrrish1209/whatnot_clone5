@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import Base, engine, get_session_factory
-from app.routers import admin, auction, auth, livekit, media, messages, notifications, payments, referrals, social, streams
+from app.routers import addresses, admin, auction, auth, livekit, media, messages, notifications, payments, referrals, social, streams
 from app.routers.media import UPLOAD_DIR
 from app.ws import router as ws_router
 
@@ -85,6 +85,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(addresses.router)
 app.include_router(admin.router)
 app.include_router(streams.router)
 app.include_router(livekit.router)

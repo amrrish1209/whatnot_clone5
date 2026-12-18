@@ -119,8 +119,11 @@ export default function OrdersScreen() {
               </Text>
               {o.shipping_address ? (
                 <Text style={styles.muted}>
-                  📦 {o.shipping_address.line}, {o.shipping_address.city}, {o.shipping_address.state} —{' '}
-                  {o.shipping_address.postcode}
+                  📦 {o.shipping_address.full_name ? `${o.shipping_address.full_name}, ` : ''}
+                  {o.shipping_address.line}
+                  {o.shipping_address.line2 ? `, ${o.shipping_address.line2}` : ''},{' '}
+                  {o.shipping_address.city}, {o.shipping_address.state} — {o.shipping_address.postcode},{' '}
+                  {o.shipping_address.country}
                   {o.shipping_address.phone ? ` · ${o.shipping_address.phone}` : ''}
                 </Text>
               ) : null}
