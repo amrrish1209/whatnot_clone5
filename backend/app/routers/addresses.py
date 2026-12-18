@@ -69,6 +69,7 @@ def _worker_results(q: str) -> list[dict]:
                 "country": str(r.get("country") or "").strip(),
                 "src": str(r.get("src") or "").strip(),
                 "type": str(r.get("type") or "").strip(),
+                "landmark": 1 if r.get("landmark") else 0,
             }
         )
     return out
