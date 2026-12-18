@@ -17,6 +17,7 @@ import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } fr
 import { pushPermissionStatus, readPushWanted, registerPushToken, syncExpoPushToken, writePushWanted } from '../../lib/push';
 import {
   FIREBASE_CONFIGURED,
+  backendAccountExists,
   exchangeFirebaseToken,
   firebaseEmailLogin,
   firebaseEmailSignup,
@@ -237,8 +238,22 @@ export default function AccountScreen() {
     if (FIREBASE_CONFIGURED) {
       try {
         if (mode === 'signup') {
+          // Create-only sign-up: check our own account book first (covers
+          // accounts created through Google or before Firebase), then create
+          // the Firebase account and sign straight back out.
+          if (await backendAccountExists(email)) {
+            setAuthError('An account with this email already exists — please log in instead.');
+            setBusy(false);
+            return;
+          }
           const idToken = await firebaseEmailSignup(email, password);
-          await exchangeFirebaseToken(idToken, { role, full_name: name.trim(), country: 'United Kingdom', referral_code: referralCode.trim() });
+          await exchangeFirebaseToken(idToken, {
+            role,
+            full_name: name.trim(),
+            country: 'United Kingdom',
+            referral_code: referralCode.trim(),
+            create_only: true,
+          });
           await firebaseSignOut();
           setMode('login');
           setPassword('');
@@ -298,13 +313,20 @@ export default function AccountScreen() {
     setBusy(true);
     try {
       const idToken = await googleIdToken();
-      const data = await exchangeFirebaseToken(idToken, {
-        role: mode === 'signup' ? role : 'buyer',
-        full_name: mode === 'signup' ? name.trim() : '',
-        referral_code: mode === 'signup' ? referralCode.trim() : '',
-      });
       if (mode === 'signup') {
-        await googleSignOutAll();
+        // Create-only sign-up: the backend links/creates the account with
+        // create_only so an existing account returns 409 ("already exists").
+        // Always sign back out of Google/Firebase afterwards.
+        try {
+          await exchangeFirebaseToken(idToken, {
+            role,
+            full_name: name.trim(),
+            referral_code: referralCode.trim(),
+            create_only: true,
+          });
+        } finally {
+          await googleSignOutAll();
+        }
         // Create-only signup (same as email): account created, then send
         // the user to Log in — they can log in by typing email/password
         // or by tapping Continue with Google again there.
@@ -324,6 +346,7 @@ export default function AccountScreen() {
         setAuthNotice('Account created — now log in with Google or email.');
         return;
       }
+      const data = await exchangeFirebaseToken(idToken, { role: 'buyer', full_name: '', referral_code: '' });
       await applySession(data);
     } catch (e) {
       setAuthError(firebaseErrorMessage(e));

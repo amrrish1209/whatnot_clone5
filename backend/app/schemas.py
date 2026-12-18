@@ -29,6 +29,11 @@ class GoogleLogin(BaseModel):
     credential: str  # Google ID token (JWT) from Identity Services
     role: Role = Role.BUYER  # only used when creating a new account
     referral_code: str = Field(default="", max_length=80)
+    create_only: bool = False  # sign-up intent: 409 if the account already exists
+
+
+class EmailCheckIn(BaseModel):
+    email: EmailStr
 
 
 class ShippingAddressIn(BaseModel):
@@ -55,6 +60,7 @@ class FirebaseLogin(BaseModel):
     country: str = Field(default="", max_length=80)
     phone: str = Field(default="", max_length=30)
     referral_code: str = Field(default="", max_length=80)
+    create_only: bool = False  # sign-up intent: 409 if the account already exists
 
 
 class UserUpdate(BaseModel):
