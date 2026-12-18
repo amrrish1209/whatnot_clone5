@@ -10,7 +10,7 @@ from app.address import parse_shipping_address, validate_shipping_address
 from app.database import get_db
 from app.firebase_auth import FirebaseNotConfiguredError, verify_firebase_id_token
 from app.google_auth import verify_google_credential
-from app.models import Role, User
+from app.models import Role, User, UserAddress
 from app.routers.referrals import resolve_inviter_id
 from app.schemas import (
     FirebaseLogin,
@@ -272,7 +272,35 @@ def put_shipping_address(
         normalized = validate_shipping_address(payload.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if not normalized["full_name"]:
+        normalized["full_name"] = (current_user.full_name or current_user.username or "Customer")[:120]
     current_user.shipping_address = json.dumps(normalized)
+    # Keep the address book in sync: update the default shipping entry when
+    # this endpoint is used (e.g. from the live-room gate), or create one.
+    row = db.scalar(
+        select(UserAddress)
+        .where(UserAddress.user_id == current_user.id, UserAddress.is_default_shipping.is_(True))
+        .order_by(UserAddress.id.asc())
+    )
+    if row is None:
+        row = db.scalar(
+            select(UserAddress)
+            .where(UserAddress.user_id == current_user.id)
+            .order_by(UserAddress.id.asc())
+        )
+    if row is None:
+        row = UserAddress(user_id=current_user.id, is_default_shipping=True, is_return_address=False)
+        db.add(row)
+    else:
+        row.is_default_shipping = True
+    row.full_name = normalized["full_name"]
+    row.line1 = normalized["line"]
+    row.line2 = normalized["line2"]
+    row.city = normalized["city"]
+    row.state = normalized["state"]
+    row.postcode = normalized["postcode"]
+    row.country = normalized["country"]
+    row.phone = normalized["phone"]
     db.commit()
     return {"address": normalized}
 

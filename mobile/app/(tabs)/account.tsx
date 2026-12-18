@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -26,7 +26,6 @@ import {
   googleSignOutAll,
 } from '../../lib/firebase';
 
-type Addr = { line: string; city: string; state: string; postcode: string; country: string; phone: string };
 type NotifPrefs = { win: boolean; outbid: boolean; giveaway: boolean; reminders: boolean };
 
 function Row({
@@ -95,72 +94,6 @@ export default function AccountScreen() {
 
   // rows state
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const [addr, setAddr] = useState<Addr>({ line: '', city: '', state: '', postcode: '', country: 'India', phone: '' });
-  const [addrMsg, setAddrMsg] = useState('');
-  const [addrErr, setAddrErr] = useState('');
-  const [addrSuggestions, setAddrSuggestions] = useState<Array<{ label: string; line: string; city: string; state: string; postcode: string; country: string }>>([]);
-  const pickedLineRef = useRef('');
-  const pinFetchedRef = useRef('');
-
-  // Photon (OpenStreetMap) street-level autocomplete as the user types.
-  useEffect(() => {
-    const q = addr.line.trim();
-    if (q.length < 4 || q === pickedLineRef.current) {
-      setAddrSuggestions([]);
-      return;
-    }
-    const t = setTimeout(async () => {
-      try {
-        const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lang=en`);
-        const j = await r.json();
-        const feats = Array.isArray(j?.features) ? j.features : [];
-        setAddrSuggestions(
-          feats
-            .map((f: any) => {
-              const p = f?.properties || {};
-              const line = [p.housenumber, p.street || p.name].filter(Boolean).join(' ') || p.name || '';
-              const city = p.city || p.town || p.village || '';
-              return {
-                label: [line, city, p.state, p.postcode].filter(Boolean).join(', '),
-                line,
-                city,
-                state: p.state || '',
-                postcode: p.postcode || '',
-                country: p.country || '',
-              };
-            })
-            .filter((s: any) => s.label),
-        );
-      } catch {
-        setAddrSuggestions([]);
-      }
-    }, 350);
-    return () => clearTimeout(t);
-  }, [addr.line]);
-
-  // India Post PIN lookup: 6-digit PIN auto-fills City/State.
-  useEffect(() => {
-    const pin = addr.postcode.trim();
-    if (!/^\d{6}$/.test(pin) || pinFetchedRef.current === pin) return;
-    pinFetchedRef.current = pin;
-    (async () => {
-      try {
-        const r = await fetch(`https://api.postalpincode.in/pincode/${pin}`);
-        const j = await r.json();
-        const office = Array.isArray(j?.[0]?.PostOffice) ? j[0].PostOffice[0] : null;
-        if (office) {
-          setAddr((prev) => ({
-            ...prev,
-            city: office.District || prev.city,
-            state: office.State || prev.state,
-            country: 'India',
-          }));
-        }
-      } catch {
-        // manual entry stands
-      }
-    })();
-  }, [addr.postcode]);
   const [notif, setNotif] = useState<NotifPrefs>({ win: true, outbid: true, giveaway: true, reminders: false });
   const [boughtCount, setBoughtCount] = useState(0);
   const [soldCount, setSoldCount] = useState(0);
@@ -229,13 +162,8 @@ export default function AccountScreen() {
   useEffect(() => {
     (async () => {
       try {
-        const [a, n] = await AsyncStorage.multiGet(['expo-shipping-address', 'expo-notif-prefs']);
-        if (a[1]) {
-          const merged: Addr = { line: '', city: '', state: '', postcode: '', country: 'India', phone: '', ...(JSON.parse(a[1]) as Partial<Addr>) };
-          pickedLineRef.current = merged.line;
-          setAddr(merged);
-        }
-        if (n[1]) setNotif({ win: true, outbid: true, giveaway: true, reminders: false, ...(JSON.parse(n[1]) as Partial<NotifPrefs>) });
+        const n = await AsyncStorage.getItem('expo-notif-prefs');
+        if (n) setNotif({ win: true, outbid: true, giveaway: true, reminders: false, ...(JSON.parse(n) as Partial<NotifPrefs>) });
       } catch {
         // defaults stand
       }
@@ -270,16 +198,6 @@ export default function AccountScreen() {
             setUser(me);
             setFullName(me.full_name || me.username);
             setCountry(me.country || 'United Kingdom');
-            try {
-              const saved = await apiJson<{ address: Addr | null }>('/auth/shipping-address', { token: t });
-              if (saved.address) {
-                const merged: Addr = { line: '', city: '', state: '', postcode: '', country: 'India', phone: '', ...(saved.address as Partial<Addr>) };
-                pickedLineRef.current = merged.line;
-                setAddr(merged);
-              }
-            } catch {
-              // keep device-local copy
-            }
             try {
               const orders = await apiJson<OrderRaw[]>('/orders', { token: t });
               setBoughtCount(orders.filter((o) => o.buyer_id === me.id).length);
@@ -452,50 +370,6 @@ export default function AccountScreen() {
     }
   };
 
-  const saveAddress = async () => {
-    setAddrErr('');
-    setAddrMsg('');
-    const pin = addr.postcode.trim();
-    const isIndia = !addr.country.trim() || /india/i.test(addr.country);
-    if (!addr.line.trim() || !addr.city.trim() || !addr.state.trim() || !pin) {
-      setAddrErr('Please fill street address, city, state and PIN code.');
-      return;
-    }
-    if (isIndia && !/^\d{6}$/.test(pin)) {
-      setAddrErr('Enter a valid 6-digit Indian PIN code.');
-      return;
-    }
-    const phoneDigits = addr.phone.replace(/\D/g, '');
-    if (addr.phone.trim() && !(phoneDigits.length === 10 || (phoneDigits.length === 12 && phoneDigits.startsWith('91')))) {
-      setAddrErr('Enter a valid 10-digit phone number.');
-      return;
-    }
-    const normalized: Addr = {
-      line: addr.line.trim(),
-      city: addr.city.trim(),
-      state: addr.state.trim(),
-      postcode: pin,
-      country: addr.country.trim() || 'India',
-      phone: phoneDigits.length === 12 && phoneDigits.startsWith('91') ? phoneDigits.slice(2) : phoneDigits,
-    };
-    setAddr(normalized);
-    try {
-      await AsyncStorage.setItem('expo-shipping-address', JSON.stringify(normalized));
-    } catch {
-      // device copy is best-effort; backend save below is authoritative
-    }
-    if (token) {
-      try {
-        await apiJson('/auth/shipping-address', { method: 'PUT', body: normalized, token });
-        setAddrMsg('Address saved — sellers can ship to this address.');
-        return;
-      } catch {
-        // fall through to device-only saved message
-      }
-    }
-    setAddrMsg('Address saved on this device.');
-  };
-
   const toggleNotif = async (k: keyof NotifPrefs) => {
     const next = { ...notif, [k]: !notif[k] };
     setNotif(next);
@@ -634,48 +508,10 @@ export default function AccountScreen() {
         </Text>
       </Row>
 
+      <Row k="addresses" open={openKey === 'addresses'} onToggle={() => setOpenKey(openKey === 'addresses' ? null : 'addresses')} icon="📍" title="Addresses" sub="Delivery & return addresses" onNav={() => router.push('/addresses' as Href)} />
+
       <Row k="payship" open={openKey === 'payship'} onToggle={() => setOpenKey(openKey === 'payship' ? null : 'payship')} icon="💳" title="Payments & Shipping">
         <PaymentMethods token={token} />
-        <Text style={styles.label}>Delivery address</Text>
-        <TextInput style={styles.input} value={addr.line} onChangeText={(v) => setAddr({ ...addr, line: v })} placeholder="Street address (start typing for suggestions)" placeholderTextColor={C.muted} autoCorrect={false} />
-        {addrSuggestions.length > 0 ? (
-          <View style={styles.addrSugWrap}>
-            {addrSuggestions.map((s, i) => (
-              <Pressable
-                key={`${s.label}-${i}`}
-                style={styles.addrSugItem}
-                onPress={() => {
-                  pickedLineRef.current = s.line;
-                  setAddrSuggestions([]);
-                  setAddr((prev) => ({
-                    ...prev,
-                    line: s.line,
-                    city: s.city || prev.city,
-                    state: s.state || prev.state,
-                    postcode: s.postcode || prev.postcode,
-                    country: s.country || prev.country,
-                  }));
-                }}
-              >
-                <Text style={styles.addrSugText}>📍 {s.label}</Text>
-              </Pressable>
-            ))}
-          </View>
-        ) : null}
-        <View style={styles.row2}>
-          <TextInput style={[styles.input, { flex: 1 }]} value={addr.city} onChangeText={(v) => setAddr({ ...addr, city: v })} placeholder="City" placeholderTextColor={C.muted} />
-          <TextInput style={[styles.input, { flex: 1 }]} value={addr.state} onChangeText={(v) => setAddr({ ...addr, state: v })} placeholder="State" placeholderTextColor={C.muted} />
-        </View>
-        <View style={styles.row2}>
-          <TextInput style={[styles.input, { width: 130 }]} value={addr.postcode} onChangeText={(v) => setAddr({ ...addr, postcode: v.replace(/[^\dA-Za-z ]/g, '') })} placeholder="PIN code" placeholderTextColor={C.muted} autoCapitalize="characters" keyboardType="number-pad" />
-          <TextInput style={[styles.input, { flex: 1 }]} value={addr.phone} onChangeText={(v) => setAddr({ ...addr, phone: v })} placeholder="Phone (10-digit)" placeholderTextColor={C.muted} keyboardType="phone-pad" />
-        </View>
-        <TextInput style={styles.input} value={addr.country} onChangeText={(v) => setAddr({ ...addr, country: v })} placeholder="Country" placeholderTextColor={C.muted} />
-        {addrErr ? <Text style={styles.error}>{addrErr}</Text> : null}
-        {addrMsg ? <Text style={styles.ok}>{addrMsg}</Text> : null}
-        <Pressable style={styles.primaryBtn} onPress={saveAddress}>
-          <Text style={styles.primaryText}>Save address</Text>
-        </Pressable>
       </Row>
 
       <Row k="messages" open={openKey === 'messages'} onToggle={() => setOpenKey(openKey === 'messages' ? null : 'messages')} icon="💬" title="Messages" sub="Conversations with sellers and buyers" onNav={() => router.push('/inbox' as Href)} />
