@@ -1406,6 +1406,9 @@ def test_address_book_crud_and_default_sync(client):
 def test_address_search_proxy_and_fallback(client, monkeypatch):
     from app.routers import addresses as addr_router
 
+    # Never hit Google from tests (degraded/empty worker path).
+    monkeypatch.setattr(addr_router.geo_google, "fetch_google_rows", lambda q: [])
+
     # Worker proxy first: when it returns results, direct geocoders are skipped.
     monkeypatch.setattr(addr_router, "_worker_results", lambda q: [{
         "key": "w1", "title": "Meenakshi Garden Main",
@@ -1476,6 +1479,72 @@ def test_worker_results_mapping_and_sanitizing(monkeypatch):
     rows = addr_router._worker_results("Meenakshi")
     assert len(rows) == 1 and rows[0]["city"] == "Nagercoil"
     assert rows[0]["line2"] == ""
+    assert rows.degraded is False
+
+    # Worker flags a degraded response (its Google provider failed).
+    def degraded_json(url, timeout=8.0, meta=None):
+        meta["headers"] = {"X-Geo-Degraded": "1"}
+        return sample
+
+    monkeypatch.setattr(addr_router, "_get_json", degraded_json)
+    rows = addr_router._worker_results("Meenakshi")
+    assert len(rows) == 1 and rows.degraded is True
+
+
+def test_address_search_degraded_fetches_google_and_merges(client, monkeypatch):
+    from app.routers import addresses as addr_router
+
+    worker_row = {
+        "key": "w1", "title": "Nagaraja Temple", "subtitle": "Nagercoil, India",
+        "line": "Nagarajacoil Road", "line2": "Nagaraja Temple",
+        "city": "Nagercoil", "state": "Tamil Nadu", "postcode": "629001",
+        "country": "India", "src": "arcgis-find", "type": "Locality",
+    }
+    google_row = {
+        "key": "go1", "title": "VSK Nagar", "subtitle": "Chenthooran Nagar, Nagercoil, Tamil Nadu, 629002, India",
+        "line": "VSK Nagar", "line2": "Chenthooran Nagar",
+        "city": "Nagercoil", "state": "Tamil Nadu", "postcode": "629002",
+        "country": "India", "src": "google", "type": "Locality",
+    }
+    degraded_rows = addr_router._GeoRows([worker_row])
+    degraded_rows.degraded = True
+    monkeypatch.setattr(addr_router, "_worker_results", lambda q: degraded_rows)
+    monkeypatch.setattr(addr_router.geo_google, "fetch_google_rows", lambda q: [google_row])
+    merged_args = {}
+
+    def fake_merge(q, rows, extra):
+        merged_args["q"] = q
+        merged_args["rows"] = [dict(r) for r in rows]
+        merged_args["extra"] = [dict(r) for r in extra]
+        return [google_row, worker_row]
+
+    monkeypatch.setattr(addr_router, "_geo_merge_rows", fake_merge)
+    r = client.get("/addresses/search", params={"q": "vsk nagar nagercoil tamil nadu"})
+    assert r.status_code == 200, r.text
+    assert r.json()["results"][0]["title"] == "VSK Nagar"
+    assert merged_args["q"] == "vsk nagar nagercoil tamil nadu"
+    assert merged_args["extra"][0]["src"] == "google"
+    assert merged_args["rows"][0]["title"] == "Nagaraja Temple"
+
+
+def test_google_maps_place_mapping():
+    from app import geo_google
+
+    d = [None] * 184
+    d[11] = "VSK Nagar"
+    d[18] = "VSK Nagar, Chenthooran Nagar, Nagercoil, Tamil Nadu 629002, India"
+    d[9] = [None, None, 8.18, 77.43]
+    d[2] = ["Chenthooran Nagar", "Nagercoil, Tamil Nadu 629002", "India"]
+    # Structured blob omits the postal code (None) but carries city/state.
+    d[183] = [None, ["Chenthooran Nagar", None, None, "Nagercoil", None, "Tamil Nadu", "IN"]]
+    row = geo_google.geo_map_google_place(d, 0)
+    assert row is not None
+    assert row["title"] == "VSK Nagar"
+    assert row["city"] == "Nagercoil" and row["state"] == "Tamil Nadu"
+    assert row["postcode"] == "629002"  # parsed from the display components
+    assert row["country"] == "India"
+    assert row["line"] == "VSK Nagar" and row["line2"] == "Chenthooran Nagar"
+    assert row["src"] == "google"
 
 
 def test_photon_and_nominatim_result_mapping(monkeypatch):
