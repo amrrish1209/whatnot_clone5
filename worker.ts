@@ -914,6 +914,7 @@ function geoPublic(row: any) {
     country: row.country,
     src: row._src || '',
     type: row._type || '',
+    landmark: row._landmark ? 1 : 0,
   };
 }
 
@@ -1273,8 +1274,8 @@ function geoInternalFromPublic(r: any, i: number): any {
   const row: any = { ...r };
   if (!row._src) row._src = String(r.src || 'photon');
   if (!row._type) row._type = String(r.type || '');
+  if (r.landmark) row._landmark = true;
   if (row._src === 'google') {
-    row._googleIdx = i;
     if (!['PointAddress', 'Subaddress', 'StreetAddress', 'StreetName', 'Locality', 'PostalLoc', 'Postal', 'Zone'].includes(String(row._type))) {
       row._type = row.line2 ? 'PointAddress' : 'Locality';
     }
@@ -1293,7 +1294,14 @@ async function handleGeoMerge(request: Request): Promise<Response> {
   const q = String((body && body.q) || '').trim().replace(/\s+/g, ' ');
   const rows = Array.isArray(body?.rows) ? body.rows : [];
   if (q.length < 2) return Response.json({ results: [] });
-  const internal = rows.map((r: any, i: number) => geoInternalFromPublic(r, i));
+  let googleIdx = 0;
+  const internal = rows.map((r: any, i: number) => {
+    const row = geoInternalFromPublic(r, i);
+    // Google rows are appended after the worker's own rows; their rank bonus
+    // must follow their position within the Google list, not the mixed list.
+    if (row._src === 'google') row._googleIdx = googleIdx++;
+    return row;
+  });
   const selected = geoRankRows(internal, q);
   return Response.json({ results: selected.map(geoPublic) });
 }
