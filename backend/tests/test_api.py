@@ -1880,7 +1880,7 @@ def test_worker_results_mapping_and_sanitizing(monkeypatch):
         {"title": "No line", "line": ""},
         "garbage",
     ]}
-    monkeypatch.setattr(addr_router, "_get_json", lambda url, timeout=8.0: sample)
+    monkeypatch.setattr(addr_router, "_get_json", lambda url, timeout=8.0, meta=None: sample)
     rows = addr_router._worker_results("Meenakshi")
     assert len(rows) == 1 and rows[0]["city"] == "Nagercoil"
     assert rows[0]["line2"] == ""

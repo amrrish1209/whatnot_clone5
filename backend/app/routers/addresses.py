@@ -34,11 +34,21 @@ GEO_PROXY_BASE = os.getenv(
 ).rstrip("/")
 
 
+class _GeoRows(list):
+    """Worker result list with a `degraded` flag when a provider failed."""
+
+    degraded = False
+
+
 def _worker_results(q: str) -> list[dict]:
     url = f"{GEO_PROXY_BASE}/geo/search?" + urllib.parse.urlencode({"q": q})
-    data = _get_json(url, timeout=12.0)
+    meta: dict = {}
+    data = _get_json(url, timeout=12.0, meta=meta)
+    headers = meta.get("headers")
+    degraded = bool(headers is not None and headers.get("X-Geo-Degraded") == "1")
     rows = data.get("results") if isinstance(data, dict) else None
-    out: list[dict] = []
+    out = _GeoRows()
+    out.degraded = degraded
     for i, r in enumerate(rows or []):
         if not isinstance(r, dict):
             continue
@@ -61,12 +71,14 @@ def _worker_results(q: str) -> list[dict]:
     return out
 
 
-def _get_json(url: str, timeout: float = 8.0):
+def _get_json(url: str, timeout: float = 8.0, meta: dict | None = None):
     req = urllib.request.Request(
         url,
         headers={"User-Agent": _USER_AGENT, "Accept": "application/json", "Accept-Language": "en"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if meta is not None:
+            meta["headers"] = resp.headers
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
@@ -203,7 +215,7 @@ def _nominatim_results(q: str) -> list[dict]:
 
 # Small in-process cache for geocoder results (queries are typed character by
 # character and users retry the same searches). Bounded to avoid growth.
-_SEARCH_TTL_S = 1800.0
+_SEARCH_TTL_S = 300.0
 _SEARCH_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _SEARCH_CACHE_MAX = 400
 
@@ -227,6 +239,42 @@ def _cache_put(key: str, rows: list[dict]) -> None:
     _SEARCH_CACHE[key] = (time.monotonic(), [dict(r) for r in rows])
 
 
+@router.get("/_gprobe")
+def _gprobe(q: str = Query(default="vsk nagar nagercoil")):  # TEMP diagnostic
+    ua = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    )
+    enc = urllib.parse.quote(q)
+    targets = [
+        ("page", f"https://www.google.com/maps/search/{enc}?hl=en&gl=in"),
+        ("tbm", f"https://www.google.com/search?tbm=map&authuser=0&hl=en&gl=in&q={enc}"),
+    ]
+    out = []
+    for label, url in targets:
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": ua,
+                    "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-IN,en;q=0.9",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                body = resp.read()
+            out.append({
+                "label": label,
+                "status": 200,
+                "len": len(body),
+                "head": body[:100].decode("utf-8", "replace"),
+                "maplink": b"tbm=map" in body,
+            })
+        except Exception as exc:
+            out.append({"label": label, "err": str(exc)})
+    return {"q": q, "out": out}
+
+
 @router.get("/search")
 def search_addresses(q: str = Query(default="", max_length=200)):
     """Worldwide address search proxied through the backend (mobile clients may
@@ -235,7 +283,7 @@ def search_addresses(q: str = Query(default="", max_length=200)):
     query = q.strip()
     if len(query) < 2:
         return {"results": []}
-    cache_key = f"v4:{query.lower()}"
+    cache_key = f"v5:{query.lower()}"
     cached = _cache_get(cache_key)
     if cached is not None:
         return {"results": cached}
@@ -252,7 +300,9 @@ def search_addresses(q: str = Query(default="", max_length=200)):
             results = []
         if results:
             break
-    if results:
+    # Do not cache a degraded worker response (e.g. Google Maps transiently
+    # rate-limited from Cloudflare egress): the next search should retry it.
+    if results and not getattr(results, "degraded", False):
         _cache_put(cache_key, results)
     return {"results": results}
 
