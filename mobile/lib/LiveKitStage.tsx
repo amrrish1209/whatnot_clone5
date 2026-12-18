@@ -34,20 +34,26 @@ function CameraTrackView({
   const participantRef = useRef(localParticipant);
   participantRef.current = localParticipant;
   const enabledRef = useRef(false);
+  const firstRef = useRef<any>(null);
   // Which lens is publishing: front ('user') by default, flippable to the
   // back camera (best for showing products) and back again.
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
 
   const flipCamera = useCallback(async () => {
     const next = facing === 'user' ? 'environment' : 'user';
+    const ms = firstRef.current?.publication?.track?.mediaStreamTrack;
     try {
-      // Republish from the other lens without reconnecting the room.
-      await participantRef.current.setCameraEnabled(false);
-      await participantRef.current.setCameraEnabled(true, { facingMode: next } as never);
+      if (ms && typeof ms.applyConstraints === 'function') {
+        // Native WebRTC switches the lens in place (no renegotiation).
+        await ms.applyConstraints({ facingMode: next });
+      } else {
+        // Fallback: republish from the other lens.
+        await participantRef.current.setCameraEnabled(false);
+        await participantRef.current.setCameraEnabled(true, { facingMode: next } as never);
+      }
       setFacing(next);
     } catch {
-      // Switching failed (e.g. no back camera) — restore the previous lens.
-      await participantRef.current.setCameraEnabled(true, { facingMode: facing } as never).catch(() => {});
+      // Switching failed (e.g. no back camera) — keep the current lens.
     }
   }, [facing]);
 
@@ -115,6 +121,8 @@ function CameraTrackView({
   useEffect(() => {
     if (first) onReadyRef.current?.();
   }, [first]);
+
+  firstRef.current = first;
 
   if (!first) return null;
   // Explicit fullscreen sizing (absolute + 100%): a flex-only chain through
