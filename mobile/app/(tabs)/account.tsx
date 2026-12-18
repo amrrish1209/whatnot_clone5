@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -28,6 +28,40 @@ import {
 
 type Addr = { line: string; city: string; state: string; postcode: string; country: string; phone: string };
 type NotifPrefs = { win: boolean; outbid: boolean; giveaway: boolean; reminders: boolean };
+
+function Row({
+  k,
+  icon,
+  title,
+  sub,
+  onNav,
+  open,
+  onToggle,
+  children,
+}: {
+  k: string;
+  icon: string;
+  title: string;
+  sub?: string;
+  onNav?: () => void;
+  open: boolean;
+  onToggle: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <View style={styles.rowWrap}>
+      <Pressable style={styles.row} onPress={() => (onNav ? onNav() : onToggle())}>
+        <Text style={styles.rowIcon}>{icon}</Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.rowTitle}>{title}</Text>
+          {sub ? <Text style={styles.rowSub}>{sub}</Text> : null}
+        </View>
+        <Text style={styles.rowChev}>{onNav ? '›' : open ? '⌄' : '›'}</Text>
+      </Pressable>
+      {!onNav && open ? <View style={styles.panel}>{children}</View> : null}
+    </View>
+  );
+}
 
 export default function AccountScreen() {
   const router = useRouter();
@@ -557,37 +591,6 @@ export default function AccountScreen() {
     );
   }
 
-  const Row = ({
-    k,
-    icon,
-    title,
-    sub,
-    onNav,
-    children,
-  }: {
-    k: string;
-    icon: string;
-    title: string;
-    sub?: string;
-    onNav?: () => void;
-    children?: React.ReactNode;
-  }) => (
-    <View style={styles.rowWrap}>
-      <Pressable
-        style={styles.row}
-        onPress={() => (onNav ? onNav() : setOpenKey(openKey === k ? null : k))}
-      >
-        <Text style={styles.rowIcon}>{icon}</Text>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.rowTitle}>{title}</Text>
-          {sub ? <Text style={styles.rowSub}>{sub}</Text> : null}
-        </View>
-        <Text style={styles.rowChev}>{onNav ? '›' : openKey === k ? '⌄' : '›'}</Text>
-      </Pressable>
-      {!onNav && openKey === k ? <View style={styles.panel}>{children}</View> : null}
-    </View>
-  );
-
   return (
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
       <View style={styles.acctHead}>
@@ -623,7 +626,7 @@ export default function AccountScreen() {
 
       <Text style={styles.sectionH}>Account</Text>
 
-      <Row k="health" icon="🛡️" title="Account Health" sub={`${boughtCount} bought · ${soldCount} sold`}>
+      <Row k="health" open={openKey === 'health'} onToggle={() => setOpenKey(openKey === 'health' ? null : 'health')} icon="🛡️" title="Account Health" sub={`${boughtCount} bought · ${soldCount} sold`}>
         <Text style={styles.muted}>
           {boughtCount > 0 || soldCount > 0
             ? `You have bought ${boughtCount} item${boughtCount === 1 ? '' : 's'} and sold ${soldCount}. Keep it up — orders you win are charged to your saved card automatically.`
@@ -631,7 +634,7 @@ export default function AccountScreen() {
         </Text>
       </Row>
 
-      <Row k="payship" icon="💳" title="Payments & Shipping">
+      <Row k="payship" open={openKey === 'payship'} onToggle={() => setOpenKey(openKey === 'payship' ? null : 'payship')} icon="💳" title="Payments & Shipping">
         <PaymentMethods token={token} />
         <Text style={styles.label}>Delivery address</Text>
         <TextInput style={styles.input} value={addr.line} onChangeText={(v) => setAddr({ ...addr, line: v })} placeholder="Street address (start typing for suggestions)" placeholderTextColor={C.muted} autoCorrect={false} />
@@ -675,9 +678,9 @@ export default function AccountScreen() {
         </Pressable>
       </Row>
 
-      <Row k="messages" icon="💬" title="Messages" sub="Conversations with sellers and buyers" onNav={() => router.push('/inbox' as Href)} />
+      <Row k="messages" open={openKey === 'messages'} onToggle={() => setOpenKey(openKey === 'messages' ? null : 'messages')} icon="💬" title="Messages" sub="Conversations with sellers and buyers" onNav={() => router.push('/inbox' as Href)} />
 
-      <Row k="push" icon="🔴" title="Live notifications" sub="Seller-you-follow-is-live push alerts">
+      <Row k="push" open={openKey === 'push'} onToggle={() => setOpenKey(openKey === 'push' ? null : 'push')} icon="🔴" title="Live notifications" sub="Seller-you-follow-is-live push alerts">
         <Text style={styles.muted}>Get a push notification when a seller you follow goes live — even with the app closed.</Text>
         {pushState === 'unsupported' ? (
           <Text style={styles.muted}>Push works in the installed app build (EAS development/preview/production) on a real device — not in Expo Go or a simulator.</Text>
@@ -697,7 +700,7 @@ export default function AccountScreen() {
         {pushMsg ? <Text style={styles.ok}>{pushMsg}</Text> : null}
       </Row>
 
-      <Row k="notifications" icon="🔔" title="Notifications">
+      <Row k="notifications" open={openKey === 'notifications'} onToggle={() => setOpenKey(openKey === 'notifications' ? null : 'notifications')} icon="🔔" title="Notifications">
         {(
           [
             ['win', 'When I win an auction'],
@@ -714,9 +717,9 @@ export default function AccountScreen() {
         <Text style={styles.muted}>Preferences are saved on this device.</Text>
       </Row>
 
-      <Row k="referrals" icon="🎁" title="Referrals & Rewards" sub="Invite friends, earn credits" onNav={() => router.push('/referrals' as Href)} />
+      <Row k="referrals" open={openKey === 'referrals'} onToggle={() => setOpenKey(openKey === 'referrals' ? null : 'referrals')} icon="🎁" title="Referrals & Rewards" sub="Invite friends, earn credits" onNav={() => router.push('/referrals' as Href)} />
 
-      <Row k="controls" icon="👤⚙️" title="Account Controls">
+      <Row k="controls" open={openKey === 'controls'} onToggle={() => setOpenKey(openKey === 'controls' ? null : 'controls')} icon="👤⚙️" title="Account Controls">
         <Text style={styles.label}>Full name</Text>
         <TextInput style={styles.input} value={fullName} onChangeText={setFullName} />
         <Text style={styles.label}>Country</Text>
@@ -729,7 +732,7 @@ export default function AccountScreen() {
         {profileMsg ? <Text style={styles.ok}>{profileMsg}</Text> : null}
       </Row>
 
-      <Row k="password" icon="🔑" title="Change password">
+      <Row k="password" open={openKey === 'password'} onToggle={() => setOpenKey(openKey === 'password' ? null : 'password')} icon="🔑" title="Change password">
         <Text style={styles.label}>Current password</Text>
         <TextInput style={styles.input} value={curPw} onChangeText={setCurPw} secureTextEntry autoComplete="current-password" />
         <Text style={styles.label}>New password</Text>
@@ -745,7 +748,7 @@ export default function AccountScreen() {
 
       <Text style={styles.sectionH}>Help &amp; Legal</Text>
 
-      <Row k="contact" icon="💬" title="Contact Us">
+      <Row k="contact" open={openKey === 'contact'} onToggle={() => setOpenKey(openKey === 'contact' ? null : 'contact')} icon="💬" title="Contact Us">
         <TextInput
           style={[styles.input, styles.multiline]}
           value={contactText}
@@ -760,7 +763,7 @@ export default function AccountScreen() {
         </Pressable>
       </Row>
 
-      <Row k="privacy" icon="🔒" title="Privacy Policy">
+      <Row k="privacy" open={openKey === 'privacy'} onToggle={() => setOpenKey(openKey === 'privacy' ? null : 'privacy')} icon="🔒" title="Privacy Policy">
         <Text style={styles.muted}>
           We collect your account details, listings, bids, orders, messages and device push tokens only to run the marketplace. We never sell your personal data. You can request a copy or deletion of your data by contacting us from this page in the web app. Push tokens are stored only to send “seller is LIVE” alerts for sellers you follow.
         </Text>
