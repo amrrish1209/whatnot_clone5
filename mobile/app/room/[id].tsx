@@ -38,7 +38,7 @@ import {
   unfollowSeller,
   wsBase,
 } from '../../lib/api';
-import { registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
+import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 import { PhoenixLiveClient } from '../../lib/phoenix';
 import LiveCamera from '../../lib/LiveKitStage';
 
@@ -641,8 +641,13 @@ export default function RoomScreen() {
       await unfollowSeller(token, stream.seller_id);
     } else {
       await followSeller(token, stream.seller_id);
-      const expoTok = await registerExpoPushToken().catch(() => null);
-      if (expoTok) await syncExpoPushToken(token).catch(() => false);
+      // Only re-register if the user already turned push ON; asking for the
+      // OS permission here would burn Android's one-time prompt before the
+      // user taps "Turn on notifications" in Account.
+      if (await readPushWanted()) {
+        const expoTok = await registerExpoPushToken().catch(() => null);
+        if (expoTok) await syncExpoPushToken(token).catch(() => false);
+      }
     }
   };
 

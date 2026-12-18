@@ -85,6 +85,23 @@ export async function pushPermissionStatus(): Promise<'granted' | 'denied' | 'un
 }
 
 /**
+ * Ask the OS for notification permission. Call ONLY from a user tap (the
+ * system prompt is a one-time opportunity on Android 13+); when it has
+ * already been denied the caller should open system settings instead.
+ */
+export async function requestPushPermission(): Promise<'granted' | 'denied' | 'undetermined' | 'unsupported'> {
+  try {
+    if (!Device.isDevice) return 'unsupported';
+    const { status } = await Notifications.requestPermissionsAsync();
+    if (status === 'granted') return 'granted';
+    if (status === 'denied') return 'denied';
+    return 'undetermined';
+  } catch {
+    return 'unsupported';
+  }
+}
+
+/**
  * Ask for notification permission (call from a user tap) and return this
  * device's Expo push token, or null when unavailable/denied. Works in
  * development builds; in Expo Go, push tokens are unavailable on

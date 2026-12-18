@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,7 +16,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import PaymentMethods from '../../lib/PaymentMethods';
 import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
-import { pushPermissionStatus, readPushWanted, registerPushToken, syncExpoPushToken, writePushWanted } from '../../lib/push';
+import { pushPermissionStatus, readPushWanted, registerPushToken, requestPushPermission, syncExpoPushToken, writePushWanted } from '../../lib/push';
 import {
   FIREBASE_CONFIGURED,
   backendAccountExists,
@@ -114,6 +116,28 @@ export default function AccountScreen() {
     setPushBusy(true);
     setPushMsg('');
     try {
+      // Ask the OS while the user is tapping "Turn on" (Android 13+ prompt).
+      // Once the permission is denied, the system will not ask again, so
+      // offer the settings screen instead of silently doing nothing.
+      let perm = await pushPermissionStatus();
+      if (perm === 'undetermined') perm = await requestPushPermission();
+      if (perm === 'denied') {
+        setPushState('denied');
+        setPushMsg('Notifications are blocked in your device settings.');
+        Alert.alert(
+          'Turn on notifications',
+          'Allow notifications for ShopOn in your phone settings, then come back and tap the button again.',
+          [
+            { text: 'Not now', style: 'cancel' },
+            { text: 'Open settings', onPress: () => { void Linking.openSettings(); } },
+          ],
+        );
+        return;
+      }
+      if (perm === 'unsupported') {
+        setPushState('unsupported');
+        return;
+      }
       const r = await registerPushToken();
       if (r) {
         await writePushWanted(true);
