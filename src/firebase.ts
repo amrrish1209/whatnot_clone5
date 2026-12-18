@@ -203,12 +203,12 @@ export function firebaseErrorMessage(err: unknown): string {
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
       return 'Invalid email or password.';
-    case 'auth/email-already-in-use': return 'An account with that email already exists — try Log in.';
+    case 'auth/email-already-in-use': return 'An account with this email already exists — please log in instead.';
     case 'auth/weak-password': return 'Password should be at least 6 characters.';
     case 'auth/too-many-requests': return 'Too many attempts — please wait a minute and try again.';
     case 'auth/popup-closed-by-user': return 'Google sign-in was cancelled.';
     case 'auth/account-exists-with-different-credential':
-      return 'That email already has an account with a different sign-in method — log in with email and password.';
+      return 'An account with this email already exists — please log in using your original sign-in method.';
     case 'auth/network-request-failed': return 'Network problem reaching Firebase — check your connection and try again.';
     case 'auth/operation-not-allowed':
       return 'This sign-in method is not enabled yet (enable it in Firebase Authentication).';

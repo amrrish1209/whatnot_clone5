@@ -90,7 +90,7 @@ export async function firebaseSignOut(): Promise<void> {
 /** Exchange a verified Firebase ID token for our backend session JWT. */
 export async function exchangeFirebaseToken(
   idToken: string,
-  profile?: { role?: 'buyer' | 'seller'; full_name?: string; country?: string; referral_code?: string },
+  profile?: { role?: 'buyer' | 'seller'; full_name?: string; country?: string; referral_code?: string; create_only?: boolean },
 ): Promise<{ access_token: string; user: User }> {
   return apiJson<{ access_token: string; user: User }>('/auth/firebase', {
     method: 'POST',
@@ -100,8 +100,18 @@ export async function exchangeFirebaseToken(
       full_name: profile?.full_name || '',
       country: profile?.country || '',
       referral_code: profile?.referral_code || '',
+      create_only: !!profile?.create_only,
     },
   });
+}
+
+/** Whether an account already exists for this email (sign-up check). */
+export async function backendAccountExists(email: string): Promise<boolean> {
+  const res = await apiJson<{ exists: boolean }>('/auth/check-email', {
+    method: 'POST',
+    body: { email: email.trim().toLowerCase() },
+  });
+  return !!res.exists;
 }
 
 /**
@@ -191,7 +201,9 @@ export function firebaseErrorMessage(err: unknown): string {
     case 'auth/invalid-credential':
     case 'auth/user-not-found':
       return 'Invalid email or password.';
-    case 'auth/email-already-in-use': return 'An account with that email already exists — try Log in.';
+    case 'auth/email-already-in-use': return 'An account with this email already exists — please log in instead.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account with this email already exists — please log in using your original sign-in method.';
     case 'auth/weak-password': return 'Password should be at least 8 characters.';
     case 'auth/network-request-failed': return 'Network problem reaching Firebase — check your connection and try again.';
     case 'auth/too-many-requests': return 'Too many attempts — please wait a minute and try again.';
