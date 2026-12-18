@@ -17,6 +17,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.address import parse_shipping_address, validate_shipping_address
+from app import geo_google
 from app.database import get_db
 from app.models import User, UserAddress
 from app.schemas import AddressBookIn
@@ -66,6 +67,8 @@ def _worker_results(q: str) -> list[dict]:
                 "state": str(r.get("state") or "").strip(),
                 "postcode": str(r.get("postcode") or "").strip(),
                 "country": str(r.get("country") or "").strip(),
+                "src": str(r.get("src") or "").strip(),
+                "type": str(r.get("type") or "").strip(),
             }
         )
     return out
@@ -239,40 +242,19 @@ def _cache_put(key: str, rows: list[dict]) -> None:
     _SEARCH_CACHE[key] = (time.monotonic(), [dict(r) for r in rows])
 
 
-@router.get("/_gprobe")
-def _gprobe(q: str = Query(default="vsk nagar nagercoil")):  # TEMP diagnostic
-    ua = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+def _geo_merge_rows(q: str, rows: list[dict], extra: list[dict]) -> list[dict]:
+    """Re-rank worker rows + directly fetched Google rows via the worker
+    `/geo/merge` endpoint (same geoScore/geoDedupeKey rules)."""
+    payload = {"q": q, "rows": list(rows) + list(extra)}
+    req = urllib.request.Request(
+        f"{GEO_PROXY_BASE}/geo/merge",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": _USER_AGENT},
+        method="POST",
     )
-    enc = urllib.parse.quote(q)
-    targets = [
-        ("page", f"https://www.google.com/maps/search/{enc}?hl=en&gl=in"),
-        ("tbm", f"https://www.google.com/search?tbm=map&authuser=0&hl=en&gl=in&q={enc}"),
-    ]
-    out = []
-    for label, url in targets:
-        try:
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": ua,
-                    "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-                    "Accept-Language": "en-IN,en;q=0.9",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                body = resp.read()
-            out.append({
-                "label": label,
-                "status": 200,
-                "len": len(body),
-                "head": body[:100].decode("utf-8", "replace"),
-                "maplink": b"tbm=map" in body,
-            })
-        except Exception as exc:
-            out.append({"label": label, "err": str(exc)})
-    return {"q": q, "out": out}
+    with urllib.request.urlopen(req, timeout=10.0) as resp:
+        data = json.loads(resp.read().decode("utf-8", "replace"))
+    return data.get("results") or []
 
 
 @router.get("/search")
@@ -300,11 +282,28 @@ def search_addresses(q: str = Query(default="", max_length=200)):
             results = []
         if results:
             break
-    # Do not cache a degraded worker response (e.g. Google Maps transiently
-    # rate-limited from Cloudflare egress): the next search should retry it.
+    # If the worker response was degraded (its own Google provider failed
+    # because Cloudflare egress gets HTTP 429 from Google), fetch Google rows
+    # directly (Render egress reaches Google) and re-rank them together with
+    # the worker rows via the worker's /geo/merge endpoint.
+    degraded = isinstance(results, list) and bool(getattr(results, "degraded", False))
+    if degraded or not results:
+        try:
+            g_rows = geo_google.fetch_google_rows(query)
+        except Exception as exc:
+            logger.warning("Direct Google fetch failed: %s", exc)
+            g_rows = []
+        if g_rows:
+            try:
+                results = _geo_merge_rows(query, results, g_rows)
+            except Exception as exc:
+                logger.warning("geo/merge failed: %s", exc)
+                results = None
+                g_rows = []
+    # Do not cache a degraded worker response: the next search should retry it.
     if results and not getattr(results, "degraded", False):
         _cache_put(cache_key, results)
-    return {"results": results}
+    return {"results": results if results is not None else []}
 
 
 def _serialize(a: UserAddress) -> dict:
