@@ -315,10 +315,10 @@ function geoPlace(opts: {
   return { key, title, subtitle, line, line2, city, state, postcode, country };
 }
 
-type GeoDebug = { photon: string[]; nominatim: string[]; arcgis: string[] };
+type GeoDebug = { photon: string[]; nominatim: string[]; arcgis: string[]; google: string[] };
 
 // Bump when the search pipeline/ranking changes so stale edge caches are skipped.
-const GEO_SEARCH_VERSION = 'v3';
+const GEO_SEARCH_VERSION = 'v4';
 const GEO_ARCGIS_BASE = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer';
 
 function geoQ(base: string, params: Record<string, string>): string {
@@ -472,6 +472,263 @@ function mapArcgis(j: any): any[] {
   return cands.map((c: any, i: number) => mapArcgisCandidate(c?.attributes || {}, 'af', i)).filter(Boolean);
 }
 
+// Google Maps lists user-contributed residential/local places (e.g. "VSK Nagar,
+// Chenthooran Nagar, Nagercoil" or "6 street Meenakshi garden, Pound Rd") that
+// OSM and ArcGIS simply don't have. The public Maps search JSON (no API key)
+// returns them with structured address parts. Used as an additional provider
+// merged/ranked with the others.
+const GEO_GOOGLE_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+async function geoFetchText(
+  url: string,
+  timeoutMs: number,
+): Promise<{ text: string; enc: string; ct: string; dec: string }> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(url, {
+      headers: {
+        'User-Agent': GEO_GOOGLE_UA,
+        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-IN,en;q=0.9',
+        'Accept-Encoding': 'gzip',
+      },
+      signal: ctrl.signal,
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const buf = await r.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const enc = String(r.headers.get('content-encoding') || '');
+    const ct = String(r.headers.get('content-type') || '');
+    let text = new TextDecoder().decode(bytes);
+    let dec = '';
+    // Some responses arrive still compressed despite automatic decoding
+    // (HTTP 200, octet-stream, no Content-Encoding header). Handle gzip/br.
+    const binary = bytes.length > 2 && bytes[0] < 0x20 && ![0x09, 0x0a, 0x0d].includes(bytes[0]);
+    if (binary && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      try {
+        const ds = new DecompressionStream('gzip');
+        text = await new Response(new Blob([bytes]).stream().pipeThrough(ds)).text();
+        dec = 'gzip';
+      } catch {
+        // leave raw text; caller reports unexpected payload
+      }
+    } else if (binary) {
+      try {
+        const ds = new DecompressionStream('br' as any);
+        text = await new Response(new Blob([bytes]).stream().pipeThrough(ds)).text();
+        dec = 'br';
+      } catch (e: any) {
+        dec = `br-err:${String(e?.message || e).slice(0, 30)}`;
+      }
+    }
+    return { text, enc, ct, dec };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let geoRegionNames: Intl.DisplayNames | null = null;
+
+function geoCountryFromCode(cc: string): string {
+  const code = String(cc || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return '';
+  try {
+    if (!geoRegionNames) geoRegionNames = new Intl.DisplayNames(['en'], { type: 'region' });
+    return stripAccents(String(geoRegionNames.of(code) || ''));
+  } catch {
+    return code === 'IN' ? 'India' : code;
+  }
+}
+
+function geoPlusCodeStrip(s: string): string {
+  return String(s || '')
+    .replace(/^[0-9A-Z]{4,8}\+[0-9A-Z]{2,3}[,\s]+/i, '')
+    .trim();
+}
+
+function geoGooglePlaceData(node: any): boolean {
+  return (
+    Array.isArray(node) &&
+    node.length >= 40 &&
+    typeof node[11] === 'string' &&
+    !!node[11].trim() &&
+    typeof node[18] === 'string' &&
+    !!node[18].trim() &&
+    Array.isArray(node[9]) &&
+    typeof node[9][2] === 'number' &&
+    typeof node[9][3] === 'number'
+  );
+}
+
+function geoGoogleEntries(j: any): any[] {
+  const out: any[] = [];
+  const seen = new Set<string>();
+  let visited = 0;
+  const walk = (node: any, depth: number) => {
+    if (depth > 8 || !Array.isArray(node) || visited > 30000) return;
+    visited += 1;
+    if (geoGooglePlaceData(node)) {
+      const key = `${geoNorm(node[11])}|${Math.round(Number(node[9][2]) * 1e5)},${Math.round(Number(node[9][3]) * 1e5)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(node);
+      }
+      return;
+    }
+    for (let i = 0; i < node.length; i++) walk(node[i], depth + 1);
+  };
+  // Place arrays live in top-level bucket 64 for this endpoint; fall back to
+  // scanning the whole payload if the bucket is missing/moved.
+  if (Array.isArray(j?.[64])) walk(j[64], 0);
+  if (!out.length) {
+    visited = 0;
+    walk(j, 0);
+  }
+  return out.slice(0, 10);
+}
+
+function geoMapGooglePlace(d: any, idx: number): any | null {
+  const name = stripAccents(String(d?.[11] || '').trim());
+  if (!name) return null;
+  const st = Array.isArray(d?.[183]?.[1]) ? d[183][1] : [];
+  const comps = (Array.isArray(d?.[2]) ? d[2] : [])
+    .map((x: any) => stripAccents(String(x || '').trim()))
+    .filter(Boolean);
+  const rawArea = stripAccents(String(st[0] || '').trim());
+  let streetLine = geoPlusCodeStrip(stripAccents(String(st[1] || st[2] || '').trim()));
+  let rawCity = stripAccents(String(st[3] || '').trim());
+  let postcode = stripAccents(String(st[4] || '').trim());
+  let state = stripAccents(String(st[5] || '').trim());
+  const countryAlias: Record<string, string> = {
+    UK: 'United Kingdom',
+    USA: 'United States',
+    US: 'United States',
+    IND: 'India',
+  };
+  let country = geoCountryFromCode(String(st[6] || '').trim());
+  let areaParts = rawArea
+    ? rawArea
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
+  // Fallback when Google's structured blob is absent (shapes vary over time).
+  if (!st.length && comps.length) {
+    const last = comps[comps.length - 1];
+    const rest = comps.slice(0, -1);
+    const tail = last
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const pm = (tail[tail.length - 1] || '').match(/^(.*?)\s+(\d{4,8})$/);
+    if (pm) {
+      postcode = postcode || pm[2];
+      state = state || pm[1].trim();
+    }
+    if (tail[0]) rawCity = rawCity || tail[0];
+    if (!country) country = countryAlias[last.toUpperCase()] || '';
+    areaParts = rest;
+  }
+  // The structured blob sometimes omits the postal code even though the
+  // display address carries it (e.g. "Nagercoil, Tamil Nadu 629002").
+  if (!postcode && comps.length) {
+    const pm = (comps[comps.length - 1] || '').match(/[\s,](\d{4,8})\s*$/);
+    if (pm) postcode = pm[1];
+  }
+  if (!country) {
+    const lastComp = comps[comps.length - 1] || '';
+    country = countryAlias[lastComp.toUpperCase()] || geoCountryFromCode(lastComp) || '';
+  }
+  const cityParts = rawCity
+    ? rawCity
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
+  let city = cityParts.length ? cityParts[cityParts.length - 1] : '';
+  if (!city && state) city = state;
+  const nameN = geoNorm(name);
+  const extraAreas = areaParts.filter((p) => {
+    const pn = geoNorm(p);
+    return pn && pn !== nameN && !nameN.includes(pn);
+  });
+  let line = '';
+  let line2 = '';
+  if (streetLine) {
+    line = geoUniq([streetLine, ...extraAreas]).join(', ');
+    const ln = geoNorm(line);
+    if (nameN && ln !== nameN && !ln.includes(nameN)) line2 = name;
+  } else {
+    line = name;
+    line2 = geoUniq(extraAreas).join(', ');
+  }
+  if (!line) return null;
+  const lineN = geoNorm(line);
+  const subtitle = geoUniq([...areaParts, ...cityParts, state, postcode, country])
+    .filter((p) => {
+      const pn = geoNorm(p);
+      return pn && pn !== nameN && pn !== lineN;
+    })
+    .join(', ');
+  return {
+    key: `go-${idx}-${geoHash(`${name}|${city}|${postcode}|${state}`)}`,
+    title: name,
+    subtitle,
+    line,
+    line2,
+    city,
+    state,
+    postcode,
+    country,
+    _type: streetLine ? 'PointAddress' : 'Locality',
+    _googleIdx: idx,
+  };
+}
+
+async function googleMapsRows(q: string, dbg: GeoDebug): Promise<any[]> {
+  const pageUrl = `https://www.google.com/maps/search/${encodeURIComponent(q)}?hl=en&gl=in`;
+  const pageRes = await geoFetchText(pageUrl, 3500);
+  const page = pageRes.text;
+  const m = page.match(/<link href="(\/search\?tbm=map[^"]+)"/);
+  let jsonUrl: string;
+  if (m) {
+    jsonUrl = `https://www.google.com${m[1].replace(/&amp;/g, '&')}`;
+  } else {
+    dbg.google.push(/consent\.google|captcha/i.test(page.slice(0, 4000)) ? 'consent/captcha page' : 'page has no map link');
+    jsonUrl = geoQ('https://www.google.com/search', { tbm: 'map', authuser: '0', hl: 'en', gl: 'in', q });
+  }
+  let raw = '';
+  let meta = '';
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const jr = await geoFetchText(jsonUrl, 3500);
+    raw = jr.text.trim();
+    meta = `enc=${jr.enc || '-'} ct=${jr.ct || '-'}${jr.dec ? ' dec=' + jr.dec : ''}`;
+    for (const pref of [")]}'", '/*""*/']) {
+      if (raw.startsWith(pref)) raw = raw.slice(pref.length).trim();
+    }
+    if (raw.startsWith('[')) break;
+    if (attempt < 3) await new Promise((r) => setTimeout(r, 200));
+  }
+  if (!raw.startsWith('[')) {
+    const head = raw.slice(0, 16).replace(/\s+/g, ' ');
+    dbg.google.push(`unexpected payload (${raw.length}b, ${meta}): ${head}`);
+    return [];
+  }
+  let j: any;
+  try {
+    j = JSON.parse(raw);
+  } catch {
+    dbg.google.push('json parse failed');
+    return [];
+  }
+  const entries = geoGoogleEntries(j);
+  const rows = entries.map((e, i) => geoMapGooglePlace(e, i)).filter(Boolean);
+  dbg.google.push(`page=${page.length}b entries=${entries.length} rows=${rows.length}`);
+  return rows;
+}
+
 // ArcGIS `suggest` finds local streets/localities/POIs that plain forward
 // geocoding (`findAddressCandidates`) and OpenStreetMap often miss (e.g.
 // "Meenakshi Garden Road, Thudiyalur" or "Thooppampatti VSK Nagar Joint Road").
@@ -592,6 +849,11 @@ function geoScore(row: any, q: string): number {
   else if (src === 'arcgis-suggest')
     score += 0.02 - Math.min(7, Number(row._suggestIdx ?? 0)) * 0.001 - (row._retry ? 0.012 : 0);
   else if (src === 'arcgis-find') score += 0.01 - Math.min(5, Number(row._findIdx ?? 0)) * 0.001;
+  else if (src === 'google') {
+    score += 0.07 - Math.min(9, Number(row._googleIdx ?? 0)) * 0.002;
+    const qp = qTokens.slice(0, Math.min(2, qTokens.length)).join(' ');
+    if (qTokens.length >= 2 && tNorm.startsWith(qp) && tNorm !== geoNorm(q)) score += 0.02;
+  }
   return score;
 }
 
@@ -704,7 +966,7 @@ function geoLocalityPostcode(j: any, r: any): string {
 async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Response> {
   const q = (url.searchParams.get('q') || '').trim().replace(/\s+/g, ' ');
   const debug = url.searchParams.get('debug') === '1';
-  const dbg: GeoDebug = { photon: [], nominatim: [], arcgis: [] };
+  const dbg: GeoDebug = { photon: [], nominatim: [], arcgis: [], google: [] };
   if (q.length < 2) return Response.json({ results: [], ...(debug ? { _debug: dbg } : {}) });
 
   // Edge-cache successful searches (Photon's origin is periodically overloaded).
@@ -798,6 +1060,17 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
     }
   })();
 
+  // Google Maps task: surfaces user-contributed local places/streets that OSM
+  // and ArcGIS lack (e.g. "VSK Nagar" in Chenthooran Nagar, Nagercoil).
+  const googleTask: Promise<any[]> = (async () => {
+    try {
+      return await googleMapsRows(q, dbg);
+    } catch (e: any) {
+      dbg.google.push(e?.name === 'AbortError' ? 'timeout' : String(e?.message || e));
+      return [];
+    }
+  })();
+
   // Photon task: resolve as soon as any attempt returns a valid HTTP response
   // (even an empty feature list); keep retrying HTTP 521 bursts until deadline.
   const photonTask: Promise<{ rows: any[]; ok: boolean }> = (async () => {
@@ -823,23 +1096,30 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
   let nomRows: any[] = [];
   let arcRows: any[] = [];
   let arcSuggestRows: any[] = [];
+  let googleRows: any[] = [];
+  let googleSettled = false;
   const nomP = nomTask.then((r) => { nomRows = r; });
   const arcP = arcTask.then((r) => { arcRows = r; });
   const arcSP = arcSuggestTask.then((r) => { arcSuggestRows = r; });
+  const gooP: Promise<any> = googleTask.then((r) => { googleRows = r; googleSettled = true; });
   const phoP: Promise<any> = photonTask.then((r) => { photonRows = r.rows; photonDone = true; });
 
   // 1) Photon head start: when healthy it returns rich results in <1s.
   await Promise.race([phoP, sleep(1100)]);
-  // 2) Let Nominatim + ArcGIS (find + suggest) finish; they carry local
-  //    street/locality data OSM may lack, so always merge them in.
-  await Promise.race([Promise.all([nomP, arcP, arcSP]), sleep(3800)]);
+  // 2) Let Nominatim + ArcGIS (find + suggest) + Google finish; they carry
+  //    local street/locality data OSM may lack, so always merge them in.
+  await Promise.race([Promise.all([nomP, arcP, arcSP, gooP]), sleep(3800)]);
+  // Google needs two sequential requests; if it is still pending give it a
+  // short extra window only when it hasn't settled yet.
+  if (!googleSettled) await Promise.race([gooP, sleep(900)]);
 
   const collect = (): any[] => {
     const all: any[] = [];
-    photonRows.forEach((r) => all.push({ ...r, _src: 'photon' }));
-    nomRows.forEach((r) => all.push({ ...r, _src: 'nominatim' }));
-    arcSuggestRows.forEach((r) => all.push({ ...r, _src: 'arcgis-suggest' }));
-    arcRows.forEach((r) => all.push({ ...r, _src: 'arcgis-find' }));
+    photonRows.forEach((r) => { r._src = 'photon'; all.push(r); });
+    nomRows.forEach((r) => { r._src = 'nominatim'; all.push(r); });
+    arcSuggestRows.forEach((r) => { r._src = 'arcgis-suggest'; all.push(r); });
+    arcRows.forEach((r) => { r._src = 'arcgis-find'; all.push(r); });
+    googleRows.forEach((r) => { r._src = 'google'; all.push(r); });
     return all;
   };
 
@@ -911,6 +1191,10 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
       );
     })();
     await Promise.race([enrichP, sleep(2000)]);
+    // Re-rank after enrichment: newly merged postal codes make some rows
+    // duplicates of already-present rows (e.g. ArcGIS locality vs Google),
+    // and dedupe/per-title limits are applied on the final data.
+    selected = geoRankRows(collect(), q);
   }
 
   const srcs = new Set(selected.map((r) => String(r._src || '')));
@@ -925,10 +1209,29 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
             ? 'nominatim'
             : srcs.has('arcgis-suggest')
               ? 'arcgis-suggest'
-              : 'arcgis';
+              : srcs.has('google')
+                ? 'google'
+                : 'arcgis';
   const results = selected.map(geoPublic);
   const body: any = { results };
-  if (debug) body._debug = { ...dbg, settledBy };
+  if (debug)
+    body._debug = {
+      ...dbg,
+      settledBy,
+      selected: selected.map((r) => ({
+        src: r._src,
+        title: r.title,
+        line: r.line,
+        line2: r.line2,
+        pc: r.postcode,
+        city: r.city,
+        state: r.state,
+        country: r.country,
+        dk: geoDedupeKey(r),
+        cov: Math.round((r._cov || 0) * 1000) / 1000,
+        score: Math.round(geoScore(r, q) * 1000) / 1000,
+      })),
+    };
   const resp = Response.json(body, {
     // Only cache successful non-empty responses; empty ones should be retried.
     headers: { 'Cache-Control': results.length > 0 ? 'public, max-age=21600' : 'no-store' },
@@ -940,7 +1243,7 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
   // Keep this request's context alive until any provider/enrichment tasks we
   // stopped waiting on settle (avoids dangling promise continuations after
   // the response has been sent).
-  const inFlight: Promise<any>[] = [phoP, nomP, arcP, arcSP].map((p) => Promise.resolve(p).catch(() => {}));
+  const inFlight: Promise<any>[] = [phoP, nomP, arcP, arcSP, gooP].map((p) => Promise.resolve(p).catch(() => {}));
   if (enrichP) inFlight.push((enrichP as Promise<any>).catch(() => {}));
   if (ctx?.waitUntil) {
     for (const p of inFlight) ctx.waitUntil(p);
