@@ -9,6 +9,51 @@
       "client_info": {
         "mobilesdk_app_id": "1:34789583983:android:7290698ab94222d006b19a",
         "android_client_info": {
+          "package_name": "com.shopon"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "34789583983-60qsr0rnerr65bqdl454p9kqa33v0ho0.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.shopon",
+            "certificate_hash": "0ec3a78bedeb36186423b77cbcc1ec045be7c17d"
+          }
+        },
+        {
+          "client_id": "34789583983-r28hgnt9bgon4cp13ub6bvpbvium5goi.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.shopon",
+            "certificate_hash": "5e8f16062ea3cd2c4a0d547876baa6f38cabf625"
+          }
+        },
+        {
+          "client_id": "34789583983-v2uns2u5hq1n3vh875839buplk9l9f4m.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD9HdJOHyq79urt8RiRTsBiKi4l3aEJpXI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "34789583983-v2uns2u5hq1n3vh875839buplk9l9f4m.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:34789583983:android:bbd7a0a8694f9f3e06b19a",
+        "android_client_info": {
           "package_name": "com.shoponliv"
         }
       },
