@@ -504,7 +504,7 @@ export default function AccountScreen() {
 
   if (!user) {
     return (
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
         <Text style={styles.h}>Join Whatnot!</Text>
         <View style={styles.tabs}>
           <Pressable onPress={() => { setMode('signup'); setAuthError(''); setAuthNotice(''); }} style={[styles.tab, mode === 'signup' && styles.tabActive]}>
@@ -589,7 +589,7 @@ export default function AccountScreen() {
   );
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
       <View style={styles.acctHead}>
         <View style={styles.avatarLg}>
           <Text style={styles.avatarText}>{(fullName || user.full_name || 'U').slice(0, 1).toLowerCase()}</Text>
