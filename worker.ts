@@ -446,7 +446,7 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
   // Edge-cache successful searches (Photon's origin is periodically overloaded).
   const cache = (caches as any)?.default as Cache | undefined;
   const cacheKey = new Request(
-    `https://geo-search.shopon.internal/v1?q=${encodeURIComponent(q.toLowerCase())}`,
+    `https://geo-search.shopon.internal/v2?q=${encodeURIComponent(q.toLowerCase())}`,
     { method: 'GET' },
   );
   if (cache && !debug) {
@@ -512,7 +512,7 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
   })();
 
   let results: any[] = [];
-  let settledBy: 'photon' | 'nominatim' | 'arcgis' | 'none' = 'none';
+  let settledBy: 'photon' | 'nominatim' | 'nominatim-locality' | 'arcgis' | 'none' = 'none';
   let photonDone = false;
   let photonRows: any[] = [];
   let nomRows: any[] = [];
@@ -533,8 +533,32 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
       results = nomRows;
       settledBy = 'nominatim';
     } else if (arcRows.length > 0) {
-      results = arcRows;
-      settledBy = 'arcgis';
+      // ArcGIS often resolves a locality without a postcode; look the locality
+      // up in Nominatim so the auto-filled form has city/state/postal code.
+      const top = arcRows[0];
+      if (top && top.city && !top.postcode) {
+        const locQ = [top.city, top.state, top.country].filter(Boolean).join(', ');
+        const locUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(locQ)}&format=jsonv2&addressdetails=1&namedetails=1&accept-language=en&limit=3`;
+        try {
+          const j = await geoFetchJson(locUrl, 3500);
+          const locRows = mapNominatim(j);
+          if (debug) dbg.nominatim.push(`locality(${top.city}) rows=${locRows.length}`);
+          if (locRows.length > 0) {
+            results = locRows;
+            settledBy = 'nominatim-locality';
+          } else {
+            results = arcRows;
+            settledBy = 'arcgis';
+          }
+        } catch (e: any) {
+          if (debug) dbg.nominatim.push(`locality(${top.city}): ${e?.name === 'AbortError' ? 'timeout' : String(e?.message || e)}`);
+          results = arcRows;
+          settledBy = 'arcgis';
+        }
+      } else {
+        results = arcRows;
+        settledBy = 'arcgis';
+      }
     } else if (!photonDone) {
       // Nothing from Nominatim/ArcGIS: give Photon a little longer.
       await Promise.race([phoP, sleep(2500)]);
