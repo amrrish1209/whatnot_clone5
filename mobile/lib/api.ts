@@ -97,12 +97,23 @@ export type OfferRaw = {
 };
 
 export type ShippingAddress = {
+  full_name?: string;
   line: string;
+  line2?: string;
   city: string;
   state: string;
   postcode: string;
   country: string;
   phone: string;
+};
+
+export type AddressBookEntry = ShippingAddress & {
+  id: number;
+  full_name: string;
+  line2: string;
+  is_default_shipping: boolean;
+  is_return_address: boolean;
+  created_at?: string | null;
 };
 
 export type NotificationRaw = {

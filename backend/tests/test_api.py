@@ -1659,3 +1659,78 @@ def test_notifications_inbox_and_referrals(client, accounts):
     assert me2["invited_count"] >= 1
     entry = [x for x in me2["referrals"] if x["username"] == "refbuyer"]
     assert len(entry) == 1 and entry[0]["rewarded"] is False
+
+def test_address_book_crud_and_default_sync(client):
+    tok, _user = register(client, "addrbook@test.com", "addrbook", "buyer")
+    # Legacy address saved by register() appears as the default shipping entry.
+    r = client.get("/addresses", headers=auth(tok))
+    assert r.status_code == 200, r.text
+    items = r.json()["addresses"]
+    assert len(items) == 1 and items[0]["is_default_shipping"] is True
+    first_id = items[0]["id"]
+
+    # Create a worldwide (UK) address; not default yet, flagged return.
+    r = client.post("/addresses", json={
+        "full_name": "Amrrish Roahan", "line": "10 Downing Street", "line2": "Flat 2",
+        "city": "London", "state": "Greater London", "postcode": "SW1A 2AA",
+        "country": "United Kingdom", "is_default_shipping": False,
+        "is_return_address": True,
+    }, headers=auth(tok))
+    assert r.status_code == 201, r.text
+    second = r.json()
+    assert second["country"] == "United Kingdom" and second["is_return_address"] is True
+    assert second["is_default_shipping"] is False
+
+    # India validation still enforced.
+    bad = client.post("/addresses", json={
+        "full_name": "X", "line": "1 MG Road", "city": "Bengaluru",
+        "state": "Karnataka", "postcode": "123", "country": "India",
+    }, headers=auth(tok))
+    assert bad.status_code == 400
+
+    # Mark second default -> user.shipping_address mirrors it.
+    r = client.post(f"/addresses/{second['id']}/default", headers=auth(tok))
+    assert r.status_code == 200 and r.json()["is_default_shipping"] is True
+    saved = client.get("/auth/shipping-address", headers=auth(tok)).json()["address"]
+    assert saved["line"] == "10 Downing Street" and saved["line2"] == "Flat 2"
+    assert saved["full_name"] == "Amrrish Roahan"
+    assert saved["country"] == "United Kingdom"
+
+    # Update second -> keeps default and mirrors the edit.
+    r = client.put(f"/addresses/{second['id']}", json={
+        "full_name": "Amrrish Roahan", "line": "11 Downing Street", "line2": "Flat 3",
+        "city": "London", "state": "Greater London", "postcode": "SW1A 2AA",
+        "country": "United Kingdom", "is_default_shipping": True,
+        "is_return_address": False,
+    }, headers=auth(tok))
+    assert r.status_code == 200, r.text
+    saved = client.get("/auth/shipping-address", headers=auth(tok)).json()["address"]
+    assert saved["line"] == "11 Downing Street"
+
+    # Delete default -> first becomes default and mirrors it again.
+    r = client.delete(f"/addresses/{second['id']}", headers=auth(tok))
+    assert r.status_code == 200
+    items = client.get("/addresses", headers=auth(tok)).json()["addresses"]
+    assert len(items) == 1 and items[0]["id"] == first_id
+    assert items[0]["is_default_shipping"] is True
+    saved = client.get("/auth/shipping-address", headers=auth(tok)).json()["address"]
+    assert saved["line"] == "1 MG Road"
+
+    # Delete all -> shipping address cleared.
+    r = client.delete(f"/addresses/{first_id}", headers=auth(tok))
+    assert r.status_code == 200
+    assert client.get("/addresses", headers=auth(tok)).json()["addresses"] == []
+    assert client.get("/auth/shipping-address", headers=auth(tok)).json()["address"] is None
+
+    # Ownership: another user cannot edit/delete someone elses address.
+    other_tok, _ = register(client, "otheraddr@test.com", "otheraddr", "buyer")
+    r = client.post("/addresses", json={
+        "full_name": "O", "line": "2 MG Road", "city": "Pune",
+        "state": "Maharashtra", "postcode": "411001", "country": "India",
+    }, headers=auth(other_tok))
+    oid = r.json()["id"]
+    assert client.put(f"/addresses/{oid}", json={
+        "full_name": "O", "line": "Hacked", "city": "Pune",
+        "state": "Maharashtra", "postcode": "411001", "country": "India",
+    }, headers=auth(tok)).status_code == 404
+    assert client.delete(f"/addresses/{oid}", headers=auth(tok)).status_code == 404

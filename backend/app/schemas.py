@@ -32,12 +32,19 @@ class GoogleLogin(BaseModel):
 
 
 class ShippingAddressIn(BaseModel):
+    full_name: str = Field(default="", max_length=120)
     line: str = Field(max_length=300)
+    line2: str = Field(default="", max_length=300)
     city: str = Field(max_length=120)
     state: str = Field(max_length=120)
     postcode: str = Field(max_length=20)
     country: str = Field(default="India", max_length=80)
     phone: str = Field(default="", max_length=30)
+
+
+class AddressBookIn(ShippingAddressIn):
+    is_default_shipping: bool = False
+    is_return_address: bool = False
 
 
 class FirebaseLogin(BaseModel):
