@@ -6,8 +6,11 @@ snapshot logic continue to work without changes.
 """
 
 import json
+import logging
+import urllib.parse
+import urllib.request
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -18,6 +21,160 @@ from app.schemas import AddressBookIn
 from app.security import get_current_user
 
 router = APIRouter(prefix="/addresses", tags=["addresses"])
+logger = logging.getLogger(__name__)
+
+_USER_AGENT = "ShopOn/1.0 (https://whatnot-clone5.onrender.com)"
+
+
+def _get_json(url: str, timeout: float = 8.0):
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": _USER_AGENT, "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def _first(*vals) -> str:
+    for v in vals:
+        s = str(v or "").strip()
+        if s:
+            return s
+    return ""
+
+
+def _uniq_list(parts) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in parts:
+        p = str(raw or "").strip()
+        if not p:
+            continue
+        k = p.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(p)
+    return out
+
+
+def _build_place(
+    key: str,
+    *,
+    name: str,
+    street: str,
+    housenumber: str,
+    city: str,
+    state: str,
+    postcode: str,
+    country: str,
+    extras: list[str],
+) -> dict | None:
+    street_line = " ".join(x for x in [housenumber, street] if x).strip()
+    line = street_line or name
+    if not line:
+        return None
+    title = name or line
+    nm = name.lower()
+    line2 = name if (name and street_line and nm != street_line.lower() and nm not in street_line.lower()) else ""
+    subtitle_parts = [
+        p for p in _uniq_list(list(extras) + [city, state, country])
+        if p.lower() != title.lower()
+    ]
+    return {
+        "key": key,
+        "title": title,
+        "subtitle": ", ".join(subtitle_parts),
+        "line": line,
+        "line2": line2,
+        "city": city,
+        "state": state,
+        "postcode": postcode,
+        "country": country,
+    }
+
+
+def _photon_results(q: str) -> list[dict]:
+    """Worldwide geocoding via Photon (OpenStreetMap)."""
+    url = "https://photon.komoot.io/api/?" + urllib.parse.urlencode(
+        {"q": q, "limit": 8, "lang": "en"}
+    )
+    data = _get_json(url)
+    feats = data.get("features") if isinstance(data, dict) else []
+    out: list[dict] = []
+    for i, f in enumerate(feats or []):
+        p = (f or {}).get("properties") or {}
+        city = _first(p.get("city"), p.get("town"), p.get("village"), p.get("municipality"), p.get("district"))
+        state = _first(p.get("state"), p.get("county"))
+        place = _build_place(
+            key=f"p{str(p.get('osm_type') or '')}{str(p.get('osm_id') or i)}-{i}",
+            name=str(p.get("name") or "").strip(),
+            street=str(p.get("street") or "").strip(),
+            housenumber=str(p.get("housenumber") or "").strip(),
+            city=city,
+            state=state,
+            postcode=str(p.get("postcode") or "").strip(),
+            country=str(p.get("country") or "").strip(),
+            extras=[str(p.get("locality") or ""), str(p.get("district") or "") if p.get("district") != city else ""],
+        )
+        if place:
+            out.append(place)
+    return out
+
+
+def _nominatim_results(q: str) -> list[dict]:
+    """Fallback geocoder: OSM Nominatim (accepts a proper User-Agent)."""
+    url = "https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(
+        {"q": q, "format": "jsonv2", "addressdetails": 1, "limit": 8}
+    )
+    data = _get_json(url)
+    out: list[dict] = []
+    for i, item in enumerate(data if isinstance(data, list) else []):
+        if not isinstance(item, dict):
+            continue
+        a = item.get("address") or {}
+        name = str(item.get("name") or "").strip()
+        road = _first(a.get("road"), a.get("pedestrian"), a.get("path"), a.get("footway"))
+        if not name and not road:
+            # Fall back to the first component of display_name.
+            name = str(item.get("display_name") or "").split(",")[0].strip()
+        city = _first(a.get("city"), a.get("town"), a.get("village"), a.get("municipality"), a.get("hamlet"))
+        state = _first(a.get("state"), a.get("region"), a.get("county"))
+        place = _build_place(
+            key=f"n{i}-{item.get('place_id', i)}",
+            name=name,
+            street=road,
+            housenumber=str(a.get("house_number") or "").strip(),
+            city=city,
+            state=state,
+            postcode=str(a.get("postcode") or "").strip(),
+            country=str(a.get("country") or "").strip(),
+            extras=[str(a.get("suburb") or ""), str(a.get("neighbourhood") or ""), str(a.get("city_district") or ""), str(a.get("county") or "")],
+        )
+        if place:
+            out.append(place)
+    return out
+
+
+@router.get("/search")
+def search_addresses(q: str = Query(default="", max_length=200)):
+    """Worldwide address search proxied through the backend (mobile clients may
+    not be able to reach public geocoders directly). Photon first, Nominatim
+    fallback."""
+    query = q.strip()
+    if len(query) < 2:
+        return {"results": []}
+    results: list[dict] = []
+    try:
+        results = _photon_results(query)
+    except Exception as exc:  # network / upstream errors -> try fallback
+        logger.warning("Photon address search failed: %s", exc)
+    if not results:
+        try:
+            results = _nominatim_results(query)
+        except Exception as exc:
+            logger.warning("Nominatim address search failed: %s", exc)
+    return {"results": results}
 
 
 def _serialize(a: UserAddress) -> dict:

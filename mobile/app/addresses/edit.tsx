@@ -250,11 +250,13 @@ export default function EditAddressScreen() {
           setResults(res);
           setSearching(false);
         })
-        .catch((e) => {
+        .catch(() => {
           if (ctrl.signal.aborted) return;
           setResults([]);
           setSearching(false);
-          setSearchErr(e instanceof Error ? e.message : 'Address search failed');
+          setSearchErr(
+            'Couldn’t search addresses right now. Check your connection, or clear the search (✕) to enter your address manually.',
+          );
         });
     }, 350);
     return () => {

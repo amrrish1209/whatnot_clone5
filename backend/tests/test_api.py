@@ -1326,3 +1326,78 @@ def test_address_book_crud_and_default_sync(client):
         "state": "Maharashtra", "postcode": "411001", "country": "India",
     }, headers=auth(tok)).status_code == 404
     assert client.delete(f"/addresses/{oid}", headers=auth(tok)).status_code == 404
+
+def test_address_search_proxy_and_fallback(client, monkeypatch):
+    from app.routers import addresses as addr_router
+
+    monkeypatch.setattr(addr_router, "_photon_results", lambda q: [{
+        "key": "p1", "title": "Meenakshi Garden Main",
+        "subtitle": "Nagercoil, Tamil Nadu, India",
+        "line": "Meenakshi Garden Main", "line2": "",
+        "city": "Nagercoil", "state": "Tamil Nadu", "postcode": "629002",
+        "country": "India",
+    }])
+    r = client.get("/addresses/search", params={"q": "Meenakshi garden Nagercoil"})
+    assert r.status_code == 200, r.text
+    assert r.json()["results"][0]["title"] == "Meenakshi Garden Main"
+
+    called = {"n": 0}
+
+    def boom(q):
+        called["n"] += 1
+        raise RuntimeError("blocked")
+
+    monkeypatch.setattr(addr_router, "_photon_results", boom)
+    assert client.get("/addresses/search", params={"q": "M"}).json()["results"] == []
+    assert called["n"] == 0
+
+    monkeypatch.setattr(addr_router, "_nominatim_results", lambda q: [{
+        "key": "n1", "title": "10 Downing Street",
+        "subtitle": "London, England, United Kingdom",
+        "line": "10 Downing Street", "line2": "", "city": "London",
+        "state": "England", "postcode": "SW1A 2AA", "country": "United Kingdom",
+    }])
+    r = client.get("/addresses/search", params={"q": "10 Downing Street"})
+    assert r.status_code == 200
+    assert r.json()["results"][0]["country"] == "United Kingdom"
+
+    monkeypatch.setattr(addr_router, "_nominatim_results", boom)
+    r = client.get("/addresses/search", params={"q": "somewhere"})
+    assert r.status_code == 200 and r.json()["results"] == []
+
+
+def test_photon_and_nominatim_result_mapping(monkeypatch):
+    from app.routers import addresses as addr_router
+
+    photon = {"features": [{
+        "properties": {
+            "name": "Meenakshi Garden Main", "street": "Meenakshi Garden Main",
+            "housenumber": "6", "city": "Nagercoil", "state": "Tamil Nadu",
+            "postcode": "629002", "country": "India", "district": "Kanyakumari",
+            "locality": "Ozhuginasery", "osm_type": "W", "osm_id": 123,
+        }
+    }]}
+    monkeypatch.setattr(addr_router, "_get_json", lambda url, timeout=8.0: photon)
+    rows = addr_router._photon_results("Meenakshi")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["line"] == "6 Meenakshi Garden Main"
+    assert row["title"] == "Meenakshi Garden Main"
+    assert row["line2"] == ""
+    assert row["city"] == "Nagercoil" and row["postcode"] == "629002"
+    assert "Ozhuginasery" in row["subtitle"] and "India" in row["subtitle"]
+
+    nominatim = [{
+        "place_id": 9, "name": "10 Downing Street",
+        "address": {
+            "house_number": "10", "road": "Downing Street", "city": "London",
+            "state": "England", "postcode": "SW1A 2AA", "country": "United Kingdom",
+            "suburb": "Westminster",
+        },
+    }]
+    monkeypatch.setattr(addr_router, "_get_json", lambda url, timeout=8.0: nominatim)
+    rows = addr_router._nominatim_results("10 Downing Street")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["line"] == "10 Downing Street" and row["city"] == "London"
+    assert row["country"] == "United Kingdom" and row["title"] == "10 Downing Street"
