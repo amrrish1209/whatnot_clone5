@@ -317,6 +317,30 @@ function geoPlace(opts: {
 
 type GeoDebug = { photon: string[]; nominatim: string[]; arcgis: string[] };
 
+// Bump when the search pipeline/ranking changes so stale edge caches are skipped.
+const GEO_SEARCH_VERSION = 'v3';
+const GEO_ARCGIS_BASE = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer';
+
+function geoQ(base: string, params: Record<string, string>): string {
+  const qs = Object.keys(params)
+    .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`)
+    .join('&');
+  return `${base}?${qs}`;
+}
+
+function geoHash(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+function geoNorm(s: any): string {
+  return stripAccents(String(s ?? ''))
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
 async function geoFetchJson(url: string, timeoutMs: number): Promise<any> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -342,7 +366,7 @@ function mapPhoton(j: any): any[] {
     .map((f: any, i: number) => {
       const p = f?.properties || {};
       const city = geoFirst(p.city, p.town, p.village, p.municipality, p.district);
-      return geoPlace({
+      const row: any = geoPlace({
         key: `p${String(p.osm_type || '')}${String(p.osm_id || i)}-${i}`,
         name: String(p.name || '').trim(),
         street: String(p.street || '').trim(),
@@ -353,6 +377,8 @@ function mapPhoton(j: any): any[] {
         country: String(p.country || '').trim(),
         extras: [String(p.locality || ''), p.district && p.district !== city ? String(p.district) : ''],
       });
+      if (row) row._landmark = geoIsLandmarkOsm(p.osm_key, p.osm_value);
+      return row;
     })
     .filter(Boolean);
 }
@@ -372,7 +398,7 @@ function mapNominatim(j: any): any[] {
       // (e.g. "Tokyo Tower", "Berlin Hauptbahnhof") instead of an odd road tag.
       const house = String(a.house_number || '').trim();
       const useHouse = !!house && !!road;
-      return geoPlace({
+      const row: any = geoPlace({
         key: `n${i}-${item.place_id ?? i}`,
         name,
         street: useHouse ? road : name || road,
@@ -383,62 +409,300 @@ function mapNominatim(j: any): any[] {
         country: geoFirst(nd['country:en'], a.country),
         extras: [String(a.suburb || ''), String(a.neighbourhood || ''), String(a.city_district || ''), String(a.county || '')],
       });
+      if (row) row._landmark = geoIsLandmarkOsm(item.category || item.class, item.type);
+      return row;
     })
     .filter(Boolean);
+}
+
+// Map one structured ArcGIS candidate (from `suggest`+resolve or
+// `findAddressCandidates`) to the app's place shape. Handles streets, house
+// numbers, POIs, and localities (where the matched name is the address line).
+function mapArcgisCandidate(a: any, prefix: string, idx: number): any | null {
+  if (!a || typeof a !== 'object') return null;
+  const score = Number(a.Score ?? 0);
+  if (score && score < 70) return null;
+  const addrType = String(a.Addr_type || '').trim();
+  const cc = String(a.Country || '').trim().toUpperCase();
+  const country = stripAccents(geoFirst(a.CntryName, ISO3_COUNTRY[cc], a.Country));
+  const city = stripAccents(geoFirst(a.City, a.MetroArea));
+  const district = stripAccents(String(a.District || '').trim());
+  const subregion = stripAccents(String(a.Subregion || '').trim());
+  const state = stripAccents(geoFirst(a.Region, a.RegionAbbr));
+  const postcode = stripAccents(String(a.Postal || '').trim());
+  const place = stripAccents(String(a.PlaceName || '').trim());
+  const shortLabel = stripAccents(String(a.ShortLabel || '').trim());
+  const isArea = addrType === 'Locality' || addrType === 'PostalLoc' || addrType === 'Postal' || addrType === 'Zone';
+  const streetLine = stripAccents(
+    geoFirst(
+      a.StAddr,
+      a.StName ? [a.AddNum, a.StPreDir, a.StName, a.StType].filter(Boolean).join(' ') : '',
+      a.Address,
+    ),
+  );
+  const matchAddr = stripAccents(String(a.Match_addr || '').trim());
+  const title = geoFirst(place, shortLabel, isArea ? '' : streetLine, matchAddr);
+  const line = isArea ? title : streetLine || title;
+  if (!line || !title) return null;
+  const nm = title.toLowerCase();
+  const line2 =
+    !isArea && place && streetLine && nm !== streetLine.toLowerCase() && !streetLine.toLowerCase().includes(nm)
+      ? place
+      : '';
+  const subtitle = geoUniq([district, city, subregion, state, postcode, country])
+    .filter((p) => p.toLowerCase() !== nm)
+    .join(', ');
+  return {
+    key: `${prefix}-${idx}-${geoHash(`${title}|${city}|${postcode}|${district}`)}`,
+    title,
+    subtitle,
+    line,
+    line2,
+    city,
+    state,
+    postcode,
+    country,
+    _type: addrType,
+    _sub: subregion,
+  };
 }
 
 function mapArcgis(j: any): any[] {
   const cands = Array.isArray(j?.candidates) ? j.candidates : [];
-  return cands
-    .map((c: any, i: number) => {
-      const a = c?.attributes || {};
-      const score = Number(a.Score ?? c?.score ?? 0);
-      if (score < 70) return null;
-      const cc = String(a.Country || '').trim().toUpperCase();
-      const country = ISO3_COUNTRY[cc] || stripAccents(String(a.Country || '').trim());
-      const city = stripAccents(geoFirst(a.City, a.MetroArea));
-      const state = stripAccents(geoFirst(a.Region, a.RegionAbbr));
-      const postcode = stripAccents(String(a.Postal || '').trim());
-      const place = stripAccents(String(a.PlaceName || '').trim());
-      const streetLine = stripAccents(
-        geoFirst(
-          a.StAddr,
-          a.StName ? [a.AddNum, a.StPreDir, a.StName, a.StType].filter(Boolean).join(' ') : '',
-        ),
-      );
-      const title = place || stripAccents(geoFirst(a.ShortLabel, a.Match_addr, a.Place_addr)) || streetLine;
-      const line = streetLine || title;
-      if (!line) return null;
-      const line2 =
-        place && streetLine && place.toLowerCase() !== streetLine.toLowerCase() && !streetLine.toLowerCase().includes(place.toLowerCase())
-          ? place
-          : '';
-      const subtitle = geoUniq([
-        stripAccents(String(a.Nbrhd || '')),
-        stripAccents(String(a.Subregion || '')),
-        stripAccents(String(a.District || '')),
-        city,
-        state,
-        postcode,
-        country,
-      ])
-        .filter((p) => p.toLowerCase() !== title.toLowerCase())
-        .join(', ');
-      return { key: `a${i}-${title.length}-${i}`, title, subtitle, line, line2, city, state, postcode, country };
-    })
+  return cands.map((c: any, i: number) => mapArcgisCandidate(c?.attributes || {}, 'af', i)).filter(Boolean);
+}
+
+// ArcGIS `suggest` finds local streets/localities/POIs that plain forward
+// geocoding (`findAddressCandidates`) and OpenStreetMap often miss (e.g.
+// "Meenakshi Garden Road, Thudiyalur" or "Thooppampatti VSK Nagar Joint Road").
+// Each suggestion is resolved through its magicKey to get structured fields.
+async function arcgisSuggestRows(q: string, dbg: GeoDebug, maxResolve = 8): Promise<any[]> {
+  const sj = await geoFetchJson(
+    geoQ(`${GEO_ARCGIS_BASE}/suggest`, {
+      f: 'json',
+      text: q,
+      maxSuggestions: '10',
+      langCode: 'en',
+      forStorage: 'false',
+    }),
+    3500,
+  );
+  const sugs = (Array.isArray(sj?.suggestions) ? sj.suggestions : []).slice(0, maxResolve);
+  dbg.arcgis.push(`suggest(${q})=${sugs.length}`);
+  if (!sugs.length) return [];
+  const resolved = await Promise.all(
+    sugs.map(async (s: any, i: number) => {
+      if (!s?.magicKey || !s?.text) return null;
+      try {
+        const j = await geoFetchJson(
+          geoQ(`${GEO_ARCGIS_BASE}/findAddressCandidates`, {
+            f: 'json',
+            magicKey: String(s.magicKey),
+            SingleLine: String(s.text),
+            outFields: '*',
+            maxLocations: '1',
+            langCode: 'en',
+            forStorage: 'false',
+          }),
+          3500,
+        );
+        const c = Array.isArray(j?.candidates) ? j.candidates[0] : null;
+        const row = mapArcgisCandidate(c?.attributes, `as${i}`, i);
+        if (row) row._suggestIdx = i;
+        return row;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const rows = resolved.filter(Boolean);
+  dbg.arcgis.push(`suggest-resolved(${q})=${rows.length}/${sugs.length}`);
+  return rows;
+}
+
+function geoTokenHit(fieldTok: string, qTok: string): boolean {
+  if (fieldTok === qTok) return true;
+  // Allow partial typing ("meenakshi gar" -> "garden") and plural/short
+  // variants ("garden" -> "gardens", "nagar" -> "nagaram"), but not longer
+  // unrelated names ("meenakshi" must not match "meenakshipuram").
+  return qTok.length >= 3 && fieldTok.startsWith(qTok) && fieldTok.length - qTok.length <= 3;
+}
+
+// OSM landmarks (towers, attractions, museums, historic sites...) should rank
+// above same-named businesses when a landmark name is searched.
+function geoIsLandmarkOsm(key: any, val: any): boolean {
+  const k = String(key || '').toLowerCase();
+  const v = String(val || '').toLowerCase();
+  if (!k) return false;
+  if (k === 'tourism' || k === 'historic' || k === 'man_made' || k === 'heritage' || k === 'ruins') return true;
+  if (
+    k === 'building' &&
+    ['civic', 'government', 'museum', 'cathedral', 'church', 'mosque', 'temple', 'stadium', 'hotel'].includes(v)
+  )
+    return true;
+  if (k === 'amenity' && ['arts_centre', 'theatre', 'planetarium', 'place_of_worship', 'clock'].includes(v)) return true;
+  return ['attraction', 'tower', 'monument', 'memorial', 'castle', 'palace', 'museum', 'arts_centre', 'viewpoint', 'lighthouse', 'fountain', 'statue', 'artwork'].includes(v);
+}
+
+// Relevance of a candidate to the typed query: query tokens found in the
+// title weigh most, then address line, then city/state/country; exact and
+// title-superset matches get a bonus, and higher-signal source/address types
+// win ties (so real streets/localities surface above fuzzy POIs).
+function geoScore(row: any, q: string): number {
+  const qTokens = geoNorm(q).split(' ').filter(Boolean);
+  if (!qTokens.length) return 0;
+  const titleTokens = geoNorm(row.title).split(' ').filter(Boolean);
+  const lineTokens = geoNorm(`${row.line} ${row.line2}`).split(' ').filter(Boolean);
+  const locTokens = geoNorm([row.subtitle, row.city, row.state, row.postcode, row.country].join(' '))
+    .split(' ')
     .filter(Boolean);
+  let got = 0;
+  let total = 0;
+  let titleHits = 0;
+  for (const t of qTokens) {
+    const w = Math.max(2, t.length);
+    total += w * 3;
+    const inTitle = titleTokens.some((ft) => geoTokenHit(ft, t));
+    if (inTitle) titleHits += 1;
+    const mult = inTitle
+      ? 3
+      : lineTokens.some((ft) => geoTokenHit(ft, t))
+        ? 2.5
+        : locTokens.some((ft) => geoTokenHit(ft, t))
+          ? 2
+          : 0;
+    got += w * mult;
+  }
+  let score = total > 0 ? got / total : 0;
+  row._cov = score;
+  const tNorm = geoNorm(row.title);
+  if (tNorm === geoNorm(q)) {
+    score += 0.2;
+  } else if (titleHits === qTokens.length && titleTokens.length > qTokens.length) {
+    score += 0.12 * (qTokens.length / titleTokens.length);
+  }
+  if (row._landmark) score += 0.3;
+  const type = String(row._type || '');
+  if (type === 'StreetName') score += 0.05;
+  else if (type === 'Locality' || type === 'PostalLoc') score += 0.04;
+  else if (type === 'PointAddress' || type === 'Subaddress' || type === 'StreetAddress') score += 0.025;
+  const src = String(row._src || '');
+  if (src === 'photon') score += 0.06;
+  else if (src === 'nominatim') score += 0.05;
+  else if (src === 'arcgis-suggest')
+    score += 0.02 - Math.min(7, Number(row._suggestIdx ?? 0)) * 0.001 - (row._retry ? 0.012 : 0);
+  else if (src === 'arcgis-find') score += 0.01 - Math.min(5, Number(row._findIdx ?? 0)) * 0.001;
+  return score;
+}
+
+function geoDedupeKey(row: any): string {
+  const t = geoNorm(row.title);
+  const pc = geoNorm(row.postcode);
+  if (pc) return `${t}|p:${pc}|${geoNorm(row.country)}`;
+  return `${t}|s:${geoNorm(row.state)}|${geoNorm(row.country)}`;
+}
+
+const GEO_GOOD_COV = 0.75;
+
+function geoRankRows(rows: any[], q: string, limit = 8): any[] {
+  const scored = rows.map((r) => ({ r, score: geoScore(r, q) }));
+  const ranked = scored.filter((x) => (x.r._cov || 0) > 0).sort((a, b) => b.score - a.score);
+  // Candidates that match (almost) every query token go first; if fewer than
+  // `limit` do (typos / missing locality / city-qualified unknown places),
+  // fill the remaining slots with the best partial matches.
+  const good = scored.filter((x) => x.r._cov >= GEO_GOOD_COV).sort((a, b) => b.score - a.score);
+  // If a few strong matches exist, return only those (no noisy city-only
+  // filler). When only 1-2 strong matches exist (e.g. a city-qualified query
+  // with no local match) top up with the best partial matches; when none do,
+  // rank all partial matches.
+  const pool =
+    good.length >= 3
+      ? good
+      : good.length > 0
+        ? [...good, ...ranked.filter((x) => x.r._cov < GEO_GOOD_COV)]
+        : ranked;
+  const seen = new Set<string>();
+  const perTitle: Record<string, number> = {};
+  const out: any[] = [];
+  for (const { r } of pool) {
+    const dk = geoDedupeKey(r);
+    if (seen.has(dk)) continue;
+    const tk = geoNorm(r.title);
+    const cnt = perTitle[tk] || 0;
+    if (cnt >= 2) continue;
+    seen.add(dk);
+    perTitle[tk] = cnt + 1;
+    r._rank = out.length;
+    out.push(r);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function geoPublic(row: any) {
+  return {
+    key: row.key,
+    title: row.title,
+    subtitle: row.subtitle,
+    line: row.line,
+    line2: row.line2,
+    city: row.city,
+    state: row.state,
+    postcode: row.postcode,
+    country: row.country,
+  };
+}
+
+const GEO_SETTLEMENT_TYPES = new Set([
+  'city',
+  'town',
+  'village',
+  'hamlet',
+  'suburb',
+  'neighbourhood',
+  'quarter',
+  'residential',
+  'administrative',
+  'municipality',
+  'locality',
+  'isolated_dwelling',
+  'allotments',
+  'city_district',
+  'borough',
+]);
+
+// Extract a postal code for an ArcGIS locality from raw Nominatim results,
+// accepting only a same-named settlement in the same state (never a bus stop,
+// platform, or a same-named place in another district).
+function geoLocalityPostcode(j: any, r: any): string {
+  const arr = Array.isArray(j) ? j : [];
+  const want = geoNorm(r.city);
+  const wantState = geoNorm(r.state);
+  if (!want) return '';
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const type = String(item.type || item.class || '').toLowerCase();
+    if (!GEO_SETTLEMENT_TYPES.has(type)) continue;
+    if (geoNorm(item.name || '') !== want) continue;
+    const a = item.address || {};
+    if (wantState && a.state && geoNorm(a.state) !== wantState) continue;
+    const postcode = stripAccents(String(a.postcode || '').trim());
+    if (postcode) return postcode;
+  }
+  return '';
 }
 
 /** Server-side worldwide geocoding for the mobile app (via Render backend).
- *  Three providers are raced in parallel:
- *   - Photon (richest results) gets a ~1s head start when its origin is healthy;
- *   - Nominatim (reliable, good for landmarks/full addresses);
- *   - ArcGIS World Geocoder (reliable, good address coverage) as a last resort
- *     while Photon's origin is in one of its periodic HTTP 521 bursts.
+ *  Providers run in parallel and their candidates are merged/ranked:
+ *   - Photon (rich OSM results, gets a ~1s head start when healthy);
+ *   - Nominatim (reliable for landmarks/full addresses);
+ *   - ArcGIS World Geocoder `suggest` + resolve (finds local streets,
+ *     localities and POIs that OSM lacks or fuzzy-matches poorly);
+ *   - ArcGIS `findAddressCandidates` (structured addresses, low priority).
  *  Runs on Cloudflare's egress so it works even where Render/mobile networks
  *  are blocked by the upstream hosts. */
 async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Response> {
-  const q = (url.searchParams.get('q') || '').trim();
+  const q = (url.searchParams.get('q') || '').trim().replace(/\s+/g, ' ');
   const debug = url.searchParams.get('debug') === '1';
   const dbg: GeoDebug = { photon: [], nominatim: [], arcgis: [] };
   if (q.length < 2) return Response.json({ results: [], ...(debug ? { _debug: dbg } : {}) });
@@ -446,7 +710,7 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
   // Edge-cache successful searches (Photon's origin is periodically overloaded).
   const cache = (caches as any)?.default as Cache | undefined;
   const cacheKey = new Request(
-    `https://geo-search.shopon.internal/v2?q=${encodeURIComponent(q.toLowerCase())}`,
+    `https://geo-search.shopon.internal/${GEO_SEARCH_VERSION}?q=${encodeURIComponent(q.toLowerCase())}`,
     { method: 'GET' },
   );
   if (cache && !debug) {
@@ -459,11 +723,23 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
   }
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=jsonv2&addressdetails=1&namedetails=1&accept-language=en&limit=8`;
-  const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8&lang=en`;
-  const arcUrl =
-    `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?` +
-    `SingleLine=${encodeURIComponent(q)}&f=json&maxLocations=6&outFields=*&langCode=en&forStorage=false`;
+  const nomUrl = geoQ('https://nominatim.openstreetmap.org/search', {
+    q,
+    format: 'jsonv2',
+    addressdetails: '1',
+    namedetails: '1',
+    'accept-language': 'en',
+    limit: '8',
+  });
+  const photonUrl = geoQ('https://photon.komoot.io/api/', { q, limit: '8', lang: 'en' });
+  const arcUrl = geoQ(`${GEO_ARCGIS_BASE}/findAddressCandidates`, {
+    SingleLine: q,
+    f: 'json',
+    maxLocations: '6',
+    outFields: '*',
+    langCode: 'en',
+    forStorage: 'false',
+  });
 
   // Nominatim task (reliable, no retry needed).
   const nomTask: Promise<any[]> = (async () => {
@@ -478,15 +754,46 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
     }
   })();
 
-  // ArcGIS task (reliable; used when the OSM providers return nothing).
+  // ArcGIS task (structured forward geocoding, lowest priority in the merge).
   const arcTask: Promise<any[]> = (async () => {
     try {
       const j = await geoFetchJson(arcUrl, 4500);
       const cands = Array.isArray(j?.candidates) ? j.candidates.length : -1;
-      dbg.arcgis.push(`cands=${cands}`);
-      return mapArcgis(j);
+      dbg.arcgis.push(`find cands=${cands}`);
+      const rows = mapArcgis(j);
+      rows.forEach((r: any, i: number) => {
+        r._findIdx = i;
+      });
+      return rows;
     } catch (e: any) {
-      dbg.arcgis.push(e?.name === 'AbortError' ? 'timeout' : String(e?.message || e));
+      dbg.arcgis.push(`find: ${e?.name === 'AbortError' ? 'timeout' : String(e?.message || e)}`);
+      return [];
+    }
+  })();
+
+  // ArcGIS suggest task: street/locality/POI autocomplete + structured resolve.
+  // If a city-qualified query has no suggestions (e.g. "vsk nagar nagercoil"),
+  // retry once without the trailing city token so the place name still finds
+  // its real street/locality rows; those retry rows rank below exact matches.
+  const arcSuggestTask: Promise<any[]> = (async () => {
+    try {
+      let rows = await arcgisSuggestRows(q, dbg, 8);
+      if (!rows.length) {
+        const toks = q.split(' ').filter(Boolean);
+        if (toks.length >= 3) {
+          const shortQ = toks.slice(0, -1).join(' ');
+          const retry = await arcgisSuggestRows(shortQ, dbg, 5);
+          if (retry.length) {
+            retry.forEach((r: any) => {
+              r._retry = true;
+            });
+            rows = retry;
+          }
+        }
+      }
+      return rows;
+    } catch (e: any) {
+      dbg.arcgis.push(`suggest: ${e?.name === 'AbortError' ? 'timeout' : String(e?.message || e)}`);
       return [];
     }
   })();
@@ -511,67 +818,115 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
     return { rows: [], ok: false };
   })();
 
-  let results: any[] = [];
-  let settledBy: 'photon' | 'nominatim' | 'nominatim-locality' | 'arcgis' | 'none' = 'none';
   let photonDone = false;
   let photonRows: any[] = [];
   let nomRows: any[] = [];
   let arcRows: any[] = [];
+  let arcSuggestRows: any[] = [];
   const nomP = nomTask.then((r) => { nomRows = r; });
   const arcP = arcTask.then((r) => { arcRows = r; });
+  const arcSP = arcSuggestTask.then((r) => { arcSuggestRows = r; });
   const phoP: Promise<any> = photonTask.then((r) => { photonRows = r.rows; photonDone = true; });
 
-  // 1) Photon head start: when healthy it returns the richest results in <1s.
+  // 1) Photon head start: when healthy it returns rich results in <1s.
   await Promise.race([phoP, sleep(1100)]);
-  if (photonDone && photonRows.length > 0) {
-    results = photonRows;
-    settledBy = 'photon';
-  } else {
-    // 2) Nominatim (reliable) and 3) ArcGIS (broad address coverage).
-    await Promise.race([Promise.all([nomP, arcP]), sleep(1600)]);
-    if (nomRows.length > 0) {
-      results = nomRows;
-      settledBy = 'nominatim';
-    } else if (arcRows.length > 0) {
-      // ArcGIS often resolves a locality without a postcode; look the locality
-      // up in Nominatim so the auto-filled form has city/state/postal code.
-      const top = arcRows[0];
-      if (top && top.city && !top.postcode) {
-        const locQ = [top.city, top.state, top.country].filter(Boolean).join(', ');
-        const locUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(locQ)}&format=jsonv2&addressdetails=1&namedetails=1&accept-language=en&limit=3`;
-        try {
-          const j = await geoFetchJson(locUrl, 3500);
-          const locRows = mapNominatim(j);
-          if (debug) dbg.nominatim.push(`locality(${top.city}) rows=${locRows.length}`);
-          if (locRows.length > 0) {
-            results = locRows;
-            settledBy = 'nominatim-locality';
-          } else {
-            results = arcRows;
-            settledBy = 'arcgis';
-          }
-        } catch (e: any) {
-          if (debug) dbg.nominatim.push(`locality(${top.city}): ${e?.name === 'AbortError' ? 'timeout' : String(e?.message || e)}`);
-          results = arcRows;
-          settledBy = 'arcgis';
-        }
-      } else {
-        results = arcRows;
-        settledBy = 'arcgis';
-      }
-    } else if (!photonDone) {
-      // Nothing from Nominatim/ArcGIS: give Photon a little longer.
-      await Promise.race([phoP, sleep(2500)]);
-      if (photonDone && photonRows.length > 0) {
-        results = photonRows;
-        settledBy = 'photon';
-      }
-    } else if (photonRows.length > 0) {
-      results = photonRows;
-      settledBy = 'photon';
-    }
+  // 2) Let Nominatim + ArcGIS (find + suggest) finish; they carry local
+  //    street/locality data OSM may lack, so always merge them in.
+  await Promise.race([Promise.all([nomP, arcP, arcSP]), sleep(3800)]);
+
+  const collect = (): any[] => {
+    const all: any[] = [];
+    photonRows.forEach((r) => all.push({ ...r, _src: 'photon' }));
+    nomRows.forEach((r) => all.push({ ...r, _src: 'nominatim' }));
+    arcSuggestRows.forEach((r) => all.push({ ...r, _src: 'arcgis-suggest' }));
+    arcRows.forEach((r) => all.push({ ...r, _src: 'arcgis-find' }));
+    return all;
+  };
+
+  let selected = geoRankRows(collect(), q);
+  if (!selected.length && !photonDone) {
+    // Nothing from Nominatim/ArcGIS yet: give Photon a little longer.
+    await Promise.race([phoP, sleep(1800)]);
+    selected = geoRankRows(collect(), q);
   }
 
+  // ArcGIS localities often lack a postal code; merge a verified postal code
+  // from Nominatim (same-named settlement in the same state) into the matched
+  // row without replacing the matched name.
+  const enrichTargets = selected
+    .filter(
+      (r) =>
+        String(r._src || '').startsWith('arcgis') &&
+        /^(Locality|PostalLoc|Postal)$/.test(String(r._type || '')) &&
+        !r.postcode &&
+        r.city,
+    )
+    .slice(0, 2);
+  let enrichP: Promise<any> | null = null;
+  if (enrichTargets.length) {
+    enrichP = (async () => {
+      await Promise.all(
+        enrichTargets.map(async (r) => {
+          const locQ = geoUniq([
+            r.city,
+            r._sub && geoNorm(r._sub) !== geoNorm(r.city) ? r._sub : '',
+            r.state,
+            r.country,
+          ])
+            .filter(Boolean)
+            .join(', ');
+          try {
+            const j = await geoFetchJson(
+              geoQ('https://nominatim.openstreetmap.org/search', {
+                q: locQ,
+                format: 'jsonv2',
+                addressdetails: '1',
+                namedetails: '1',
+                'accept-language': 'en',
+                limit: '3',
+              }),
+              2600,
+            );
+            const pc = geoLocalityPostcode(j, r);
+            if (debug) dbg.nominatim.push(`locality(${locQ}) postcode=${pc || '-'}`);
+            if (!pc) return;
+            r.postcode = pc;
+            const parts = String(r.subtitle || '')
+              .split(', ')
+              .map((p) => p.trim())
+              .filter(Boolean);
+            if (!parts.some((p) => p.toLowerCase() === pc.toLowerCase())) {
+              const cIdx = parts.findIndex((p) => p.toLowerCase() === String(r.country || '').toLowerCase());
+              if (cIdx >= 0) parts.splice(cIdx, 0, pc);
+              else parts.push(pc);
+              r.subtitle = geoUniq(parts).join(', ');
+            }
+          } catch (e: any) {
+            if (debug)
+              dbg.nominatim.push(
+                `locality(${r.city}): ${e?.name === 'AbortError' ? 'timeout' : String(e?.message || e)}`,
+              );
+          }
+        }),
+      );
+    })();
+    await Promise.race([enrichP, sleep(2000)]);
+  }
+
+  const srcs = new Set(selected.map((r) => String(r._src || '')));
+  const settledBy =
+    selected.length === 0
+      ? 'none'
+      : srcs.size > 1
+        ? 'merged'
+        : srcs.has('photon')
+          ? 'photon'
+          : srcs.has('nominatim')
+            ? 'nominatim'
+            : srcs.has('arcgis-suggest')
+              ? 'arcgis-suggest'
+              : 'arcgis';
+  const results = selected.map(geoPublic);
   const body: any = { results };
   if (debug) body._debug = { ...dbg, settledBy };
   const resp = Response.json(body, {
@@ -581,6 +936,16 @@ async function handleGeoSearch(url: URL, ctx?: ExecutionContext): Promise<Respon
   if (cache && results.length > 0 && !debug) {
     const put = cache.put(cacheKey, resp.clone()).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(put);
+  }
+  // Keep this request's context alive until any provider/enrichment tasks we
+  // stopped waiting on settle (avoids dangling promise continuations after
+  // the response has been sent).
+  const inFlight: Promise<any>[] = [phoP, nomP, arcP, arcSP].map((p) => Promise.resolve(p).catch(() => {}));
+  if (enrichP) inFlight.push((enrichP as Promise<any>).catch(() => {}));
+  if (ctx?.waitUntil) {
+    for (const p of inFlight) ctx.waitUntil(p);
+  } else {
+    await Promise.all(inFlight);
   }
   return resp;
 }
