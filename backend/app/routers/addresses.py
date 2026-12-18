@@ -7,6 +7,7 @@ snapshot logic continue to work without changes.
 
 import json
 import logging
+import os
 import urllib.parse
 import urllib.request
 
@@ -24,6 +25,39 @@ router = APIRouter(prefix="/addresses", tags=["addresses"])
 logger = logging.getLogger(__name__)
 
 _USER_AGENT = "ShopOn/1.0 (https://whatnot-clone5.onrender.com)"
+# Cloudflare Worker /geo/search proxy: Render and mobile networks are often
+# blocked by public geocoder hosts (Photon refused, Nominatim 629), while
+# Cloudflare's egress reaches them fine.
+GEO_PROXY_BASE = os.getenv(
+    "GEO_PROXY_BASE", "https://whatnot-clone5.roshanbabubl.workers.dev"
+).rstrip("/")
+
+
+def _worker_results(q: str) -> list[dict]:
+    url = f"{GEO_PROXY_BASE}/geo/search?" + urllib.parse.urlencode({"q": q})
+    data = _get_json(url, timeout=12.0)
+    rows = data.get("results") if isinstance(data, dict) else None
+    out: list[dict] = []
+    for i, r in enumerate(rows or []):
+        if not isinstance(r, dict):
+            continue
+        line = str(r.get("line") or "").strip()
+        if not line:
+            continue
+        out.append(
+            {
+                "key": str(r.get("key") or f"w{i}"),
+                "title": str(r.get("title") or line).strip(),
+                "subtitle": str(r.get("subtitle") or "").strip(),
+                "line": line,
+                "line2": str(r.get("line2") or "").strip(),
+                "city": str(r.get("city") or "").strip(),
+                "state": str(r.get("state") or "").strip(),
+                "postcode": str(r.get("postcode") or "").strip(),
+                "country": str(r.get("country") or "").strip(),
+            }
+        )
+    return out
 
 
 def _get_json(url: str, timeout: float = 8.0):
@@ -159,21 +193,24 @@ def _nominatim_results(q: str) -> list[dict]:
 @router.get("/search")
 def search_addresses(q: str = Query(default="", max_length=200)):
     """Worldwide address search proxied through the backend (mobile clients may
-    not be able to reach public geocoders directly). Photon first, Nominatim
-    fallback."""
+    not be able to reach public geocoders directly). Tries the Cloudflare
+    Worker geo proxy first, then direct Photon, then Nominatim."""
     query = q.strip()
     if len(query) < 2:
         return {"results": []}
     results: list[dict] = []
-    try:
-        results = _photon_results(query)
-    except Exception as exc:  # network / upstream errors -> try fallback
-        logger.warning("Photon address search failed: %s", exc)
-    if not results:
+    for name, fn in (
+        ("geo-proxy", _worker_results),
+        ("photon", _photon_results),
+        ("nominatim", _nominatim_results),
+    ):
         try:
-            results = _nominatim_results(query)
-        except Exception as exc:
-            logger.warning("Nominatim address search failed: %s", exc)
+            results = fn(query)
+        except Exception as exc:  # network / upstream errors -> next provider
+            logger.warning("Address search (%s) failed: %s", name, exc)
+            results = []
+        if results:
+            break
     return {"results": results}
 
 

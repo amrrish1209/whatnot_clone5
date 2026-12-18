@@ -1330,16 +1330,35 @@ def test_address_book_crud_and_default_sync(client):
 def test_address_search_proxy_and_fallback(client, monkeypatch):
     from app.routers import addresses as addr_router
 
-    monkeypatch.setattr(addr_router, "_photon_results", lambda q: [{
-        "key": "p1", "title": "Meenakshi Garden Main",
+    # Worker proxy first: when it returns results, direct geocoders are skipped.
+    monkeypatch.setattr(addr_router, "_worker_results", lambda q: [{
+        "key": "w1", "title": "Meenakshi Garden Main",
         "subtitle": "Nagercoil, Tamil Nadu, India",
         "line": "Meenakshi Garden Main", "line2": "",
         "city": "Nagercoil", "state": "Tamil Nadu", "postcode": "629002",
         "country": "India",
     }])
+    direct_called = {"n": 0}
+
+    def direct_should_not_run(q):
+        direct_called["n"] += 1
+        return []
+
+    monkeypatch.setattr(addr_router, "_photon_results", direct_should_not_run)
     r = client.get("/addresses/search", params={"q": "Meenakshi garden Nagercoil"})
     assert r.status_code == 200, r.text
     assert r.json()["results"][0]["title"] == "Meenakshi Garden Main"
+    assert direct_called["n"] == 0
+
+    # Worker empty/failing -> direct Photon.
+    monkeypatch.setattr(addr_router, "_worker_results", lambda q: [])
+    monkeypatch.setattr(addr_router, "_photon_results", lambda q: [{
+        "key": "p1", "title": "Photon Place", "subtitle": "India",
+        "line": "Photon Place", "line2": "", "city": "X", "state": "Y",
+        "postcode": "560001", "country": "India",
+    }])
+    r = client.get("/addresses/search", params={"q": "Photon Place"})
+    assert r.json()["results"][0]["title"] == "Photon Place"
 
     called = {"n": 0}
 
@@ -1351,6 +1370,7 @@ def test_address_search_proxy_and_fallback(client, monkeypatch):
     assert client.get("/addresses/search", params={"q": "M"}).json()["results"] == []
     assert called["n"] == 0
 
+    # Direct providers fail -> Nominatim fallback.
     monkeypatch.setattr(addr_router, "_nominatim_results", lambda q: [{
         "key": "n1", "title": "10 Downing Street",
         "subtitle": "London, England, United Kingdom",
@@ -1364,6 +1384,22 @@ def test_address_search_proxy_and_fallback(client, monkeypatch):
     monkeypatch.setattr(addr_router, "_nominatim_results", boom)
     r = client.get("/addresses/search", params={"q": "somewhere"})
     assert r.status_code == 200 and r.json()["results"] == []
+
+
+def test_worker_results_mapping_and_sanitizing(monkeypatch):
+    from app.routers import addresses as addr_router
+
+    sample = {"results": [
+        {"key": "p1", "title": "Meenakshi Garden Main", "subtitle": "Nagercoil, India",
+         "line": "Meenakshi Garden Main", "line2": "", "city": "Nagercoil",
+         "state": "Tamil Nadu", "postcode": "629002", "country": "India"},
+        {"title": "No line", "line": ""},
+        "garbage",
+    ]}
+    monkeypatch.setattr(addr_router, "_get_json", lambda url, timeout=8.0: sample)
+    rows = addr_router._worker_results("Meenakshi")
+    assert len(rows) == 1 and rows[0]["city"] == "Nagercoil"
+    assert rows[0]["line2"] == ""
 
 
 def test_photon_and_nominatim_result_mapping(monkeypatch):

@@ -25,4 +25,5 @@ run_worker_first = [
   "/images/*",
   "/media/*",
   "/health",
+  "/geo/*",
 ]
