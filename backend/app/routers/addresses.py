@@ -157,7 +157,7 @@ def _nominatim_results(q: str) -> list[dict]:
 
 
 @router.get("/search")
-def search_addresses(q: str = Query(default="", max_length=200)):
+def search_addresses(q: str = Query(default="", max_length=200), debug: bool = False):
     """Worldwide address search proxied through the backend (mobile clients may
     not be able to reach public geocoders directly). Photon first, Nominatim
     fallback."""
@@ -165,16 +165,22 @@ def search_addresses(q: str = Query(default="", max_length=200)):
     if len(query) < 2:
         return {"results": []}
     results: list[dict] = []
+    errors: list[str] = []
     try:
         results = _photon_results(query)
     except Exception as exc:  # network / upstream errors -> try fallback
         logger.warning("Photon address search failed: %s", exc)
+        errors.append(f"photon: {type(exc).__name__}: {exc}")
     if not results:
         try:
             results = _nominatim_results(query)
+            errors.append(f"nominatim ok: {len(results)}")
         except Exception as exc:
             logger.warning("Nominatim address search failed: %s", exc)
-    return {"results": results}
+            errors.append(f"nominatim: {type(exc).__name__}: {exc}")
+    if not results:
+        errors.append(f"photon count: {len(results)}")
+    return {"results": results, **({"errors": errors} if debug else {})}
 
 
 def _serialize(a: UserAddress) -> dict:
