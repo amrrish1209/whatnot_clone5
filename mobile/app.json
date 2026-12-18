@@ -23,7 +23,7 @@
       }
     },
     "android": {
-      "package": "com.shopon",
+      "package": "com.shoponliv",
       "googleServicesFile": "./google-services.json",
       "permissions": [
         "android.permission.CAMERA",
