@@ -318,7 +318,7 @@ function geoPlace(opts: {
 type GeoDebug = { photon: string[]; nominatim: string[]; arcgis: string[]; google: string[] };
 
 // Bump when the search pipeline/ranking changes so stale edge caches are skipped.
-const GEO_SEARCH_VERSION = 'v5';
+const GEO_SEARCH_VERSION = 'v6';
 const GEO_ARCGIS_BASE = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer';
 
 function geoQ(base: string, params: Record<string, string>): string {
