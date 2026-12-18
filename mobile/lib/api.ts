@@ -175,6 +175,11 @@ export function mediaSrc(url?: string | null): string | undefined {
  * Native FormData wants {uri, name, type}; web wants a real Blob/File
  * (sending the RN object shape on web uploads "[object Object]" and
  * the backend rightly rejects it with 422).
+ *
+ * Native uploads go through XMLHttpRequest (React Native's networking)
+ * instead of fetch: Expo's fetch cannot send a {uri, name, type} part
+ * ("Unsupported FormDataPart implementation"), while RN's XHR streams
+ * the file from its URI natively.
  */
 export async function uploadMediaImage(
   token: string,
@@ -183,20 +188,38 @@ export async function uploadMediaImage(
   mimeType: string,
 ): Promise<string> {
   const form = new FormData();
+  let status = 0;
+  let raw = '';
   if (Platform.OS === 'web') {
     const blob = await (await fetch(uri)).blob();
     form.append('file', blob, name);
+    const res = await fetch(`${apiBase()}/media/image`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+    status = res.status;
+    raw = await res.text();
   } else {
     form.append('file', { uri, name, type: mimeType } as never);
+    ({ status, raw } = await new Promise<{ status: number; raw: string }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${apiBase()}/media/image`);
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.onload = () => resolve({ status: xhr.status, raw: xhr.responseText || '' });
+      xhr.onerror = () => reject(new Error('Upload failed — check your internet connection'));
+      xhr.ontimeout = () => reject(new Error('Upload timed out — try a smaller image'));
+      xhr.send(form as never);
+    }));
   }
-  const res = await fetch(`${apiBase()}/media/image`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
-  });
-  const data = (await res.json().catch(() => null)) as { url?: string; detail?: string } | null;
-  if (!res.ok || !data?.url) {
-    throw new Error(typeof data?.detail === 'string' ? data.detail : `Upload failed (${res.status})`);
+  let data: { url?: string; detail?: string } | null = null;
+  try {
+    data = JSON.parse(raw) as { url?: string; detail?: string };
+  } catch {
+    data = null;
+  }
+  if (status < 200 || status >= 300 || !data?.url) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail : `Upload failed (${status})`);
   }
   return data.url;
 }
