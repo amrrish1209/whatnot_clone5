@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { PermissionsAndroid, Platform, StyleSheet, Text, View } from 'react-native';
+import { PermissionsAndroid, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError, apiJson } from './api';
 
@@ -34,6 +34,22 @@ function CameraTrackView({
   const participantRef = useRef(localParticipant);
   participantRef.current = localParticipant;
   const enabledRef = useRef(false);
+  // Which lens is publishing: front ('user') by default, flippable to the
+  // back camera (best for showing products) and back again.
+  const [facing, setFacing] = useState<'user' | 'environment'>('user');
+
+  const flipCamera = useCallback(async () => {
+    const next = facing === 'user' ? 'environment' : 'user';
+    try {
+      // Republish from the other lens without reconnecting the room.
+      await participantRef.current.setCameraEnabled(false);
+      await participantRef.current.setCameraEnabled(true, { facingMode: next } as never);
+      setFacing(next);
+    } catch {
+      // Switching failed (e.g. no back camera) — restore the previous lens.
+      await participantRef.current.setCameraEnabled(true, { facingMode: facing } as never).catch(() => {});
+    }
+  }, [facing]);
 
   // Enable once, after the room is connected (enabling earlier silently
   // fails in livekit-client) and Android camera/mic permissions are
@@ -112,8 +128,18 @@ function CameraTrackView({
         style={styles.fillAbs}
         objectFit="cover"
         zOrder={1}
-        mirror={isPublisher && first.participant?.isLocal}
+        mirror={isPublisher && first.participant?.isLocal && facing === 'user'}
       />
+      {isPublisher ? (
+        <Pressable
+          style={styles.flipBtn}
+          onPress={() => void flipCamera()}
+          accessibilityLabel="Switch camera"
+          hitSlop={10}
+        >
+          <Text style={styles.flipText}>🔄</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -201,7 +227,7 @@ export default function LiveCamera(props: {
   return (
     <View style={styles.fill}>
       {props.children}
-      <View style={styles.fill} pointerEvents="none">
+      <View style={styles.fill} pointerEvents="box-none">
         <Room
           serverUrl={tokenData.ws_url}
           token={tokenData.token}
@@ -232,6 +258,18 @@ export default function LiveCamera(props: {
 const styles = StyleSheet.create({
   fill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   fillAbs: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%' },
+  flipBtn: {
+    position: 'absolute',
+    top: 110,
+    right: 14,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(12,12,12,0.75)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flipText: { fontSize: 20 },
   statusPill: {
     position: 'absolute', left: 12, bottom: 230, maxWidth: '75%',
     backgroundColor: 'rgba(12,12,12,0.88)', borderRadius: 999,

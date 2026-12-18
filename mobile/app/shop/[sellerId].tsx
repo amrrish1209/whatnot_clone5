@@ -24,7 +24,7 @@ import {
   money,
   unfollowSeller,
 } from '../../lib/api';
-import { registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
+import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 
 export default function ShopScreen() {
   const router = useRouter();
@@ -87,8 +87,12 @@ export default function ShopScreen() {
       await unfollowSeller(tok, sellerId);
     } else {
       await followSeller(tok, sellerId);
-      const t = await registerExpoPushToken().catch(() => null);
-      if (t) await syncExpoPushToken(tok).catch(() => false);
+      // Only re-register if the user already turned push ON (never request
+      // the OS permission here — see the Account toggle).
+      if (await readPushWanted()) {
+        const t = await registerExpoPushToken().catch(() => null);
+        if (t) await syncExpoPushToken(tok).catch(() => false);
+      }
     }
   };
 
