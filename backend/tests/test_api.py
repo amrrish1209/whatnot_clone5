@@ -117,6 +117,17 @@ def test_register_duplicate_email_conflict(client):
         },
     )
     assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]
+
+
+def test_check_email_reports_existing_account(client):
+    register(client, "taken@example.com", "takenuser", "buyer")
+    r = client.post("/auth/check-email", json={"email": "TAKEN@Example.com"})
+    assert r.status_code == 200
+    assert r.json() == {"exists": True}
+    r = client.post("/auth/check-email", json={"email": "nobody@example.com"})
+    assert r.status_code == 200
+    assert r.json() == {"exists": False}
 
 
 def test_register_short_password_rejected(client):
@@ -195,6 +206,43 @@ def test_google_login_creates_and_reuses_account(client, monkeypatch):
     assert r.status_code == 200, r.text
     assert r.json()["user"]["id"] == first_id
     assert r.json()["user"]["role"] == "seller"
+
+
+def test_social_signup_create_only_reports_existing_account(client, monkeypatch):
+    _fake_google(monkeypatch, {
+        "g-new": {
+            "sub": "google-sub-signup",
+            "email": "signup.google@example.com",
+            "email_verified": True,
+            "name": "Signup Google",
+        },
+        "g-new-again": {
+            "sub": "google-sub-signup",
+            "email": "signup.google@example.com",
+            "email_verified": True,
+            "name": "Signup Google",
+        },
+        "g-same-email-other-sub": {
+            "sub": "google-sub-other",
+            "email": "signup.google@example.com",
+            "email_verified": True,
+            "name": "Other Google",
+        },
+    })
+    # First sign-up creates the account.
+    r = client.post("/auth/google", json={"credential": "g-new", "create_only": True})
+    assert r.status_code == 200, r.text
+    # Signing up again with the same Google account reports it already exists.
+    r = client.post("/auth/google", json={"credential": "g-new-again", "create_only": True})
+    assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]
+    # Same email via another Google subject is also an existing account.
+    r = client.post("/auth/google", json={"credential": "g-same-email-other-sub", "create_only": True})
+    assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]
+    # Normal log in (no create_only) still works.
+    r = client.post("/auth/google", json={"credential": "g-new-again", "role": "buyer"})
+    assert r.status_code == 200, r.text
 
 
 def test_google_login_links_existing_email_account(client, monkeypatch):
@@ -323,6 +371,34 @@ def test_firebase_login_creates_reuses_and_links(client, monkeypatch):
     assert r.status_code == 200, r.text
     assert r.json()["user"]["id"] == existing["id"]
     assert r.json()["user"]["role"] == "buyer"
+
+
+def test_firebase_signup_create_only_reports_existing_account(client, monkeypatch):
+    _fake_firebase(monkeypatch, {
+        "fb-signup": {"sub": "fb-uid-signup", "email": "signup.fb@example.com", "name": "Signup Fb"},
+        "fb-same-email": {"sub": "fb-uid-other", "email": "signup.fb@example.com"},
+        "fb-existing-password": {"sub": "fb-uid-pw", "email": "pw.fb@example.com"},
+    })
+    register(client, "pw.fb@example.com", "pwfbuser", "buyer")
+
+    # First sign-up creates the account.
+    r = client.post("/auth/firebase", json={"id_token": "fb-signup", "create_only": True})
+    assert r.status_code == 200, r.text
+    # Signing up again reports the account already exists.
+    r = client.post("/auth/firebase", json={"id_token": "fb-signup", "create_only": True})
+    assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]
+    # Existing password account with the same email also reports it exists.
+    r = client.post("/auth/firebase", json={"id_token": "fb-existing-password", "create_only": True})
+    assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]
+    # Same email via another Firebase uid also reports it exists.
+    r = client.post("/auth/firebase", json={"id_token": "fb-same-email", "create_only": True})
+    assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]
+    # Normal log in still works.
+    r = client.post("/auth/firebase", json={"id_token": "fb-signup"})
+    assert r.status_code == 200, r.text
 
 
 def test_firebase_login_rejects_bad_unconfigured_and_suspended(client, monkeypatch):

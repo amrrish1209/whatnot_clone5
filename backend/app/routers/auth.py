@@ -3,7 +3,7 @@ import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.address import parse_shipping_address, validate_shipping_address
@@ -13,6 +13,7 @@ from app.google_auth import verify_google_credential
 from app.models import Role, User, UserAddress
 from app.routers.referrals import resolve_inviter_id
 from app.schemas import (
+    EmailCheckIn,
     FirebaseLogin,
     GoogleLogin,
     PasswordChange,
@@ -27,19 +28,31 @@ from app.security import create_access_token, get_current_user, hash_password, v
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+ACCOUNT_EXISTS_DETAIL = "An account with this email already exists — please log in instead."
+
+
+@router.post("/check-email")
+def check_email(payload: EmailCheckIn, db: Session = Depends(get_db)):
+    """Tell the sign-up form whether an account already exists for an email."""
+    email = str(payload.email).strip().lower()
+    existing = db.scalar(select(User).where(func.lower(User.email) == email))
+    return {"exists": existing is not None}
+
 
 @router.post("/register", response_model=TokenOut, status_code=status.HTTP_201_CREATED)
 def register(payload: UserRegister, db: Session = Depends(get_db)):
     """Create a buyer or seller account and return a JWT for it."""
-    existing = db.scalar(
-        select(User).where(
-            or_(func.lower(User.email) == payload.email.lower(), User.username == payload.username)
-        )
-    )
+    existing = db.scalar(select(User).where(func.lower(User.email) == payload.email.lower()))
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An account with that email or username already exists",
+            detail=ACCOUNT_EXISTS_DETAIL,
+        )
+    taken_username = db.scalar(select(User).where(User.username == payload.username))
+    if taken_username is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="That username is already taken — please choose another.",
         )
     user = User(
         email=payload.email,
@@ -103,20 +116,29 @@ def _find_or_create_social_user(
     country: str = "",
     phone: str = "",
     referral_code: str = "",
+    create_only: bool = False,
 ) -> User:
     """Find-or-create the local account for a verified external identity.
 
     Matches by provider subject id first (``google_sub``/``firebase_uid``),
     then by email (linking the subject), else creates a new account with
     a random unknowable password (provider-only sign-in from then on).
+
+    With ``create_only`` (the sign-up form) an existing account is a 409 so
+    the UI can tell the user the account already exists instead of silently
+    treating it as newly created.
     """
     column = getattr(User, uid_column)
     user = db.scalar(select(User).where(column == uid))
     if user is None:
         user = db.scalar(select(User).where(func.lower(User.email) == email))
-        if user is not None:
-            if getattr(user, uid_column) and getattr(user, uid_column) != uid:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict_detail)
+    if user is not None:
+        if create_only:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=ACCOUNT_EXISTS_DETAIL)
+        linked = getattr(user, uid_column)
+        if linked and linked != uid:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict_detail)
+        if not linked:
             setattr(user, uid_column, uid)
             db.commit()
             db.refresh(user)
@@ -171,6 +193,7 @@ def google_login(payload: GoogleLogin, db: Session = Depends(get_db)):
         role=payload.role,
         conflict_detail="This email is linked to a different Google account",
         referral_code=payload.referral_code,
+        create_only=payload.create_only,
     )
 
     if not user.is_active:
@@ -215,6 +238,7 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
                 country=payload.country,
                 phone=payload.phone,
                 referral_code=payload.referral_code,
+                create_only=payload.create_only,
             )
             if not guser.is_active:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
@@ -244,6 +268,7 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
         country=payload.country,
         phone=payload.phone,
         referral_code=payload.referral_code,
+        create_only=payload.create_only,
     )
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
@@ -330,7 +355,7 @@ def update_me(
         if taken is not None and taken.id != current_user.id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="An account with that email already exists",
+                detail=ACCOUNT_EXISTS_DETAIL,
             )
         current_user.email = payload.email
     db.commit()

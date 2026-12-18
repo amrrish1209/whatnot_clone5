@@ -200,7 +200,7 @@ function authUserFromBackend(u: BackendAuthUser): User {
 async function exchangeFirebaseToken(
   idToken: string,
   role: 'buyer' | 'seller',
-  profile?: { full_name?: string; country?: string; phone?: string },
+  profile?: { full_name?: string; country?: string; phone?: string; create_only?: boolean },
 ): Promise<{ access_token: string; user: BackendAuthUser }> {
   return apiJson<{ access_token: string; user: BackendAuthUser }>('/auth/firebase', {
     method: 'POST',
@@ -210,6 +210,7 @@ async function exchangeFirebaseToken(
       full_name: profile?.full_name || '',
       country: profile?.country || '',
       phone: profile?.phone || '',
+      create_only: !!profile?.create_only,
     },
   });
 }
@@ -5784,9 +5785,18 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
         // verified Firebase ID token for our session JWT.
         try {
           if (mode === 'signup') {
-            // Create-only sign-up: create the Firebase account, then
-            // immediately sign back out — the user logs in themselves
-            // from the Log in tab (no auto-login on sign-up).
+            // Create-only sign-up: first check our own account book (covers
+            // accounts first created through Google or before Firebase), then
+            // create the Firebase account and immediately sign back out — the
+            // user logs in themselves from the Log in tab.
+            const check = await apiJson<{ exists: boolean }>('/auth/check-email', {
+              method: 'POST',
+              body: { email: cleanEmail },
+            });
+            if (check.exists) {
+              setError('An account with this email already exists — please log in instead.');
+              return;
+            }
             await firebaseEmailSignup(cleanEmail, password);
             await firebaseSignOutUser().catch(() => { /* ignore */ });
             setEmail(cleanEmail);
@@ -5881,7 +5891,7 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
         user: { id: number; full_name: string; username: string; email: string; country: string; phone?: string; role: string; is_admin?: boolean };
       }>('/auth/google', {
         method: 'POST',
-        body: { credential: response.credential, role: roleRef.current },
+        body: { credential: response.credential, role: roleRef.current, create_only: mode === 'signup' },
       });
       if (mode === 'signup') {
         // Create-only sign-up: backend account now exists; do not log in.
@@ -5917,9 +5927,16 @@ function AuthModal({ mode, setMode, onClose, onSuccess }: {
     try {
       const idToken = await firebaseGoogleLogin();
       if (mode === 'signup') {
-        // Create-only sign-up: Firebase account now exists; sign straight
-        // back out and send them to Log in (profile syncs at real login).
-        await firebaseSignOutUser().catch(() => { /* ignore */ });
+        // Create-only sign-up: verify with the backend that the account is
+        // new (create it now); an existing account comes back as 409 so we
+        // can say it already exists. Always sign back out of Firebase after.
+        try {
+          await exchangeFirebaseToken(idToken, roleRef.current, {
+            full_name: name.trim(), country, phone: phone.trim(), create_only: true,
+          });
+        } finally {
+          await firebaseSignOutUser().catch(() => { /* ignore */ });
+        }
         setNotice('Account created — please log in with Google.');
         setMode('login');
         return;
