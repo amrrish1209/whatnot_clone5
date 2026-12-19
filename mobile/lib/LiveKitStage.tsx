@@ -65,7 +65,7 @@ function CameraTrackView({
         if (gum) {
           const stream = await gum.call(nav.mediaDevices, { video: { facingMode: next }, audio: false });
           const ms = stream.getVideoTracks()[0];
-          await track.replaceTrack(ms, true);
+          await track.replaceTrack(ms);
         }
       }
       if (lensOf() !== next && !track) {
