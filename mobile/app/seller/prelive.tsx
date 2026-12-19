@@ -61,7 +61,7 @@ export default function PreLiveScreen() {
       const streamId = await goLiveShow(token, show);
       router.replace(`/room/${streamId}` as Href);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not go live — backend unreachable.');
+      setErr(e instanceof Error ? e.message : 'Could not go live â€” backend unreachable.');
       setStarting(false);
     }
   };
@@ -70,41 +70,41 @@ export default function PreLiveScreen() {
     <ScrollView contentContainerStyle={styles.content}>
       <Text style={styles.h}>Pre-live check</Text>
       <Text style={styles.muted}>
-        {show.title} · {show.category} · {show.visibility === 'public' ? 'Public' : 'Followers only'}
-        {show.combinedShipping ? ' · Combined shipping' : ''}
+        {show.title} Â· {show.category} Â· {show.visibility === 'public' ? 'Public' : 'Followers only'}
+        {show.combinedShipping ? ' Â· Combined shipping' : ''}
       </Text>
 
       <View style={styles.card}>
-        <Text style={styles.cardH}>🔴 LIVE when you start</Text>
+        <Text style={styles.cardH}>ðŸ”´ LIVE when you start</Text>
         <Text style={styles.muted}>
-          Your room opens as soon as the stream is live — listings are uploaded in the background and appear in the
+          Your room opens as soon as the stream is live â€” listings are uploaded in the background and appear in the
           queue as they land. Camera publishing from the Expo app arrives with the LiveKit stage (next stage); product
           photos/videos already play for viewers.
         </Text>
         <Text style={styles.muted}>Products: {show.listingIds.length} in running order</Text>
         {listings.map((l, i) => (
           <Text key={l.id} style={styles.muted}>
-            {i + 1}. {l.format === 'auction' ? '🔨' : l.format === 'buy_now' ? '🛍️' : '🎁'} {l.title} — £{listingPrice(l) || 0}
-            {l.quantity > 1 ? ` · qty ${l.quantity}` : ''}
+            {i + 1}. {l.format === 'auction' ? 'ðŸ”¨' : l.format === 'buy_now' ? 'ðŸ›ï¸' : 'ðŸŽ'} {l.title} â€” Â£{listingPrice(l) || 0}
+            {l.quantity > 1 ? ` Â· qty ${l.quantity}` : ''}
           </Text>
         ))}
         {show.listingIds.length === 0 ? (
-          <Text style={styles.warn}>⚠️ This show has no products yet — you can go live and add lots from the room.</Text>
+          <Text style={styles.warn}>âš ï¸ This show has no products yet â€” you can go live and add lots from the room.</Text>
         ) : null}
       </View>
 
       {err ? <Text style={styles.error}>{err}</Text> : null}
       <Pressable style={styles.btn} onPress={start} disabled={starting}>
         {starting ? (
-          <ActivityIndicator color="#111111" />
+          <ActivityIndicator color={C.text} />
         ) : (
-          <Text style={styles.btnText}>{confirm ? 'Confirm — Start Show 🔴' : 'Start Show / Go Live'}</Text>
+          <Text style={styles.btnText}>{confirm ? 'Confirm â€” Start Show ðŸ”´' : 'Start Show / Go Live'}</Text>
         )}
       </Pressable>
       <Pressable style={styles.ghostBtn} onPress={() => router.back()} disabled={starting}>
         <Text style={styles.ghostBtnText}>Back</Text>
       </Pressable>
-      <Text style={styles.muted}>Tip: followers who turned on notifications get a “Seller is LIVE” push when you start.</Text>
+      <Text style={styles.muted}>Tip: followers who turned on notifications get a â€œSeller is LIVEâ€ push when you start.</Text>
     </ScrollView>
   );
 }
@@ -118,8 +118,9 @@ const styles = StyleSheet.create({
   cardH: { color: C.text, fontWeight: '800', fontSize: 16 },
   warn: { color: '#b45309', fontWeight: '600' },
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, marginTop: 12 },
-  btn: { backgroundColor: C.yellow, borderWidth: 1.5, borderColor: '#111111', borderRadius: 999, paddingVertical: 15, alignItems: 'center', marginTop: 18 },
-  btnText: { color: '#111111', fontWeight: '900', fontSize: 16 },
+  btn: { backgroundColor: C.yellow, borderWidth: 1.5, borderColor: C.text, borderRadius: 999, paddingVertical: 15, alignItems: 'center', marginTop: 18 },
+  btnText: { color: C.text, fontWeight: '900', fontSize: 16 },
   ghostBtn: { borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginTop: 8 },
   ghostBtnText: { color: C.text, fontWeight: '700' },
 });
+

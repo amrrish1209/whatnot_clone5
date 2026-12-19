@@ -4196,7 +4196,7 @@ function LiveRoom(props: {
                   ? <p className="muted center">No auction items in this show yet.</p>
                   : room.lots.filter((l) => l.listingType !== 'buy_now').map((l) => (
                     <button key={l.id} className="store-row" onClick={() => { setStoreOpen(false); props.onProduct(l); }}>
-                      <span className="lot-emoji" style={{ background: '#eee' }}>{l.emoji}</span>
+                      <span className="lot-emoji" style={{ background: 'var(--soft)' }}>{l.emoji}</span>
                       <span className="store-row-meta">
                         <strong>{l.title}</strong>
                         <span className="muted small">{l.sold ? `Sold ${fmt(l.currentBid)}` : `${fmt(l.currentBid)} · ${(l.backendStatus ?? 'queued').toUpperCase()}`}</span>
@@ -4209,7 +4209,7 @@ function LiveRoom(props: {
                   ? <p className="muted center">No Buy It Now items yet — fixed-price items will appear here.</p>
                   : room.lots.filter((l) => l.listingType === 'buy_now').map((l) => (
                     <div key={l.id} className="store-row">
-                      <span className="lot-emoji" style={{ background: '#eee' }}>{l.emoji}</span>
+                      <span className="lot-emoji" style={{ background: 'var(--soft)' }}>{l.emoji}</span>
                       <span className="store-row-meta">
                         <strong>{l.title}</strong>
                         <span className="muted small">{flashActiveFor(l) ? `⚡ ${fmt(l.flashPrice!)} (was ${fmt(l.buyNow ?? l.currentBid)}) · ` : ''}{fmt(buyPriceFor(l))} · {l.stock ?? 0} left{l.acceptOffers ? ' · Offers accepted' : ''}</span>
@@ -4227,7 +4227,7 @@ function LiveRoom(props: {
                   ? <p className="muted center">Nothing sold yet in this show.</p>
                   : room.lots.filter((l) => l.sold).map((l) => (
                     <div key={l.id} className="store-row">
-                      <span className="lot-emoji" style={{ background: '#eee' }}>{l.emoji}</span>
+                      <span className="lot-emoji" style={{ background: 'var(--soft)' }}>{l.emoji}</span>
                       <span className="store-row-meta">
                         <strong>{l.title}</strong>
                         <span className="muted small">Sold {fmt(l.currentBid)}{l.bids[0] ? ` to ${l.bids[0].user}` : ''}</span>
@@ -4240,7 +4240,7 @@ function LiveRoom(props: {
                 <>
                   {room.lots.filter((l) => l.listingType === 'giveaway').map((l) => (
                     <div key={l.id} className="store-row">
-                      <span className="lot-emoji" style={{ background: '#eee' }}>{l.emoji}</span>
+                      <span className="lot-emoji" style={{ background: 'var(--soft)' }}>{l.emoji}</span>
                       <span className="store-row-meta">
                         <strong>🎁 {l.title}</strong>
                         <span className="muted small">{l.sold ? 'Winner picked ✓' : giveawayState?.productId === l.backendId ? `${giveawayState!.entrants} entered · ${Math.max(0, Math.ceil((giveawayState!.endsAtMs - nowTick) / 1000))}s left` : 'FREE · £0 seller-covered'}</span>
@@ -4260,7 +4260,7 @@ function LiveRoom(props: {
                   ))}
                   {(props.giveawayListings ?? []).filter((l) => !room.lots.some((x) => x.backendId === l.productId)).map((l) => (
                     <div key={l.id} className="store-row">
-                      <span className="lot-emoji" style={{ background: '#eee' }}>{emojiForCategory(l.category)}</span>
+                      <span className="lot-emoji" style={{ background: 'var(--soft)' }}>{emojiForCategory(l.category)}</span>
                       <span className="store-row-meta">
                         <strong>🎁 {l.title}</strong>
                         <span className="muted small">{l.followersOnly ? 'Followers only · ' : ''}{(l.entrants || []).length} entered</span>
@@ -4283,7 +4283,7 @@ function LiveRoom(props: {
                       const prod = room.lots.find((l) => l.backendId === o.product_id);
                       return (
                         <div key={o.id} className="store-row">
-                          <span className="lot-emoji" style={{ background: '#eee' }}>{prod?.emoji ?? '💬'}</span>
+                          <span className="lot-emoji" style={{ background: 'var(--soft)' }}>{prod?.emoji ?? '💬'}</span>
                           <span className="store-row-meta">
                             <strong>{prod?.title ?? `Item #${o.product_id}`}</strong>
                             <span className="muted small">{isOwner ? `by ${o.buyer_username || `user-${o.buyer_id}`} · ` : ''}{fmt(Number(o.amount))} · {o.status}</span>
@@ -4554,7 +4554,7 @@ function AdminPage({ token, userEmail, onSignOut, notify }: { token: string | nu
     }
   };
   const initials = (u: AdminUser) => (u.full_name || u.username || 'U').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
-  const avatarBg = (id: number) => ['#ffe414', '#ddd6fe', '#bfdbfe', '#fde68a'][id % 4];
+  const avatarBg = (id: number) => ['var(--yellow)', '#ddd6fe', '#bfdbfe', '#fde68a'][id % 4];
   return (
     <main className="admin-page">
       <div className="admin-head">
@@ -5437,7 +5437,7 @@ function ActivityPage({ token, userId, role, orders, following = [], rooms = [],
 
   const orderRow = (o: Order, kind: 'bought' | 'sold') => (
     <li key={o.id} className="order">
-      <span className="lot-emoji lg" style={{ background: '#eee' }}>{o.emoji}</span>
+      <span className="lot-emoji lg" style={{ background: 'var(--soft)' }}>{o.emoji}</span>
       <div className="order-meta">
         <strong>{o.title}</strong>
         <span className="muted small">{kind === 'bought' ? `from ${o.seller}` : `to Buyer #${o.buyerId}`} · {o.status}</span>
@@ -5529,7 +5529,7 @@ function ActivityPage({ token, userId, role, orders, following = [], rooms = [],
           <ul className="orders">
             {myBids.map((b) => (
               <li key={b.key} className="order">
-                <span className="lot-emoji lg" style={{ background: '#eee' }}>{emojiForCategory(b.category)}</span>
+                <span className="lot-emoji lg" style={{ background: 'var(--soft)' }}>{emojiForCategory(b.category)}</span>
                 <div className="order-meta">
                   <strong>{b.title}</strong>
                   <span className="muted small">{b.category} · {bidStatus(b)}</span>
