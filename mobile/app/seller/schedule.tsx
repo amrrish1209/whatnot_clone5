@@ -29,6 +29,29 @@ function fmtDate(iso: string): string {
   return d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** Typing-free date picker options: today through the next 30 days. */
+function nextDays(count: number): { iso: string; label: string }[] {
+  const out: { iso: string; label: string }[] = [];
+  for (let i = 0; i < count; i++) {
+    const d = new Date();
+    d.setDate(d.getDate() + i);
+    out.push({
+      iso: `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`,
+      label:
+        i === 0
+          ? 'Today'
+          : i === 1
+            ? 'Tomorrow'
+            : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }),
+    });
+  }
+  return out;
+}
+
 export default function ScheduleShowScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ preselectListingId?: string; fromAddToShow?: string }>();
@@ -42,7 +65,8 @@ export default function ScheduleShowScreen() {
     const pad = (n: number) => String(n).padStart(2, '0');
     return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
   });
-  const [time, setTime] = useState('19:00');
+  const [hour, setHour] = useState(19);
+  const [minute, setMinute] = useState(0);
   const [doneMsg, setDoneMsg] = useState('');
   const [visibility, setVisibility] = useState<'public' | 'followers'>('public');
   const [combined, setCombined] = useState(true);
@@ -78,7 +102,7 @@ export default function ScheduleShowScreen() {
     if (m1) isoDate = rawDate;
     else if (m2) isoDate = `${m2[3]}-${m2[2].padStart(2, '0')}-${m2[1].padStart(2, '0')}`;
     if (!isoDate) return setErr('Date could not be read — use 2026-12-20 or 20-12-2026.');
-    const hhmm = /^\d{2}:\d{2}$/.test(time.trim()) ? time.trim() : '19:00';
+    const hhmm = `${pad2(hour)}:${pad2(minute)}`;
     setBusy(true);
     setErr('');
     try {
@@ -154,15 +178,31 @@ export default function ScheduleShowScreen() {
         ))}
       </View>
 
-      <View style={styles.row2}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.label}>Date (YYYY-MM-DD)</Text>
-          <TextInput style={styles.input} value={date} onChangeText={setDate} placeholder="2026-12-20" placeholderTextColor={C.muted} autoCapitalize="none" />
-        </View>
-        <View style={{ width: 110 }}>
-          <Text style={styles.label}>Time</Text>
-          <TextInput style={styles.input} value={time} onChangeText={setTime} placeholder="19:00" placeholderTextColor={C.muted} autoCapitalize="none" />
-        </View>
+      <Text style={styles.label}>Date</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        {nextDays(30).map((o) => (
+          <Pressable key={o.iso} onPress={() => setDate(o.iso)} style={[styles.chip, date === o.iso && styles.chipActive]}>
+            <Text style={[styles.chipText, date === o.iso && styles.chipTextActive]}>{o.label}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+
+      <Text style={styles.label}>Start time</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        {Array.from({ length: 12 }, (_, k) => 10 + k).map((h) => (
+          <Pressable key={h} onPress={() => setHour(h)} style={[styles.chip, hour === h && styles.chipActive]}>
+            <Text style={[styles.chipText, hour === h && styles.chipTextActive]}>
+              {h > 12 ? h - 12 : h} {h >= 12 ? 'PM' : 'AM'}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      <View style={styles.chips}>
+        {[0, 15, 30, 45].map((m) => (
+          <Pressable key={m} onPress={() => setMinute(m)} style={[styles.chip, minute === m && styles.chipActive]}>
+            <Text style={[styles.chipText, minute === m && styles.chipTextActive]}>:{pad2(m)}</Text>
+          </Pressable>
+        ))}
       </View>
 
       <Text style={styles.label}>Visibility</Text>
@@ -267,6 +307,7 @@ const styles = StyleSheet.create({
   label: { color: C.text, fontWeight: '700', marginTop: 14, marginBottom: 6 },
   input: { backgroundColor: C.input, borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: C.text },
   row2: { flexDirection: 'row', gap: 10 },
+  chipRow: { flexDirection: 'row', gap: 8, paddingRight: 8 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
   chipActive: { backgroundColor: C.text },
