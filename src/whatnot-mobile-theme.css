@@ -193,17 +193,22 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 }
 .mobile-nav button {
   flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px;
-  background: none; border: 0; color: #555555;
+  background: none; border: 0; color: var(--muted);
   font-size: 0.68rem; font-weight: 700; padding: 5px 2px; border-radius: 12px;
   min-height: 48px;
 }
-.mobile-nav button.active { background: none; color: var(--ink); }
+.mobile-nav button.active { background: none; color: var(--text); }
+.mobile-nav button.active .mobile-nav-icon { position: relative; }
+.mobile-nav button.active .mobile-nav-icon::after {
+  content: ''; position: absolute; left: 50%; bottom: -5px; transform: translateX(-50%);
+  width: 5px; height: 5px; border-radius: 50%; background: var(--primary);
+}
 .mobile-nav-icon { font-size: 1.12rem; line-height: 1.2; font-weight: 800; }
 .mobile-nav-icon.nav-avatar { font-size: 1rem; }
 .mobile-nav-icon.nav-sell {
-  background: transparent; border: 2px solid #111111; color: var(--ink);
-  width: 26px; height: 26px; border-radius: 50%;
-  display: grid; place-items: center; font-size: 1.05rem; line-height: 1;
+  background: var(--primary); border: 0; color: var(--on-primary);
+  width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 1.1rem; line-height: 1;
 }
 .toast { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); border-color: var(--yellow); z-index: 200; }
 
@@ -544,7 +549,7 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .app.cat-dark .mobile-nav { background: var(--card); border-top: 1px solid var(--line); }
 .app.cat-dark .mobile-nav button { color: #555555; }
 .app.cat-dark .mobile-nav button.active { color: var(--ink); background: none; }
-.app.cat-dark .mobile-nav-icon.nav-sell { border-color: var(--ink); color: var(--ink); }
+.app.cat-dark .mobile-nav-icon.nav-sell { background: var(--primary); color: var(--on-primary); }
 .categories-page {
   background: var(--card); color: var(--ink);
   margin: 0; padding: 6px 0 34px;
