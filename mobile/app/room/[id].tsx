@@ -41,6 +41,7 @@ import {
 import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 import { PhoenixLiveClient } from '../../lib/phoenix';
 import { loadStore } from '../../lib/store';
+import { categoryCover } from '../../lib/covers';
 import LiveCamera from '../../lib/LiveKitStage';
 
 type ChatMsg = { user: string; text: string; sys?: boolean };
@@ -1030,9 +1031,11 @@ export default function RoomScreen() {
           {lot ? (
             <LotVisual key={lot.id} product={lot} />
           ) : (
-            <View style={[styles.stageEmojiWrap, { backgroundColor: colorFor(stream.id) }]}>
-              <Text style={styles.stageEmoji}>{emojiFor(stream.category)}</Text>
-            </View>
+            <Image
+              source={stream.cover_url ? { uri: mediaSrc(stream.cover_url) } : categoryCover(stream.category)}
+              style={styles.stageImageFill}
+              resizeMode="cover"
+            />
           )}
         </LiveCamera>
         <View style={styles.stageShade} pointerEvents="none" />

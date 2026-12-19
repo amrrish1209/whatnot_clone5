@@ -165,6 +165,7 @@ class AdminKycRequest(BaseModel):
 class StreamCreate(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     category: str = Field(default="", max_length=80)
+    cover_url: str = Field(default="", max_length=500)
 
 
 class StreamStatusUpdate(BaseModel):
@@ -192,6 +193,7 @@ class StreamOut(BaseModel):
     seller_name: str = ""
     title: str
     category: str
+    cover_url: str = ""
     status: StreamStatus
     viewer_count: int
     started_at: datetime | None
