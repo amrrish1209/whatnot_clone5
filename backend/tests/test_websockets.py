@@ -283,7 +283,7 @@ def test_anti_sniping_extension_and_winner_at_expiry(client, accounts):
          ws(client, stream["id"], b1_tok) as c1, \
          ws(client, stream["id"], b2_tok) as c2:
         recv(sconn); recv(c1); recv(c2)
-        sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 3})
+        sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 3, "extension_seconds": 5, "window_seconds": 10})
         started = recv(c2)
         assert started["type"] == "auction:started"
         started_ends = datetime.fromisoformat(started["ends_at"])
@@ -323,6 +323,30 @@ def test_anti_sniping_extension_and_winner_at_expiry(client, accounts):
     orders = client.get("/orders", headers=auth(b2_tok)).json()
     mine = [o for o in orders if o["product_id"] == pid]
     assert len(mine) == 1 and float(mine[0]["amount"]) == 150
+
+
+def test_bid_does_not_extend_timer_by_default(client, accounts):
+    """A bid must not move the countdown unless the seller asked for an
+    anti-sniping extension (extension_seconds)."""
+    stream, product = make_live_stream_and_product(client, accounts, start="100")
+    seller_tok, _ = accounts["seller"]
+    b1_tok, _buyer1 = accounts["buyer1"]
+    pid = product["id"]
+    with ws(client, stream["id"], seller_tok) as sconn, \
+         ws(client, stream["id"], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        sconn.send_json({"type": "pin_product", "product_id": pid, "duration_seconds": 3})
+        started = recv(c1)
+        assert started["type"] == "auction:started"
+        started_ends = datetime.fromisoformat(started["ends_at"])
+        recv(sconn)
+        c1.send_json({"type": "place_bid", "product_id": pid, "amount": "120"})
+        placed = recv(c1)
+        assert placed["type"] == "bid:placed" and float(placed["amount"]) == 120
+        assert not placed.get("extended")
+        delta = (datetime.fromisoformat(placed["ends_at"]) - started_ends).total_seconds()
+        assert abs(delta) < 0.5, f"timer should not move on a bid, moved {delta}s"
+        assert recv(sconn)["type"] == "bid:placed"
 
 
 def test_place_bid_atomic_concurrent_threads(tmp_path):
