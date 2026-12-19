@@ -1010,7 +1010,7 @@ export default function RoomScreen() {
             style={[styles.followPill, followingSeller && styles.followPillOn]}
             onPress={() => void toggleFollowSeller()}
           >
-            <Text style={[styles.followPillText, followingSeller && { color: '#ffe414' }]}>
+            <Text style={[styles.followPillText, followingSeller && { color: C.yellow }]}>
               {followingSeller ? 'Following' : 'Follow'}
             </Text>
           </Pressable>
@@ -1184,7 +1184,7 @@ export default function RoomScreen() {
                   setSimOn(v);
                   if (v && simViewers === null) setSimViewers(liveViewers ?? stream.viewer_count ?? 0);
                 }}
-                trackColor={{ true: '#ffe414' }}
+                trackColor={{ true: C.yellow }}
               />
             </View>
 
@@ -1438,7 +1438,7 @@ export default function RoomScreen() {
             style={[styles.sheetPrimary, followingSeller && styles.sheetPrimaryOn]}
             onPress={() => void toggleFollowSeller()}
           >
-            <Text style={[styles.sheetPrimaryText, followingSeller && { color: '#ffe414' }]}>
+            <Text style={[styles.sheetPrimaryText, followingSeller && { color: C.yellow }]}>
               {followingSeller ? '✓ Following' : '＋ Follow'}
             </Text>
           </Pressable>
@@ -1633,7 +1633,7 @@ const styles = StyleSheet.create({
   sellerSub: { color: C.muted, fontSize: 12 },
   followPill: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 8 },
   followPillOn: { backgroundColor: 'rgba(0,0,0,0.55)', borderWidth: 1.5, borderColor: C.yellow },
-  followPillText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+  followPillText: { color: C.text, fontWeight: '800', fontSize: 13 },
   viewersPill: { backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 },
   viewersText: { color: '#ffffff', fontWeight: '800', fontSize: 12 },
   waitingCard: {
@@ -1643,7 +1643,7 @@ const styles = StyleSheet.create({
   waitingSmall: { color: '#bbbbbb', fontSize: 13 },
   waitingTitle: { color: '#ffffff', fontSize: 24, fontWeight: '900', marginBottom: 10 },
   shareBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 13, paddingHorizontal: 28, alignSelf: 'stretch', alignItems: 'center' },
-  shareBtnText: { color: '#111111', fontWeight: '900', fontSize: 15 },
+  shareBtnText: { color: C.text, fontWeight: '900', fontSize: 15 },
   rail: { position: 'absolute', right: 10, bottom: 210, alignItems: 'center', gap: 14 },
   railBtn: { alignItems: 'center', gap: 2, width: 56 },
   railIcon: { color: '#ffffff', fontSize: 22, fontWeight: '900', textAlign: 'center' },
@@ -1651,30 +1651,30 @@ const styles = StyleSheet.create({
   shopThumb: { alignItems: 'center', gap: 3, width: 58, height: 58, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.92)', justifyContent: 'center', overflow: 'hidden' },
   shopThumbImg: { width: '100%', height: 38 },
   bottomOverlay: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 12, paddingBottom: 14, gap: 8 },
-  noticeDark: { color: '#111111', backgroundColor: C.yellow, borderRadius: 10, padding: 9, fontWeight: '700', overflow: 'hidden' },
+  noticeDark: { color: C.text, backgroundColor: C.yellow, borderRadius: 10, padding: 9, fontWeight: '700', overflow: 'hidden' },
   miniChat: { gap: 2, maxWidth: '78%' },
   miniChatLine: { color: '#ffffff', fontSize: 13, backgroundColor: 'rgba(0,0,0,0.35)', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, overflow: 'hidden' },
-  miniChatSys: { color: '#ffe414', fontWeight: '700' },
-  miniChatUser: { color: '#ffe414', fontWeight: '800' },
+  miniChatSys: { color: C.yellow, fontWeight: '700' },
+  miniChatUser: { color: C.yellow, fontWeight: '800' },
   dock: { backgroundColor: 'rgba(12,12,12,0.88)', borderRadius: 20, padding: 14, gap: 10 },
   dockHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
   dockTitle: { color: '#ffffff', fontWeight: '800', fontSize: 15 },
-  dockBid: { color: '#ffe414', fontWeight: '800', fontSize: 17, marginTop: 2 },
+  dockBid: { color: C.yellow, fontWeight: '800', fontSize: 17, marginTop: 2 },
   dockTimer: { color: '#ffffff', backgroundColor: 'rgba(255,255,255,0.16)', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, fontWeight: '900', fontSize: 14, overflow: 'hidden' },
   dockTimerUrgent: { color: '#ff5c5c' },
-  dockSold: { color: '#ffe414', fontWeight: '800' },
+  dockSold: { color: C.yellow, fontWeight: '800' },
   winBanner: { position: 'absolute', top: '28%', left: 0, right: 0, alignItems: 'center' },
   winAvatar: { width: 88, height: 88, borderRadius: 44, backgroundColor: 'rgba(20,20,20,0.92)', borderWidth: 2, borderColor: 'rgba(255,255,255,0.85)', alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
   winAvatarText: { color: '#ffffff', fontSize: 44, fontWeight: '800' },
-  winName: { color: '#ffe414', fontSize: 30, fontWeight: '900', textAlign: 'center', paddingHorizontal: 16, textShadowColor: 'rgba(0,0,0,0.55)', textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 },
+  winName: { color: C.yellow, fontSize: 30, fontWeight: '900', textAlign: 'center', paddingHorizontal: 16, textShadowColor: 'rgba(0,0,0,0.55)', textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 },
   winTitle: { color: '#ffffff', fontSize: 22, fontWeight: '800', marginTop: 2, textAlign: 'center', textShadowColor: 'rgba(0,0,0,0.55)', textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 },
   dockWaiting: { color: '#dddddd', fontWeight: '600' },
   dockRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
   bidBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 22, justifyContent: 'center', paddingVertical: 12 },
-  bidBtnText: { color: '#111111', fontWeight: '900', fontSize: 15 },
+  bidBtnText: { color: C.text, fontWeight: '900', fontSize: 15 },
   bidBtnDisabled: { opacity: 0.45 },
-  buyBtn: { backgroundColor: '#111111', borderWidth: 1.5, borderColor: C.yellow, borderRadius: 999, paddingVertical: 11, alignItems: 'center' },
-  buyBtnText: { color: '#ffe414', fontWeight: '800' },
+  buyBtn: { backgroundColor: C.text, borderWidth: 1.5, borderColor: C.yellow, borderRadius: 999, paddingVertical: 11, alignItems: 'center' },
+  buyBtnText: { color: C.yellow, fontWeight: '800' },
   dockInput: { flex: 1, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 11, color: '#ffffff' },
   dockInputSmall: { flex: 0, width: 64 },
   ghostBtnDark: { borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)', borderRadius: 999, paddingHorizontal: 16, justifyContent: 'center' },
@@ -1683,9 +1683,9 @@ const styles = StyleSheet.create({
   durationChip: { backgroundColor: 'rgba(255,255,255,0.16)', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
   durationChipActive: { backgroundColor: C.yellow },
   durationChipText: { color: '#ffffff', fontWeight: '700', fontSize: 13 },
-  durationChipTextActive: { color: '#111111' },
+  durationChipTextActive: { color: C.text },
   pinBtn: { flex: 1, backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
-  pinBtnText: { color: '#111111', fontWeight: '900', fontSize: 14 },
+  pinBtnText: { color: C.text, fontWeight: '900', fontSize: 14 },
   endBtn: { borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)', borderRadius: 999, paddingHorizontal: 16, justifyContent: 'center' },
   endBtnText: { color: '#ffffff', fontWeight: '700' },
   chatRow: { flexDirection: 'row', gap: 8, alignItems: 'center', maxWidth: '82%' },
@@ -1703,37 +1703,37 @@ const styles = StyleSheet.create({
   sheetTitle: { color: C.text, fontWeight: '800', fontSize: 17 },
   sheetClose: { color: C.text, fontSize: 18, fontWeight: '800', padding: 6 },
   sheetPrimary: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 13, alignItems: 'center', marginBottom: 6 },
-  sheetPrimaryOn: { backgroundColor: '#111111' },
-  sheetPrimaryText: { color: '#111111', fontWeight: '800', fontSize: 15 },
+  sheetPrimaryOn: { backgroundColor: C.text },
+  sheetPrimaryText: { color: C.text, fontWeight: '800', fontSize: 15 },
   sheetRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: C.border },
   sheetRowText: { color: C.text, fontSize: 16, fontWeight: '600' },
   sheetRowArrow: { color: C.muted, fontSize: 18, fontWeight: '800' },
   reportBox: { paddingVertical: 10, gap: 8 },
-  reportInput: { backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111', minHeight: 64, textAlignVertical: 'top' },
+  reportInput: { backgroundColor: C.input, borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: C.text, minHeight: 64, textAlignVertical: 'top' },
   customRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
   ghostBtn: { borderWidth: 1.5, borderColor: '#d9d9d9', borderRadius: 999, paddingHorizontal: 16, justifyContent: 'center' },
   ghostBtnText: { color: C.text, fontWeight: '700' },
-  sendBtn: { backgroundColor: '#111111', borderRadius: 999, paddingHorizontal: 18, justifyContent: 'center', paddingVertical: 10 },
+  sendBtn: { backgroundColor: C.text, borderRadius: 999, paddingHorizontal: 18, justifyContent: 'center', paddingVertical: 10 },
   sendText: { color: '#fff', fontWeight: '800' },
   lotsList: { maxHeight: 420 },
   lotRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
   lotThumb: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   lotRowTitle: { color: C.text, fontWeight: '700', fontSize: 14 },
-  lotJumpBtn: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
+  lotJumpBtn: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
   lotJumpText: { color: C.text, fontWeight: '800', fontSize: 12 },
   lotPinBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
-  lotPinText: { color: '#111111', fontWeight: '800', fontSize: 12 },
+  lotPinText: { color: C.text, fontWeight: '800', fontSize: 12 },
   bidRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8 },
   bidRowTop: { backgroundColor: C.yellow },
-  bidUser: { color: '#111111', fontWeight: '700' },
-  bidAmt: { color: '#111111', fontWeight: '800' },
+  bidUser: { color: C.text, fontWeight: '700' },
+  bidAmt: { color: C.text, fontWeight: '800' },
   backBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 11 },
-  backBtnText: { color: '#111111', fontWeight: '800' },
-  flashLine: { color: '#ffe414', fontWeight: '800', fontSize: 13, marginTop: 3 },
+  backBtnText: { color: C.text, fontWeight: '800' },
+  flashLine: { color: C.yellow, fontWeight: '800', fontSize: 13, marginTop: 3 },
   flashBox: { gap: 8 },
-  flashText: { color: '#ffe414', fontWeight: '800' },
+  flashText: { color: C.yellow, fontWeight: '800' },
   flashStartBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 11, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
-  flashStartText: { color: '#111111', fontWeight: '900', fontSize: 14 },
+  flashStartText: { color: C.text, fontWeight: '900', fontSize: 14 },
   simRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   simLabel: { color: '#ffffff', fontWeight: '700', flex: 1 },
   camToggle: { borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)', borderRadius: 999, paddingVertical: 10, alignItems: 'center' },
@@ -1741,7 +1741,7 @@ const styles = StyleSheet.create({
   offerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 12, padding: 10 },
   offerText: { color: '#ffffff', fontWeight: '700', flex: 1 },
   offerAccept: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  offerAcceptText: { color: '#111111', fontWeight: '800', fontSize: 12 },
+  offerAcceptText: { color: C.text, fontWeight: '800', fontSize: 12 },
   offerDecline: { borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
   offerDeclineText: { color: '#ffffff', fontWeight: '700', fontSize: 12 },
 });

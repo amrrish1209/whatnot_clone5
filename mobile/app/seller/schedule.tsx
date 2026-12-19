@@ -177,7 +177,7 @@ export default function ScheduleShowScreen() {
 
       <View style={styles.switchRow}>
         <Text style={styles.switchLabel}>Combined shipping for buyers</Text>
-        <Switch value={combined} onValueChange={setCombined} trackColor={{ true: '#111111' }} />
+        <Switch value={combined} onValueChange={setCombined} trackColor={{ true: C.text }} />
       </View>
 
       <Text style={styles.label}>Listings in this show (tap to include, in order)</Text>
@@ -265,31 +265,31 @@ const styles = StyleSheet.create({
   h: { color: C.text, fontSize: 22, fontWeight: '800', marginBottom: 4 },
   h2: { color: C.text, fontSize: 18, fontWeight: '800', marginTop: 26, marginBottom: 10 },
   label: { color: C.text, fontWeight: '700', marginTop: 14, marginBottom: 6 },
-  input: { backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111' },
+  input: { backgroundColor: C.input, borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: C.text },
   row2: { flexDirection: 'row', gap: 10 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  chipActive: { backgroundColor: '#111111' },
+  chip: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  chipActive: { backgroundColor: C.text },
   chipText: { color: '#333333', fontWeight: '700', fontSize: 13 },
   chipTextActive: { color: '#fff' },
   switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, marginTop: 8, borderBottomWidth: 1, borderBottomColor: C.border },
   switchLabel: { color: C.text, fontWeight: '600', flex: 1, paddingRight: 12 },
   pickRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1.5, borderColor: C.border, marginBottom: 8 },
-  pickRowOn: { borderColor: '#111111', backgroundColor: '#fffbe6' },
+  pickRowOn: { borderColor: C.text, backgroundColor: '#fffbe6' },
   pickCheck: { fontSize: 20, color: C.text },
   pickTitle: { color: C.text, fontWeight: '700', fontSize: 15 },
   muted: { color: C.muted, fontSize: 13 },
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, marginTop: 12 },
   ok: { color: '#15803d', fontWeight: '700', marginTop: 10 },
-  btn: { backgroundColor: '#111111', borderRadius: 999, paddingVertical: 14, alignItems: 'center', marginTop: 16 },
+  btn: { backgroundColor: C.text, borderRadius: 999, paddingVertical: 14, alignItems: 'center', marginTop: 16 },
   btnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
   showCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1.5, borderColor: C.border, marginBottom: 8 },
   showTitle: { color: C.text, fontWeight: '800', fontSize: 15 },
-  bucketPill: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  bucketPill: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
   bucketLive: { backgroundColor: C.live },
-  bucketText: { color: '#111111', fontWeight: '800', fontSize: 10 },
+  bucketText: { color: C.text, fontWeight: '800', fontSize: 10 },
   goBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  goBtnText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+  goBtnText: { color: C.text, fontWeight: '800', fontSize: 13 },
   delBtn: { paddingHorizontal: 6, paddingVertical: 8 },
   delBtnText: { color: '#b91c1c', fontWeight: '700', fontSize: 13 },
 });

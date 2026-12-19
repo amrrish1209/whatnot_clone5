@@ -132,7 +132,7 @@ export default function ShopScreen() {
         </View>
         {!isSelf ? (
           <Pressable style={[styles.followBtn, following && styles.followBtnOn]} onPress={toggleFollow}>
-            <Text style={[styles.followBtnText, following && { color: '#ffe414' }]}>
+            <Text style={[styles.followBtnText, following && { color: C.yellow }]}>
               {following ? 'Following' : '＋ Follow'}
             </Text>
           </Pressable>
@@ -199,8 +199,8 @@ const styles = StyleSheet.create({
   name: { color: C.text, fontSize: 20, fontWeight: '800' },
   muted: { color: C.muted },
   followBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 9 },
-  followBtnOn: { backgroundColor: '#111111' },
-  followBtnText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+  followBtnOn: { backgroundColor: C.text },
+  followBtnText: { color: C.text, fontWeight: '800', fontSize: 13 },
   notice: { color: '#b45309', backgroundColor: '#fffbe6', borderRadius: 10, padding: 9, marginVertical: 8, fontWeight: '600' },
   h2: { color: C.text, fontSize: 17, fontWeight: '800', marginTop: 20, marginBottom: 10 },
   card: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderWidth: 1.5, borderColor: C.border, borderRadius: 16, marginBottom: 10 },
@@ -210,8 +210,8 @@ const styles = StyleSheet.create({
   pillOff: { backgroundColor: '#555555' },
   pillText: { color: '#fff', fontSize: 9, fontWeight: '800' },
   cardTitle: { color: C.text, fontWeight: '700', fontSize: 15 },
-  prodThumb: { width: 64, height: 64, borderRadius: 12, backgroundColor: '#f1f1f1' },
+  prodThumb: { width: 64, height: 64, borderRadius: 12, backgroundColor: C.input },
   prodThumbEmoji: { alignItems: 'center', justifyContent: 'center' },
   buyBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10 },
-  buyBtnText: { color: '#111111', fontWeight: '800', fontSize: 13 },
+  buyBtnText: { color: C.text, fontWeight: '800', fontSize: 13 },
 });

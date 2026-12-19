@@ -165,7 +165,7 @@ export default function ChatScreen() {
           editable={!!tokenRef.current}
         />
         <Pressable style={[styles.sendBtn, (!text.trim() || busy) && styles.sendBtnDisabled]} onPress={send} disabled={!text.trim() || busy}>
-          {busy ? <ActivityIndicator size="small" color="#111111" /> : <Text style={styles.sendText}>Send</Text>}
+          {busy ? <ActivityIndicator size="small" color={C.text} /> : <Text style={styles.sendText}>Send</Text>}
         </Pressable>
       </View>
     </KeyboardAvoidingView>
@@ -176,24 +176,24 @@ const styles = StyleSheet.create({
   flex: { flex: 1, backgroundColor: C.bg },
   list: { padding: 16, paddingBottom: 24 },
   head: { alignItems: 'center', paddingVertical: 16, gap: 2 },
-  avatar: { width: 72, height: 72, borderRadius: 36, backgroundColor: '#111111', borderWidth: 3, borderColor: '#f5b301', alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  avatar: { width: 72, height: 72, borderRadius: 36, backgroundColor: C.text, borderWidth: 3, borderColor: '#f5b301', alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   avatarText: { color: '#fff', fontSize: 28, fontWeight: '800' },
   headName: { color: C.text, fontSize: 19, fontWeight: '800' },
   headSub: { color: C.muted, fontSize: 13 },
   empty: { color: C.muted, textAlign: 'center', marginTop: 16 },
   bubbleRow: { flexDirection: 'row', marginBottom: 8 },
   bubbleRowMe: { justifyContent: 'flex-end' },
-  bubble: { maxWidth: '80%', backgroundColor: '#f1f1f1', borderRadius: 18, paddingHorizontal: 13, paddingVertical: 9 },
+  bubble: { maxWidth: '80%', backgroundColor: C.input, borderRadius: 18, paddingHorizontal: 13, paddingVertical: 9 },
   bubbleMe: { backgroundColor: C.yellow },
   bubbleText: { color: C.text, fontSize: 15 },
-  bubbleTextMe: { color: '#111111', fontWeight: '600' },
+  bubbleTextMe: { color: C.text, fontWeight: '600' },
   photo: { width: 200, height: 200, borderRadius: 12 },
   err: { color: '#b91c1c', textAlign: 'center', marginTop: 8 },
   inputBar: { flexDirection: 'row', gap: 8, padding: 10, borderTopWidth: 1, borderTopColor: C.border, backgroundColor: '#ffffff', alignItems: 'center' },
-  camBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#111111', alignItems: 'center', justifyContent: 'center' },
+  camBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: C.text, alignItems: 'center', justifyContent: 'center' },
   camBtnText: { fontSize: 18 },
-  input: { flex: 1, backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, color: '#111111' },
+  input: { flex: 1, backgroundColor: C.input, borderColor: C.border, borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, color: C.text },
   sendBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 18, justifyContent: 'center' },
   sendBtnDisabled: { opacity: 0.45 },
-  sendText: { color: '#111111', fontWeight: '800' },
+  sendText: { color: C.text, fontWeight: '800' },
 });
