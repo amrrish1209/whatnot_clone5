@@ -41,13 +41,15 @@ function CameraTrackView({
 
   const flipCamera = useCallback(async () => {
     const next = facing === 'user' ? 'environment' : 'user';
-    const ms = firstRef.current?.publication?.track?.mediaStreamTrack;
+    const track = firstRef.current?.publication?.track;
     try {
-      if (ms && typeof ms.applyConstraints === 'function') {
-        // Native WebRTC switches the lens in place (no renegotiation).
-        await ms.applyConstraints({ facingMode: next });
+      if (track && typeof track.restartTrack === 'function') {
+        // Recreate the capture track with the other lens. applyConstraints
+        // cannot change facingMode on Android ("constraint violation"), and
+        // setCameraEnabled(false/true) only mutes/unmutes the same track.
+        await track.restartTrack({ facingMode: next });
       } else {
-        // Fallback: republish from the other lens.
+        // Last-resort fallback: republish from the other lens.
         await participantRef.current.setCameraEnabled(false);
         await participantRef.current.setCameraEnabled(true, { facingMode: next } as never);
       }
