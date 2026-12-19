@@ -29,7 +29,7 @@ Orders, Product 1—N Bids and 1—1 Order, Bid 1—1 Order.
 
 - `POST /auth/register` — `{email, username, full_name, password (≥8), role, country}` → `201 {access_token, token_type, user}`; duplicate email/username → `409`. Passwords stored as bcrypt hashes.
 - `POST /auth/login` — `{email, password}` → same token payload; wrong credentials → `401`.
-- Tokens: HS256 JWT (`sub`=user id, `email`, `role`, `iat`, `exp`), sent as `Authorization: Bearer <token>`. Expiry from `ACCESS_TOKEN_EXPIRE_MINUTES` (default 60).
+- Tokens: HS256 JWT (`sub`=user id, `email`, `role`, `iat`, `exp`), sent as `Authorization: Bearer <token>`. Expiry from `ACCESS_TOKEN_EXPIRE_MINUTES` (default 43200 = 30 days).
 - `GET /auth/me` — current user. Role guards: only **sellers** create streams/products and close auctions; sellers cannot bid on their own products.
 
 ## Auction flow endpoints
