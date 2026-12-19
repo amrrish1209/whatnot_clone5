@@ -40,6 +40,7 @@ import {
 } from '../../lib/api';
 import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 import { PhoenixLiveClient } from '../../lib/phoenix';
+import { loadStore } from '../../lib/store';
 import LiveCamera from '../../lib/LiveKitStage';
 
 type ChatMsg = { user: string; text: string; sys?: boolean };
@@ -149,6 +150,32 @@ export default function RoomScreen() {
 
   const lot = products[lotIndex] ?? products[0];
   const isOwner = !!user && !!stream && user.role === 'seller' && stream.seller_id === user.id;
+
+  // Auction length set on the listing (Create listing → Auction length)
+  // follows its lots into the live room; the chips remain an override.
+  const [lotDurations, setLotDurations] = useState<Record<number, number>>({});
+  useEffect(() => {
+    if (!isOwner) return;
+    void (async () => {
+      try {
+        const s = await loadStore();
+        const map: Record<number, number> = {};
+        for (const l of s.listings) {
+          const secs = Number(l.auctionDuration) || 0;
+          if (!secs) continue;
+          if (l.productId) map[l.productId] = secs;
+          for (const pid of l.productIds || []) map[pid] = secs;
+        }
+        setLotDurations(map);
+      } catch {
+        // local store unavailable: the chips still control the timer
+      }
+    })();
+  }, [isOwner]);
+  useEffect(() => {
+    const secs = lot ? lotDurations[lot.id] : 0;
+    if (secs) setDurationSel(secs);
+  }, [lot, lotDurations]);
 
   const loadBids = useCallback(async (productId: number, me: User | null) => {
     try {
@@ -708,7 +735,7 @@ export default function RoomScreen() {
   };
 
   const pinLot = (p: ProductRaw, seconds: number) => {
-    if (!sendWs({ type: 'pin_product', product_id: p.id, duration_seconds: seconds })) {
+    if (!sendWs({ type: 'pin_product', product_id: p.id, duration_seconds: lotDurations[p.id] || seconds })) {
       setNotice('Live connection closed — reconnecting…');
     }
   };
