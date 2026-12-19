@@ -53,6 +53,7 @@ export interface ScheduledShow {
   description: string;
   category: string;
   dateTime: string; // "YYYY-MM-DDTHH:mm" local
+  coverUrl?: string;
   visibility: 'public' | 'followers';
   combinedShipping: boolean;
   listingIds: string[];

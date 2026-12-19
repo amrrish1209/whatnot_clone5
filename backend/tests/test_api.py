@@ -804,6 +804,23 @@ def test_buyer_cannot_create_stream(client, accounts):
     assert r.status_code == 403
 
 
+def test_stream_cover_url_round_trip(client, accounts):
+    seller_token, _ = accounts["seller"]
+    r = client.post(
+        "/streams",
+        json={"title": "Covered Show", "category": "Sneakers", "cover_url": "/media/cover-1.jpg"},
+        headers=auth(seller_token),
+    )
+    assert r.status_code == 201, r.text
+    stream = r.json()
+    assert stream["cover_url"] == "/media/cover-1.jpg"
+    got = client.get(f"/streams/{stream['id']}").json()
+    assert got["cover_url"] == "/media/cover-1.jpg"
+    # Omitted cover defaults to empty (the app falls back to a category cover).
+    r2 = client.post("/streams", json={"title": "No Cover"}, headers=auth(seller_token))
+    assert r2.status_code == 201 and r2.json()["cover_url"] == ""
+
+
 @pytest.fixture(scope="module")
 def live_product(client, accounts):
     seller_token, seller = accounts["seller"]

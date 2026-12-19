@@ -30,6 +30,7 @@ import {
   money,
   sellerNameOf,
 } from '../../lib/api';
+import { categoryCover } from '../../lib/covers';
 
 export default function CategoriesScreen() {
   const router = useRouter();
@@ -196,8 +197,10 @@ export default function CategoriesScreen() {
                   <View style={[styles.trendCover, { backgroundColor: colorFor(stream.id) }]}>
                     {lot?.image_url ? (
                       <Image source={{ uri: mediaSrc(lot.image_url) }} style={styles.thumbImg} resizeMode="cover" />
+                    ) : stream.cover_url ? (
+                      <Image source={{ uri: mediaSrc(stream.cover_url) }} style={styles.thumbImg} resizeMode="cover" />
                     ) : (
-                      <Text style={styles.thumbEmoji}>{emojiFor(stream.category, lot?.title)}</Text>
+                      <Image source={categoryCover(stream.category)} style={styles.thumbImg} resizeMode="cover" />
                     )}
                     <View style={styles.livePill}>
                       <Text style={styles.livePillText}>● LIVE · {stream.viewer_count || 0}</Text>
@@ -248,8 +251,10 @@ export default function CategoriesScreen() {
                 <View style={[styles.thumb, { backgroundColor: colorFor(stream.id) }]}>
                   {lot?.image_url ? (
                     <Image source={{ uri: mediaSrc(lot.image_url) }} style={styles.thumbImg} resizeMode="cover" />
+                  ) : stream.cover_url ? (
+                    <Image source={{ uri: mediaSrc(stream.cover_url) }} style={styles.thumbImg} resizeMode="cover" />
                   ) : (
-                    <Text style={styles.thumbEmoji}>{emojiFor(stream.category, lot?.title)}</Text>
+                    <Image source={categoryCover(stream.category)} style={styles.thumbImg} resizeMode="cover" />
                   )}
                   <View style={[styles.livePill, !live && styles.livePillOff]}>
                     <Text style={styles.livePillText}>{live ? '● LIVE' : stream.status.toUpperCase()}</Text>

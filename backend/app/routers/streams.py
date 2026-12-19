@@ -26,7 +26,12 @@ def create_stream(
     seller: User = Depends(require_role(Role.SELLER)),
 ):
     """Create a live room. Sellers only."""
-    stream = Stream(seller_id=seller.id, title=payload.title, category=payload.category)
+    stream = Stream(
+        seller_id=seller.id,
+        title=payload.title,
+        category=payload.category,
+        cover_url=payload.cover_url,
+    )
     db.add(stream)
     db.commit()
     db.refresh(stream)
