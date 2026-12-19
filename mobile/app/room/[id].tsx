@@ -108,6 +108,7 @@ export default function RoomScreen() {
   const [loading, setLoading] = useState(true);
   const [followingSeller, setFollowingSeller] = useState(false);
   const [durationSel, setDurationSel] = useState(30);
+  const [autoPinId, setAutoPinId] = useState<number | null>(null);
   const [newLotTitle, setNewLotTitle] = useState('');
   const [newLotPrice, setNewLotPrice] = useState('10');
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -454,7 +455,12 @@ export default function RoomScreen() {
         );
         const soldIdx = next.findIndex((p) => p.id === msg.product_id);
         const upcoming = next.findIndex((p, i) => i > soldIdx && p.status !== 'sold' && p.status !== 'unsold');
-        if (upcoming >= 0) setLotIndex(upcoming);
+        if (upcoming >= 0) {
+          setLotIndex(upcoming);
+          // Auto-advance for the seller: load the next lot on stage ~1.5s
+          // after the winner banner (same as the PWA), ready for Start.
+          if (isOwner && next[upcoming].listing_type === 'auction') setAutoPinId(next[upcoming].id);
+        }
         return next;
       });
     }
@@ -567,7 +573,10 @@ export default function RoomScreen() {
               );
               const soldIdx = next.findIndex((p) => p.id === msg.product_id);
               const upcoming = next.findIndex((p, i) => i > soldIdx && p.status !== 'sold' && p.status !== 'unsold');
-              if (upcoming >= 0) setLotIndex(upcoming);
+              if (upcoming >= 0) {
+                setLotIndex(upcoming);
+                if (isOwner && next[upcoming].listing_type === 'auction') setAutoPinId(next[upcoming].id);
+              }
               return next;
             });
           }
@@ -739,6 +748,22 @@ export default function RoomScreen() {
       setNotice('Live connection closed — reconnecting…');
     }
   };
+
+  // Auto-advance: pin the next lot to the stage ~1.5s after it is selected
+  // (seller only), mirroring the PWA. `pin_item` selects it without starting
+  // the countdown, so the seller still taps Start when ready.
+  useEffect(() => {
+    if (!autoPinId) return;
+    const t = setTimeout(() => {
+      const p = products.find((x) => x.id === autoPinId);
+      setAutoPinId(null);
+      if (p && !sendWs({ type: 'pin_item', product_id: p.id })) {
+        setNotice('Live connection closed — reconnecting…');
+      }
+    }, 1500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPinId]);
 
   const endShow = async () => {
     if (!token) return;
