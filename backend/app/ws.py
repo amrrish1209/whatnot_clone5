@@ -795,14 +795,14 @@ async def stream_socket(
                     or str(msg.get("mode") or "").lower() == "sudden_death"
                 )
                 try:
-                    ext_sec = float(msg.get("extension_seconds") or msg.get("ext_sec") or msg.get("counter_bid_seconds") or 5.0)
+                    ext_sec = float(msg.get("extension_seconds") or msg.get("ext_sec") or msg.get("counter_bid_seconds") or 0.0)
                 except (TypeError, ValueError):
-                    ext_sec = 5.0
+                    ext_sec = 0.0
                 try:
                     window_sec = float(msg.get("window_seconds") or msg.get("anti_snipe_window") or 10.0)
                 except (TypeError, ValueError):
                     window_sec = 10.0
-                ext_sec = min(max(ext_sec, 1.0), 60.0)
+                ext_sec = min(max(ext_sec, 0.0), 60.0)
                 window_sec = min(max(window_sec, 1.0), 120.0)
 
                 async with _stream_lock(stream_id):
@@ -884,6 +884,7 @@ async def stream_socket(
                     if (
                         active
                         and remaining is not None
+                        and state.ext_sec > 0
                         and not state.sudden_death
                         and remaining <= state.window_sec
                     ):
