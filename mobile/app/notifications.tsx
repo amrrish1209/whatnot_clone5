@@ -164,6 +164,6 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', paddingTop: 90, gap: 10, paddingHorizontal: 24 },
   emptyIcon: { fontSize: 72, opacity: 0.35 },
   emptyTitle: { color: C.text, fontSize: 19, fontWeight: '800', textAlign: 'center' },
-  primaryBtn: { backgroundColor: C.pink, borderRadius: 999, paddingVertical: 13, alignItems: 'center' },
-  primaryText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  primaryBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 13, alignItems: 'center' },
+  primaryText: { color: C.onYellow, fontWeight: '800', fontSize: 16 },
 });

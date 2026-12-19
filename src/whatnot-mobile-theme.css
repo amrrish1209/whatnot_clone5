@@ -36,10 +36,10 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 
 /* buttons — black pills, yellow accents (Whatnot style) */
 .btn { border-color: var(--ink); background: var(--card); color: var(--ink); min-height: 44px; }
-.btn.primary { background: #111111; border-color: var(--ink); color: #ffffff; }
-.btn.primary:hover { background: #000000; }
-.btn.yellow { background: var(--yellow); border-color: var(--yellow); color: var(--ink); }
-.btn.yellow:hover { filter: brightness(0.96); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.btn.primary:hover { background: var(--primary-pressed); border-color: var(--primary-pressed); }
+.btn.yellow { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.btn.yellow:hover { background: var(--primary-pressed); }
 .btn.ghost { border-color: #cccccc; background: transparent; color: var(--ink); }
 .btn.ghost:hover { border-color: var(--ink); }
 .btn.dark { background: #111111; color: #ffffff; border-color: var(--ink); }

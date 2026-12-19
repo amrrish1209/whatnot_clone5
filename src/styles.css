@@ -80,13 +80,16 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .linkbtn { background: none; border: 0; padding: 8px 10px; border-radius: 999px; font-weight: 600; font-size: 0.95rem; color: var(--ink); }
 .linkbtn:hover { text-decoration: underline; text-underline-offset: 3px; }
 .btn {
-  border: 1.5px solid #000; background: var(--card); color: var(--ink);
+  border: 1.5px solid var(--text); background: var(--card); color: var(--ink);
   border-radius: 999px; padding: 9px 18px; font-weight: 700; font-size: 0.95rem;
+  transition: transform 120ms cubic-bezier(.34, 1.56, .64, 1), background 120ms ease;
 }
-.btn.primary { background: var(--btn); border-color: var(--btn); color: #fff; }
-.btn.primary:hover { background: #000; }
-.btn.yellow { background: var(--yellow); border-color: var(--yellow); color: var(--ink); }
-.btn.yellow:hover { filter: brightness(0.96); }
+.btn:active { transform: scale(0.96); }
+.btn:disabled { opacity: 0.4; }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.btn.primary:hover { background: var(--primary-pressed); border-color: var(--primary-pressed); }
+.btn.yellow { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.btn.yellow:hover { background: var(--primary-pressed); }
 .btn.ghost { border-color: rgba(0,0,0,.35); background: transparent; }
 .btn.ghost:hover { border-color: var(--ink); }
 .topbar.on-yellow .btn.ghost { border-color: rgba(0,0,0,.45); }
@@ -167,7 +170,15 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .chip:hover { background: #e6e6e6; }
 .chip.active { background: #000; color: #fff; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 26px 20px; }
-.card { background: var(--card); display: grid; gap: 10px; }
+.card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  padding: 10px;
+  display: grid;
+  gap: 10px;
+}
 .card-cover {
   position: relative; width: 100%; aspect-ratio: 4/5.6;
   border: 0; border-radius: 20px; display: block; color: #fff; overflow: hidden;
@@ -342,7 +353,7 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .chat-reactions button:hover { border-color: #ff2d55; }
 
 /* ---------- Seller / orders / dashboard ---------- */
-.story-card { border: 1.5px solid #000; border-radius: 22px; padding: 26px; max-width: 780px; background: var(--card); }
+.story-card { border: 1px solid var(--card-border); border-radius: var(--radius-card); box-shadow: var(--shadow-card); padding: 26px; max-width: 780px; background: var(--card); }
 .story-card blockquote { font-size: 1.3rem; line-height: 1.45; margin: 10px 0; letter-spacing: -0.01em; }
 .story-stat { font-size: 1.35rem; font-weight: 900; }
 .story-nav { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
@@ -357,7 +368,7 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 .order-meta { flex: 1; display: flex; flex-direction: column; }
 .paid { color: #15803d; font-weight: 700; }
 .empty-box { border: 1.5px dashed #bbb; border-radius: var(--radius); padding: 36px; text-align: center; }
-.form-card { border: 1px solid var(--line); border-radius: 22px; padding: 22px; display: grid; gap: 14px; max-width: 640px; }
+.form-card { border: 1px solid var(--card-border); border-radius: var(--radius-card); box-shadow: var(--shadow-card); padding: 22px; display: grid; gap: 14px; max-width: 640px; }
 .form-card label, .auth-form label { display: grid; gap: 6px; font-weight: 600; font-size: 0.92rem; }
 .form-card input, .form-card select, .auth-form input, .auth-form select {
   border: 1.5px solid transparent; background: var(--soft);
