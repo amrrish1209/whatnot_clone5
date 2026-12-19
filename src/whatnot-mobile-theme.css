@@ -29,10 +29,10 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .logo { color: var(--ink); }
 .logo-mark { background: #111111; color: var(--yellow); }
 .topnav .linkbtn:first-child { display: none; } /* Become a Seller = Sell tab */
-.searchbox { background: #f1f1f1; border: 1px solid transparent; order: 3; flex-basis: 100%; max-width: none; }
-.topbar.on-yellow .searchbox { background: #f1f1f1; }
+.searchbox { background: var(--input); border: 1px solid transparent; order: 3; flex-basis: 100%; max-width: none; }
+.topbar.on-yellow .searchbox { background: var(--input); }
 .searchbox input { color: var(--ink); }
-.searchbox:focus-within { border-color: var(--ink); background: var(--card); }
+.searchbox:focus-within { border-color: var(--text); background: var(--input); box-shadow: 0 0 0 3px rgba(255, 228, 6, 0.35); }
 
 /* buttons — black pills, yellow accents (Whatnot style) */
 .btn { border-color: var(--ink); background: var(--card); color: var(--ink); min-height: 44px; }
@@ -97,9 +97,9 @@ footer { display: none; } /* phone apps have a bottom nav, not a web footer */
 .seller-name { color: #333333; font-size: 0.78rem; font-weight: 600; }
 .seller-meta .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .btn.small { padding: 4px 10px; font-size: 0.7rem; min-height: 32px; }
-.chip { background: #f1f1f1; color: var(--ink); }
-.chip:hover { background: #e6e6e6; }
-.chip.active { background: #111111; color: #ffffff; }
+.chip { background: var(--input); color: var(--ink); }
+.chip:hover { background: #eae8e6; }
+.chip.active { background: var(--primary); color: var(--on-primary); }
 .chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chip { flex: none; }
