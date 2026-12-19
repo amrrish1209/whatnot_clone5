@@ -2757,7 +2757,7 @@ function LiveRoom(props: {
   // Sequential auction controls + store drawer.
   const [durationSel, setDurationSel] = useState(30);
   const [suddenSel, setSuddenSel] = useState(false);
-  const [extSel, setExtSel] = useState(5);
+  const [extSel, setExtSel] = useState(0);
   const [storeOpen, setStoreOpen] = useState(false);
   const [storeTab, setStoreTab] = useState<'queue' | 'buy' | 'sold' | 'giveaway' | 'offers' | 'tips'>('queue');
   const [newProto, setNewProto] = useState(false);
@@ -3929,8 +3929,8 @@ function LiveRoom(props: {
                   </div>
                   <div className="dock-row">
                     <span className="muted small">Counter-bid extension</span>
-                    {[5, 10, 15, 30].map((d) => (
-                      <button key={d} type="button" className={'duration-chip' + (extSel === d ? ' active' : '')} onClick={() => setExtSel(d)}>{d}s</button>
+                    {[0, 5, 10, 15, 30].map((d) => (
+                      <button key={d} type="button" className={'duration-chip' + (extSel === d ? ' active' : '')} onClick={() => setExtSel(d)}>{d === 0 ? 'Off' : `${d}s`}</button>
                     ))}
                     <span className="muted small">in final 10s</span>
                   </div>
