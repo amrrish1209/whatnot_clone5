@@ -156,7 +156,8 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 }
 .live-pill {
   background: var(--live); color: #fff;
-  font-size: 0.7rem; font-weight: 800; letter-spacing: .04em;
+  font-size: 0.69rem; font-weight: 800; letter-spacing: .06em;
+  text-transform: uppercase;
   border-radius: 999px; padding: 4px 10px; align-self: flex-start;
 }
 .stat-stack { display: grid; gap: 12px; }
@@ -512,10 +513,15 @@ button.avatar { border: 0; padding: 0; }
   }
   .mobile-nav button {
     flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px;
-    background: none; border: 0; color: var(--ink);
+    background: none; border: 0; color: var(--muted);
     font-size: 0.68rem; font-weight: 700; padding: 4px 2px; border-radius: 12px;
   }
-  .mobile-nav button.active { background: var(--yellow); }
+  .mobile-nav button.active { background: none; color: var(--text); }
+  .mobile-nav button.active .mobile-nav-icon { position: relative; }
+  .mobile-nav button.active .mobile-nav-icon::after {
+    content: ''; position: absolute; left: 50%; bottom: -5px; transform: translateX(-50%);
+    width: 5px; height: 5px; border-radius: 50%; background: var(--primary);
+  }
   .mobile-nav-icon { font-size: 1.15rem; line-height: 1.2; font-weight: 800; }
   .mobile-nav-icon.nav-avatar { font-size: 1rem; }
 }

@@ -1,17 +1,24 @@
 import { Tabs, useRouter } from 'expo-router';
 import { Alert, Text, View } from 'react-native';
 
-import { loadSession } from '../../lib/api';
+import { C, loadSession } from '../../lib/api';
 
 function icon(emoji: string) {
-  return function TabIcon({ color, size }: any) {
-    // No yellow highlight on the active tab — tapping a tab just opens
-    // its page (active state is shown by the normal tint colour only).
-    return <Text style={{ fontSize: size, color }}>{emoji}</Text>;
+  return function TabIcon({ color, size, focused }: any) {
+    // The active tab stays charcoal (never yellow); a small yellow dot
+    // marks it, like the Whatnot app.
+    return (
+      <View style={{ alignItems: 'center' }}>
+        <Text style={{ fontSize: size, color }}>{emoji}</Text>
+        {focused ? (
+          <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: C.yellow, marginTop: 2 }} />
+        ) : null}
+      </View>
+    );
   };
 }
 
-// Sell = yellow circle with a black +, like the Whatnot app's create button.
+// Sell = yellow circle with a charcoal +, like the Whatnot app's create button.
 function sellIcon({ size }: any) {
   return (
     <View
@@ -19,14 +26,12 @@ function sellIcon({ size }: any) {
         width: size + 6,
         height: size + 6,
         borderRadius: (size + 6) / 2,
-        backgroundColor: '#ffe414',
-        borderWidth: 1.5,
-        borderColor: '#111111',
+        backgroundColor: C.yellow,
         alignItems: 'center',
         justifyContent: 'center',
       }}
     >
-      <Text style={{ fontSize: size, fontWeight: '900', color: '#111111', lineHeight: size + 2 }}>+</Text>
+      <Text style={{ fontSize: size, fontWeight: '900', color: C.onYellow, lineHeight: size + 2 }}>+</Text>
     </View>
   );
 }
@@ -36,11 +41,11 @@ export default function TabsLayout() {
   return (
     <Tabs
       screenOptions={{
-        tabBarStyle: { backgroundColor: '#ffffff', borderTopColor: '#e8e8e8' },
-        tabBarActiveTintColor: '#111111',
-        tabBarInactiveTintColor: '#757575',
-        headerStyle: { backgroundColor: '#ffffff' },
-        headerTintColor: '#111111',
+        tabBarStyle: { backgroundColor: C.card, borderTopColor: C.border },
+        tabBarActiveTintColor: C.text,
+        tabBarInactiveTintColor: C.muted,
+        headerStyle: { backgroundColor: C.card },
+        headerTintColor: C.text,
         headerTitleStyle: { fontWeight: '800' },
       }}
     >
