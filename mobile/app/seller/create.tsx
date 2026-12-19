@@ -301,6 +301,6 @@ const styles = StyleSheet.create({
   addPhotoText: { color: C.text, fontWeight: '800', fontSize: 13 },
   muted: { color: C.muted },
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, marginTop: 12 },
-  btn: { backgroundColor: C.text, borderRadius: 999, paddingVertical: 14, alignItems: 'center', marginTop: 18 },
-  btnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  btn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 14, alignItems: 'center', marginTop: 18 },
+  btnText: { color: C.onYellow, fontWeight: '800', fontSize: 16 },
 });
