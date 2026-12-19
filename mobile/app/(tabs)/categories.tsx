@@ -108,6 +108,17 @@ export default function CategoriesScreen() {
 
   const trending = [...rooms]
     .filter((r) => r.stream.status === 'live')
+    // Trending follows the selected category tile, so tapping "Watches"
+    // never leaves unrelated trending cards above the watches list.
+    .filter((r) =>
+      categoryMatches(
+        r.stream.category,
+        category,
+        r.products.map((p) => p.category),
+        r.products.map((p) => p.title),
+        r.stream.title,
+      ),
+    )
     .sort((a, b) => (b.stream.viewer_count || 0) - (a.stream.viewer_count || 0))
     .slice(0, 6);
 
@@ -176,7 +187,7 @@ export default function CategoriesScreen() {
 
       {trending.length > 0 ? (
         <>
-          <Text style={styles.h2}>🔥 Trending now</Text>
+          <Text style={styles.h2}>{category === 'All' ? '🔥 Trending now' : `🔥 Trending in ${category}`}</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.trendRow}>
             {trending.map(({ stream, products }) => {
               const lot = products[0];
