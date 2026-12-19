@@ -40,6 +40,7 @@ export type StreamRaw = {
   seller_username?: string;
   title: string;
   category: string;
+  cover_url?: string;
   status: string;
   viewer_count: number;
   started_at?: string | null;

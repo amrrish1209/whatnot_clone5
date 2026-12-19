@@ -22,6 +22,7 @@ def stream_payload(stream) -> dict:
         "seller_name": getattr(stream, "seller_name", "") or "",
         "title": stream.title,
         "category": stream.category,
+        "cover_url": getattr(stream, "cover_url", "") or "",
         "status": stream.status.value if hasattr(stream.status, "value") else str(stream.status),
         "viewer_count": stream.viewer_count,
     }

@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,8 +11,9 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
 
-import { C, CATEGORIES } from '../../lib/api';
+import { C, CATEGORIES, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
 import {
   Listing,
   ScheduledShow,
@@ -70,6 +72,7 @@ export default function ScheduleShowScreen() {
   const [doneMsg, setDoneMsg] = useState('');
   const [visibility, setVisibility] = useState<'public' | 'followers'>('public');
   const [combined, setCombined] = useState(true);
+  const [coverUrl, setCoverUrl] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -93,6 +96,36 @@ export default function ScheduleShowScreen() {
   const togglePick = (id: string) =>
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
+  // Show cover: pick from the gallery and upload it (same media endpoint as
+  // listing photos). Optional — cards fall back to bundled category art.
+  const pickCover = async () => {
+    setErr('');
+    try {
+      const { user, token } = await loadSession();
+      if (!user || !token) return setErr('Log in as a seller first (Account tab).');
+      try {
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
+      } catch {
+        // the system picker can still open without the broad permission
+      }
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [3, 4],
+        quality: 0.85,
+      });
+      if (picked.canceled || !picked.assets?.length) return;
+      const a = picked.assets[0];
+      setBusy(true);
+      const url = await uploadMediaImage(token, a.uri, a.fileName || 'cover.jpg', a.mimeType || 'image/jpeg');
+      setCoverUrl(url);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not upload the cover image');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const create = async () => {
     if (!title.trim()) return setErr('Give your show a title.');
     const rawDate = date.trim();
@@ -114,6 +147,7 @@ export default function ScheduleShowScreen() {
         description: '',
         category,
         dateTime: `${isoDate}T${hhmm}`,
+        coverUrl: coverUrl || undefined,
         visibility,
         combinedShipping: combined,
         listingIds: picked,
@@ -169,6 +203,25 @@ export default function ScheduleShowScreen() {
 
       <Text style={styles.label}>Show title</Text>
       <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="Weekend Grails Live" placeholderTextColor={C.muted} />
+
+      <Text style={styles.label}>Show cover (optional)</Text>
+      <View style={styles.coverRow}>
+        {coverUrl ? (
+          <Image source={{ uri: mediaSrc(coverUrl) }} style={styles.coverPreview} resizeMode="cover" />
+        ) : (
+          <View style={styles.coverEmpty}>
+            <Text style={styles.coverEmptyText}>3:4</Text>
+          </View>
+        )}
+        <Pressable style={styles.coverBtn} onPress={pickCover} disabled={busy}>
+          <Text style={styles.coverBtnText}>{coverUrl ? 'Change cover' : '＋ Upload cover'}</Text>
+        </Pressable>
+        {coverUrl ? (
+          <Pressable onPress={() => setCoverUrl('')} hitSlop={8}>
+            <Text style={styles.coverRemove}>Remove</Text>
+          </Pressable>
+        ) : null}
+      </View>
       <Text style={styles.label}>Category</Text>
       <View style={styles.chips}>
         {CATEGORIES.filter((c) => c !== 'All').map((c) => (
@@ -308,6 +361,13 @@ const styles = StyleSheet.create({
   input: { backgroundColor: C.input, borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: C.text },
   row2: { flexDirection: 'row', gap: 10 },
   chipRow: { flexDirection: 'row', gap: 8, paddingRight: 8 },
+  coverRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  coverPreview: { width: 72, height: 96, borderRadius: 12, backgroundColor: C.input },
+  coverEmpty: { width: 72, height: 96, borderRadius: 12, backgroundColor: C.input, alignItems: 'center', justifyContent: 'center' },
+  coverEmptyText: { color: C.muted, fontWeight: '800' },
+  coverBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10 },
+  coverBtnText: { color: C.onYellow, fontWeight: '800', fontSize: 13 },
+  coverRemove: { color: C.error, fontWeight: '700', fontSize: 13 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
   chipActive: { backgroundColor: C.text },

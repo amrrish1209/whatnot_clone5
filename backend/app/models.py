@@ -160,6 +160,9 @@ class Stream(Base):
     )
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     category: Mapped[str] = mapped_column(String(80), nullable=False, default="", index=True)
+    # Optional show cover art (uploaded image URL); the app falls back to a
+    # bundled category cover when empty.
+    cover_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     status: Mapped[StreamStatus] = mapped_column(
         Enum(StreamStatus), nullable=False, default=StreamStatus.SCHEDULED, index=True
     )

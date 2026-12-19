@@ -18,7 +18,7 @@ import {
 export async function goLiveShow(token: string, show: ScheduledShow): Promise<number> {
   const stream = await apiJson<{ id: number }>('/streams', {
     method: 'POST',
-    body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles' },
+    body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '' },
     token,
   });
   await apiJson(`/streams/${stream.id}/status`, {

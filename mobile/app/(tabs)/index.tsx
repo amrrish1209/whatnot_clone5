@@ -35,6 +35,7 @@ import {
   money,
   sellerNameOf,
 } from '../../lib/api';
+import { categoryCover } from '../../lib/covers';
 
 function fmtViewers(n: number): string {
   if (n >= 1000) {
@@ -236,8 +237,10 @@ export default function HomeScreen() {
               </View>
               {lot?.image_url ? (
                 <Image source={{ uri: mediaSrc(lot.image_url) }} style={styles.coverImg} resizeMode="cover" />
+              ) : item.stream.cover_url ? (
+                <Image source={{ uri: mediaSrc(item.stream.cover_url) }} style={styles.coverImg} resizeMode="cover" />
               ) : (
-                <Text style={styles.coverEmoji}>{emojiFor(item.stream.category, lot?.title)}</Text>
+                <Image source={categoryCover(item.stream.category)} style={styles.coverImg} resizeMode="cover" />
               )}
             </View>
             <Text style={styles.cardTitle} numberOfLines={2}>{item.stream.title}</Text>
