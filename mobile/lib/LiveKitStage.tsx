@@ -35,20 +35,40 @@ function CameraTrackView({
   participantRef.current = localParticipant;
   const enabledRef = useRef(false);
   const firstRef = useRef<any>(null);
-  // Which lens is publishing: front ('user') by default, flippable to the
-  // back camera (best for showing products) and back again.
+  const facingInitRef = useRef(false);
+  // Which lens is publishing: front ('user') by default, switchable to the
+  // back camera (best for showing products) and back.
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
 
-  const flipCamera = useCallback(async () => {
-    const next = facing === 'user' ? 'environment' : 'user';
+  const switchCamera = useCallback(async (next: 'user' | 'environment') => {
+    if (next === facing) return;
     const track = firstRef.current?.publication?.track;
+    const lensOf = () => {
+      try {
+        return String(track?.mediaStreamTrack?.getSettings?.().facingMode || '');
+      } catch {
+        return '';
+      }
+    };
     try {
       if (track && typeof track.restartTrack === 'function') {
         // Recreate the capture track with the other lens. applyConstraints
         // cannot change facingMode on Android ("constraint violation"), and
         // setCameraEnabled(false/true) only mutes/unmutes the same track.
         await track.restartTrack({ facingMode: next });
-      } else {
+      }
+      if (lensOf() !== next && track && typeof track.replaceTrack === 'function') {
+        // restartTrack did not change the capture device: open the other
+        // lens directly and swap it into the existing sender.
+        const nav: any = (globalThis as any).navigator;
+        const gum = nav?.mediaDevices?.getUserMedia;
+        if (gum) {
+          const stream = await gum.call(nav.mediaDevices, { video: { facingMode: next }, audio: false });
+          const ms = stream.getVideoTracks()[0];
+          await track.replaceTrack(ms, true);
+        }
+      }
+      if (lensOf() !== next && !track) {
         // Last-resort fallback: republish from the other lens.
         await participantRef.current.setCameraEnabled(false);
         await participantRef.current.setCameraEnabled(true, { facingMode: next } as never);
@@ -124,6 +144,19 @@ function CameraTrackView({
     if (first) onReadyRef.current?.();
   }, [first]);
 
+  // Reflect the lens that is actually capturing (once), so the Front/Back
+  // chips never claim the wrong one.
+  useEffect(() => {
+    if (facingInitRef.current || !first) return;
+    facingInitRef.current = true;
+    try {
+      const fm = first?.publication?.track?.mediaStreamTrack?.getSettings?.().facingMode;
+      if (fm === 'user' || fm === 'environment') setFacing(fm);
+    } catch {
+      // keep the default
+    }
+  }, [first]);
+
   firstRef.current = first;
 
   if (!first) return null;
@@ -141,14 +174,22 @@ function CameraTrackView({
         mirror={isPublisher && first.participant?.isLocal && facing === 'user'}
       />
       {isPublisher ? (
-        <Pressable
-          style={styles.flipBtn}
-          onPress={() => void flipCamera()}
-          accessibilityLabel="Switch camera"
-          hitSlop={10}
-        >
-          <Text style={styles.flipText}>🔄</Text>
-        </Pressable>
+        <View style={styles.lensRow}>
+          <Pressable
+            style={[styles.lensBtn, facing === 'user' && styles.lensBtnOn]}
+            onPress={() => void switchCamera('user')}
+            accessibilityLabel="Front camera"
+          >
+            <Text style={[styles.lensText, facing === 'user' && styles.lensTextOn]}>🤳 Front</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.lensBtn, facing === 'environment' && styles.lensBtnOn]}
+            onPress={() => void switchCamera('environment')}
+            accessibilityLabel="Back camera"
+          >
+            <Text style={[styles.lensText, facing === 'environment' && styles.lensTextOn]}>📷 Back</Text>
+          </Pressable>
+        </View>
       ) : null}
     </View>
   );
@@ -268,18 +309,24 @@ export default function LiveCamera(props: {
 const styles = StyleSheet.create({
   fill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   fillAbs: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%' },
-  flipBtn: {
+  lensRow: {
     position: 'absolute',
     top: 110,
     right: 14,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    flexDirection: 'row',
+    gap: 6,
+  },
+  lensBtn: {
+    height: 38,
+    paddingHorizontal: 12,
+    borderRadius: 19,
     backgroundColor: 'rgba(12,12,12,0.75)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  flipText: { fontSize: 20 },
+  lensBtnOn: { backgroundColor: '#ffe414' },
+  lensText: { color: '#ffffff', fontWeight: '700', fontSize: 13 },
+  lensTextOn: { color: '#111111' },
   statusPill: {
     position: 'absolute', left: 12, bottom: 230, maxWidth: '75%',
     backgroundColor: 'rgba(12,12,12,0.88)', borderRadius: 999,
