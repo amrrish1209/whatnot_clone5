@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     # Public origin used to build notification tap-through links.
     FRONTEND_URL: str = "https://whatnot-clone5.roshanbabubl.workers.dev"
     JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 43200
 
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:5174,http://localhost:4174,http://localhost:5175,https://localhost,capacitor://localhost,http://localhost"
 
