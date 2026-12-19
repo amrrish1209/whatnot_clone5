@@ -207,7 +207,7 @@ export default function AdminScreen() {
       ) : (
         users.map((u) => (
           <Pressable key={u.id} style={styles.userRow} onPress={() => void openDetail(u.id)}>
-            <View style={[styles.avatar, { backgroundColor: u.role === 'seller' ? '#111111' : '#888888' }]}>
+            <View style={[styles.avatar, { backgroundColor: u.role === 'seller' ? C.text : '#888888' }]}>
               <Text style={styles.avatarText}>{(u.full_name || u.username || '?').slice(0, 1)}</Text>
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
@@ -241,7 +241,7 @@ export default function AdminScreen() {
         {detail ? (
           <View style={styles.sheet}>
             <View style={styles.sheetHead}>
-              <View style={[styles.avatar, { backgroundColor: '#111111' }]}>
+              <View style={[styles.avatar, { backgroundColor: C.text }]}>
                 <Text style={styles.avatarText}>{(detail.full_name || detail.username || '?').slice(0, 1)}</Text>
               </View>
               <View style={{ flex: 1, minWidth: 0 }}>
@@ -297,15 +297,15 @@ const styles = StyleSheet.create({
   muted: { color: C.muted, fontSize: 13 },
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, marginBottom: 10 },
   btn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12 },
-  btnText: { color: '#111111', fontWeight: '800' },
+  btnText: { color: C.text, fontWeight: '800' },
   statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16 },
-  statCard: { width: '31%', backgroundColor: '#111111', borderRadius: 16, padding: 14 },
-  statNum: { color: '#ffe414', fontWeight: '900', fontSize: 22 },
+  statCard: { width: '31%', backgroundColor: C.text, borderRadius: 16, padding: 14 },
+  statNum: { color: C.yellow, fontWeight: '900', fontSize: 22 },
   statLabel: { color: '#ffffff', fontWeight: '700', fontSize: 12, marginTop: 2 },
-  input: { backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111', marginBottom: 10 },
+  input: { backgroundColor: C.input, borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: C.text, marginBottom: 10 },
   chips: { flexDirection: 'row', gap: 8, marginBottom: 12, flexWrap: 'wrap' },
-  chip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  chipActive: { backgroundColor: '#111111' },
+  chip: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  chipActive: { backgroundColor: C.text },
   chipText: { color: '#333333', fontWeight: '700', fontSize: 13 },
   chipTextActive: { color: '#fff' },
   userRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.border },
@@ -318,14 +318,14 @@ const styles = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)' },
   sheet: { backgroundColor: '#ffffff', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, maxHeight: '80%' },
   sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
-  sheetClose: { color: C.text, fontWeight: '800', fontSize: 14, backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, overflow: 'hidden' },
+  sheetClose: { color: C.text, fontWeight: '800', fontSize: 14, backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, overflow: 'hidden' },
   detailGrid: { gap: 6, marginBottom: 16 },
   detailLine: { color: '#333333', fontSize: 14 },
   actionRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
-  actionBtn: { flex: 1, minWidth: 140, borderRadius: 999, paddingVertical: 13, alignItems: 'center', borderWidth: 1.5, borderColor: '#111111', backgroundColor: '#ffffff' },
-  actionDark: { backgroundColor: '#111111' },
+  actionBtn: { flex: 1, minWidth: 140, borderRadius: 999, paddingVertical: 13, alignItems: 'center', borderWidth: 1.5, borderColor: C.text, backgroundColor: '#ffffff' },
+  actionDark: { backgroundColor: C.text },
   actionYellow: { backgroundColor: C.yellow },
   actionText: { fontWeight: '800', fontSize: 14 },
-  actionTextLight: { color: '#ffe414' },
-  actionTextDark: { color: '#111111' },
+  actionTextLight: { color: C.yellow },
+  actionTextDark: { color: C.text },
 });

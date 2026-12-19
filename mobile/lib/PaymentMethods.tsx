@@ -99,7 +99,7 @@ const styles = StyleSheet.create({
   default: { color: C.pink, fontWeight: '800', fontSize: 12 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
   chip: {
-    backgroundColor: '#f1f1f1',
+    backgroundColor: C.input,
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 8,

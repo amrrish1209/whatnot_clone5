@@ -231,7 +231,7 @@ export default function CreateListingScreen() {
         <>
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Sequential lots (sell one by one as #1, #2…)</Text>
-            <Switch value={sequential} onValueChange={setSequential} trackColor={{ true: '#111111' }} />
+            <Switch value={sequential} onValueChange={setSequential} trackColor={{ true: C.text }} />
           </View>
           <Text style={styles.label}>Auction length</Text>
           <View style={styles.chips}>
@@ -243,18 +243,18 @@ export default function CreateListingScreen() {
           </View>
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Allow pre-bids before the show</Text>
-            <Switch value={preBids} onValueChange={setPreBids} trackColor={{ true: '#111111' }} />
+            <Switch value={preBids} onValueChange={setPreBids} trackColor={{ true: C.text }} />
           </View>
         </>
       ) : null}
 
       <View style={styles.switchRow}>
         <Text style={styles.switchLabel}>Accept offers</Text>
-        <Switch value={offers} onValueChange={setOffers} trackColor={{ true: '#111111' }} />
+        <Switch value={offers} onValueChange={setOffers} trackColor={{ true: C.text }} />
       </View>
       <View style={styles.switchRow}>
         <Text style={styles.switchLabel}>Sudden Death (timer never extends)</Text>
-        <Switch value={suddenDeath} onValueChange={setSuddenDeath} trackColor={{ true: '#111111' }} />
+        <Switch value={suddenDeath} onValueChange={setSuddenDeath} trackColor={{ true: C.text }} />
       </View>
 
       <Text style={styles.label}>Shipping profile</Text>
@@ -286,21 +286,21 @@ const styles = StyleSheet.create({
   content: { padding: 16, backgroundColor: C.bg, flexGrow: 1, paddingBottom: 40 },
   h: { color: C.text, fontSize: 22, fontWeight: '800', marginBottom: 8 },
   label: { color: C.text, fontWeight: '700', marginTop: 14, marginBottom: 6 },
-  input: { backgroundColor: '#f1f1f1', borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#111111' },
+  input: { backgroundColor: C.input, borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: C.text },
   multiline: { minHeight: 70, textAlignVertical: 'top' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { backgroundColor: '#f1f1f1', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  chipActive: { backgroundColor: '#111111' },
+  chip: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  chipActive: { backgroundColor: C.text },
   chipText: { color: '#333333', fontWeight: '700', fontSize: 13 },
   chipTextActive: { color: '#fff' },
   switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
   switchLabel: { color: C.text, fontWeight: '600', flex: 1, paddingRight: 12 },
   mediaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
-  thumb: { width: 72, height: 72, borderRadius: 12, backgroundColor: '#f1f1f1' },
+  thumb: { width: 72, height: 72, borderRadius: 12, backgroundColor: C.input },
   addPhoto: { width: 72, height: 72, borderRadius: 12, borderWidth: 1.5, borderColor: C.border, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', backgroundColor: '#fafafa' },
   addPhotoText: { color: C.text, fontWeight: '800', fontSize: 13 },
   muted: { color: C.muted },
   error: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, marginTop: 12 },
-  btn: { backgroundColor: '#111111', borderRadius: 999, paddingVertical: 14, alignItems: 'center', marginTop: 18 },
+  btn: { backgroundColor: C.text, borderRadius: 999, paddingVertical: 14, alignItems: 'center', marginTop: 18 },
   btnText: { color: '#fff', fontWeight: '800', fontSize: 16 },
 });

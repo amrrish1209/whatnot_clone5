@@ -134,7 +134,7 @@ const styles = StyleSheet.create({
   gate: { gap: 12, paddingVertical: 8 },
   gateText: { color: C.text, fontSize: 15, lineHeight: 21 },
   gateBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
-  gateBtnText: { color: '#111111', fontWeight: '800' },
+  gateBtnText: { color: C.text, fontWeight: '800' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: C.border },
   rowIcon: { fontSize: 20, width: 30, textAlign: 'center' },
   rowText: { flex: 1, minWidth: 0 },
