@@ -12,6 +12,7 @@ import {
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Bell, Gift, MessageCircle, Search } from 'lucide-react-native';
 
 import { useLiveFeedRefresh } from '../../lib/feedLive';
 
@@ -136,7 +137,7 @@ export default function CategoriesScreen() {
       {/* Same top row as Home: search + chat/bell/gift, no page title. */}
       <View style={styles.searchRow}>
         <View style={styles.searchBox}>
-          <Text style={{ fontSize: 16 }}>🔎</Text>
+          <Search color={C.muted} size={18} strokeWidth={2.4} />
           <TextInput
             style={styles.searchInput}
             value={query}
@@ -149,7 +150,7 @@ export default function CategoriesScreen() {
           />
         </View>
         <Pressable style={styles.iconBtn} onPress={() => router.push('/inbox' as Href)} accessibilityLabel="Messages">
-          <Text style={{ fontSize: 20 }}>💬</Text>
+          <MessageCircle color={C.text} size={22} strokeWidth={2.2} />
           {unread > 0 ? (
             <View style={styles.iconBadge}>
               <Text style={styles.iconBadgeText}>{unread > 9 ? '9+' : unread}</Text>
@@ -157,14 +158,14 @@ export default function CategoriesScreen() {
           ) : null}
         </Pressable>
         <Pressable style={styles.iconBtn} onPress={() => router.push('/notifications' as Href)} accessibilityLabel="Notifications">
-          <Text style={{ fontSize: 20 }}>🔔</Text>
+          <Bell color={C.text} size={22} strokeWidth={2.2} />
         </Pressable>
         <Pressable
           style={styles.iconBtnYellow}
           onPress={() => setGiftMsg('🎁 Daily gift drops happen inside live shows — tap a LIVE card to join!')}
           accessibilityLabel="Gifts"
         >
-          <Text style={{ fontSize: 20 }}>🎁</Text>
+          <Gift color={C.onYellow} size={20} strokeWidth={2.2} />
         </Pressable>
       </View>
       {giftMsg ? <Text style={styles.giftMsg}>{giftMsg}</Text> : null}

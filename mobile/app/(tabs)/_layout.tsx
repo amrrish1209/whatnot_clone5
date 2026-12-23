@@ -1,15 +1,16 @@
 import { Tabs, useRouter } from 'expo-router';
 import { Alert, Text, View } from 'react-native';
+import { Bell, House, LayoutGrid, Plus, User } from 'lucide-react-native';
 
 import { C, loadSession } from '../../lib/api';
 
-function icon(emoji: string) {
+function icon(Icon: typeof House) {
   return function TabIcon({ color, size, focused }: any) {
     // The active tab stays charcoal (never yellow); a small yellow dot
     // marks it, like the Whatnot app.
     return (
       <View style={{ alignItems: 'center' }}>
-        <Text style={{ fontSize: size, color }}>{emoji}</Text>
+        <Icon color={color} size={size} strokeWidth={2.2} />
         {focused ? (
           <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: C.yellow, marginTop: 2 }} />
         ) : null}
@@ -31,7 +32,7 @@ function sellIcon({ size }: any) {
         justifyContent: 'center',
       }}
     >
-      <Text style={{ fontSize: size, fontWeight: '900', color: C.onYellow, lineHeight: size + 2 }}>+</Text>
+      <Plus color={C.onYellow} size={size} strokeWidth={3} />
     </View>
   );
 }
@@ -51,8 +52,8 @@ export default function TabsLayout() {
     >
       {/* No wordmark/title header on Home/Categories — those pages start
           directly with their search + chat row, like the real app. */}
-      <Tabs.Screen name="index" options={{ title: 'Home', headerShown: false, tabBarIcon: icon('🏠') }} />
-      <Tabs.Screen name="categories" options={{ title: 'Categories', headerShown: false, tabBarIcon: icon('🔍') }} />
+      <Tabs.Screen name="index" options={{ title: 'Home', headerShown: false, tabBarIcon: icon(House) }} />
+      <Tabs.Screen name="categories" options={{ title: 'Categories', headerShown: false, tabBarIcon: icon(LayoutGrid) }} />
       <Tabs.Screen
         name="sell"
         options={{ title: 'Sell', tabBarIcon: sellIcon }}
@@ -77,8 +78,8 @@ export default function TabsLayout() {
           },
         }}
       />
-      <Tabs.Screen name="orders" options={{ title: 'Activity', headerTitle: 'Activity', tabBarIcon: icon('♥') }} />
-      <Tabs.Screen name="account" options={{ title: 'Account', tabBarIcon: icon('👤') }} />
+      <Tabs.Screen name="orders" options={{ title: 'Activity', headerTitle: 'Activity', tabBarIcon: icon(Bell) }} />
+      <Tabs.Screen name="account" options={{ title: 'Account', tabBarIcon: icon(User) }} />
     </Tabs>
   );
 }

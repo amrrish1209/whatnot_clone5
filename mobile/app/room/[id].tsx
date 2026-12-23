@@ -101,6 +101,8 @@ export default function RoomScreen() {
   const [chat, setChat] = useState<ChatMsg[]>([]);
   const [chatText, setChatText] = useState('');
   const [customBid, setCustomBid] = useState('');
+  const [wasTop, setWasTop] = useState(false);
+  const bidInputRef = useRef<any>(null);
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
@@ -990,6 +992,16 @@ export default function RoomScreen() {
     (bids[0].userId != null ? bids[0].userId === user.id : bids[0].user === (user.full_name || user.username));
   const iWon = sold && lot?.status === 'sold' && topIsMe;
   const iAmWinning = !sold && !!lotIsLive && topIsMe;
+
+  // Buyer states: once you held the top bid, losing it shows "Outbid" with
+  // a quick "Bid again" action until you bid again.
+  useEffect(() => {
+    setWasTop(false);
+  }, [lot?.id]);
+  useEffect(() => {
+    if (topIsMe) setWasTop(true);
+  }, [topIsMe]);
+  const showOutbid = !isOwner && wasTop && !topIsMe && !sold && !!lotIsLive && bids.length > 0;
   const winIsMe =
     !isOwner && !!user && !!winBanner && winBanner.winnerId != null && winBanner.winnerId === user.id;
   const winName = !winBanner ? '' : winIsMe ? 'You' : winBanner.winnerName ?? 'The high bidder';
@@ -1146,12 +1158,25 @@ export default function RoomScreen() {
         {notice ? <Text style={styles.noticeDark}>{notice}</Text> : null}
 
         <View style={styles.miniChat} pointerEvents="none">
-          {chat.slice(-3).map((m, i) => (
-            <Text key={i} style={[styles.miniChatLine, m.sys && styles.miniChatSys]} numberOfLines={1}>
-              <Text style={styles.miniChatUser}>{m.user} </Text>
-              {m.text}
-            </Text>
-          ))}
+          {chat.slice(-3).map((m, i) => {
+            const isHost = !!sName && (m.user === sName || m.user === stream?.seller_username);
+            const isBid = /\b(bid|bid |won|sold|outbid)\b/i.test(m.text) && /\d/.test(m.text);
+            return (
+              <Text
+                key={i}
+                style={[
+                  styles.miniChatLine,
+                  m.sys && styles.miniChatSys,
+                  isBid && styles.miniChatBid,
+                  isHost && styles.miniChatHost,
+                ]}
+                numberOfLines={1}
+              >
+                <Text style={[styles.miniChatUser, isHost && styles.miniChatHostUser]}>{m.user} </Text>
+                {m.text}
+              </Text>
+            );
+          })}
         </View>
 
         <View style={styles.reactionsRow}>
@@ -1309,6 +1334,26 @@ export default function RoomScreen() {
           </View>
         ) : (
           <View style={styles.dock}>
+            {!isOwner && !sold && lotIsLive ? (
+              iAmWinning ? (
+                <View style={[styles.stateBanner, styles.stateWin]}>
+                  <Text style={styles.stateText}>🏆 You&apos;re winning</Text>
+                </View>
+              ) : showOutbid ? (
+                <View style={[styles.stateBanner, styles.stateOut]}>
+                  <Text style={styles.stateText}>⚠️ You&apos;ve been outbid</Text>
+                  <Pressable
+                    style={styles.stateBtn}
+                    onPress={() => {
+                      setCustomBid(String(minBid));
+                      bidInputRef.current?.focus();
+                    }}
+                  >
+                    <Text style={styles.stateBtnText}>Bid again</Text>
+                  </Pressable>
+                </View>
+              ) : null
+            ) : null}
             {lot ? (
               <>
                 <View style={styles.dockHead}>
@@ -1353,7 +1398,19 @@ export default function RoomScreen() {
                   </Text>
                 ) : lotIsLive ? (
                   <>
-                    {iAmWinning ? <Text style={styles.dockSold}>🏆 You're the high bidder!</Text> : null}
+                    <View style={styles.quickRow}>
+                      {[1, 5, 10].map((d) => (
+                        <Pressable
+                          key={d}
+                          style={[styles.quickChip, iAmWinning && styles.bidBtnDisabled]}
+                          disabled={iAmWinning}
+                          onPress={() => setCustomBid(String(minBid + d))}
+                        >
+                          <Text style={styles.quickChipText}>+£{d}</Text>
+                        </Pressable>
+                      ))}
+                      <Text style={styles.quickHint}>Quick bid</Text>
+                    </View>
                     <View style={styles.dockRow}>
                       <Pressable
                         style={[styles.bidBtn, iAmWinning && styles.bidBtnDisabled]}
@@ -1363,6 +1420,7 @@ export default function RoomScreen() {
                         <Text style={styles.bidBtnText}>{iAmWinning ? '🏆 Winning' : `Bid ${money(minBid)}`}</Text>
                       </Pressable>
                       <TextInput
+                        ref={bidInputRef}
                         style={[styles.dockInput, iAmWinning && styles.bidBtnDisabled]}
                         editable={!iAmWinning}
                         keyboardType="numeric"
@@ -1709,9 +1767,22 @@ const styles = StyleSheet.create({
   noticeDark: { color: C.text, backgroundColor: C.yellow, borderRadius: 10, padding: 9, fontWeight: '700', overflow: 'hidden' },
   miniChat: { gap: 2, maxWidth: '78%' },
   miniChatLine: { color: C.text, fontSize: 13, backgroundColor: C.input, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, overflow: 'hidden' },
-  miniChatSys: { color: C.urgent, fontWeight: '700' },
+  miniChatSys: { color: C.muted, fontStyle: 'italic' },
+  miniChatBid: { color: C.green, backgroundColor: '#E7F4EE', fontWeight: '700' },
+  miniChatHost: { backgroundColor: '#FFF8CC', borderWidth: 1, borderColor: C.yellow },
+  miniChatHostUser: { color: C.heading },
   miniChatUser: { color: C.text, fontWeight: '800' },
   dock: { backgroundColor: 'transparent', padding: 0, gap: 10 },
+  stateBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 },
+  stateWin: { backgroundColor: '#E7F4EE' },
+  stateOut: { backgroundColor: '#FDECEC' },
+  stateText: { color: C.text, fontWeight: '800', fontSize: 13, flexShrink: 1 },
+  stateBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  stateBtnText: { color: C.onYellow, fontWeight: '800', fontSize: 12 },
+  quickRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  quickChip: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  quickChipText: { color: C.text, fontWeight: '800', fontSize: 12 },
+  quickHint: { color: C.muted, fontSize: 11, fontWeight: '600', marginLeft: 2 },
   dockHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
   dockTitle: { color: C.text, fontWeight: '800', fontSize: 15 },
   dockBid: { color: C.text, fontWeight: '900', fontSize: 22, marginTop: 2 },
