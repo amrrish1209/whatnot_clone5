@@ -181,6 +181,21 @@ export default function RoomScreen() {
     if (secs) setDurationSel(secs);
   }, [lot, lotDurations]);
 
+  // Buyer outbid state: remember once this user held the top bid for the
+  // current lot (reset per lot). These hooks MUST stay above the loading
+  // early-returns below, or React counts a different number of hooks once
+  // the room finishes loading and crashes the screen.
+  const topIsMeEarly =
+    !!user &&
+    !!bids[0] &&
+    (bids[0].userId != null ? bids[0].userId === user.id : bids[0].user === (user.full_name || user.username));
+  useEffect(() => {
+    setWasTop(false);
+  }, [lot?.id]);
+  useEffect(() => {
+    if (topIsMeEarly) setWasTop(true);
+  }, [topIsMeEarly]);
+
   const loadBids = useCallback(async (productId: number, me: User | null) => {
     try {
       const rows = await apiJson<{ user_id: number; amount: string; username?: string | null }[]>(`/products/${productId}/bids`);
@@ -994,13 +1009,8 @@ export default function RoomScreen() {
   const iAmWinning = !sold && !!lotIsLive && topIsMe;
 
   // Buyer states: once you held the top bid, losing it shows "Outbid" with
-  // a quick "Bid again" action until you bid again.
-  useEffect(() => {
-    setWasTop(false);
-  }, [lot?.id]);
-  useEffect(() => {
-    if (topIsMe) setWasTop(true);
-  }, [topIsMe]);
+  // a quick "Bid again" action until you bid again. (wasTop tracking hooks
+  // live above the early returns — see topIsMeEarly.)
   const showOutbid = !isOwner && wasTop && !topIsMe && !sold && !!lotIsLive && bids.length > 0;
   const winIsMe =
     !isOwner && !!user && !!winBanner && winBanner.winnerId != null && winBanner.winnerId === user.id;
