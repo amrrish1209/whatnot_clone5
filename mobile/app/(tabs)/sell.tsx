@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 
-import { AUCTION_SECONDS, C, CATEGORIES, StreamRaw, User, apiJson, clearSession, loadSession } from '../../lib/api';
+import { AUCTION_SECONDS, C, CATEGORIES, OrderRaw, StreamRaw, User, apiJson, clearSession, loadSession, money } from '../../lib/api';
 import { SellerStore, listingPrice, loadStore, saveStore, showBucket, uid } from '../../lib/store';
 
 export default function SellScreen() {
@@ -25,6 +25,31 @@ export default function SellScreen() {
   const [prodBusy, setProdBusy] = useState(false);
   const [prodMsg, setProdMsg] = useState('');
   const [sellerStore, setSellerStore] = useState<SellerStore | null>(null);
+  const [hubStats, setHubStats] = useState<{ sales: number; orders: number; payoutPending: number; itemsSold: number } | null>(null);
+
+  // Seller Hub stats from real orders (same definitions as the backend
+  // admin summary): Sales = paid/shipped/delivered gross, Payout pending =
+  // pending_payment total awaiting buyer payment.
+  const loadHubStats = useCallback(async (tok: string | null, uid?: number) => {
+    if (!tok || !uid) {
+      setHubStats(null);
+      return;
+    }
+    try {
+      const rows = await apiJson<OrderRaw[]>('/orders', { token: tok });
+      const mine = rows.filter((o) => o.seller_id === uid);
+      const paid = mine.filter((o) => o.status === 'paid' || o.status === 'shipped' || o.status === 'delivered');
+      const pending = mine.filter((o) => o.status === 'pending_payment');
+      setHubStats({
+        sales: paid.reduce((s, o) => s + (Number(o.amount) || 0), 0),
+        orders: mine.filter((o) => o.status !== 'cancelled' && o.status !== 'refunded').length,
+        payoutPending: pending.reduce((s, o) => s + (Number(o.amount) || 0), 0),
+        itemsSold: paid.length,
+      });
+    } catch {
+      setHubStats(null);
+    }
+  }, []);
 
   const loadMyShows = useCallback(async (tok: string | null, uid?: number) => {
     try {
@@ -44,10 +69,11 @@ export default function SellScreen() {
         setToken(t);
         if (u?.role === 'seller') {
           void loadMyShows(t, u.id);
+          void loadHubStats(t, u.id);
           void loadStore().then(setSellerStore);
         }
       });
-    }, [loadMyShows]),
+    }, [loadMyShows, loadHubStats]),
   );
 
   const setShowStatus = async (showId: number, status: string) => {
@@ -209,13 +235,38 @@ export default function SellScreen() {
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <Text style={styles.h}>Seller Studio</Text>
+      <Text style={styles.h}>Seller Hub</Text>
       <Text style={styles.muted}>
         Create a show, then pin each lot in the room to start its {AUCTION_SECONDS}-second auction.
       </Text>
 
       <View style={styles.card}>
         <Text style={styles.label}>Seller Hub</Text>
+
+        {hubStats ? (
+          <>
+            <View style={styles.statGrid}>
+              {[
+                { label: 'Sales', value: money(hubStats.sales) },
+                { label: 'Orders', value: String(hubStats.orders) },
+                { label: 'Payout pending', value: money(hubStats.payoutPending) },
+                { label: 'Items sold', value: String(hubStats.itemsSold) },
+              ].map((t) => (
+                <View key={t.label} style={styles.statTile}>
+                  <Text style={styles.statValue} numberOfLines={1}>{t.value}</Text>
+                  <Text style={styles.statLabel}>{t.label}</Text>
+                </View>
+              ))}
+            </View>
+            <Text style={styles.statNote}>Payout pending = sales still awaiting buyer payment.</Text>
+          </>
+        ) : (
+          <View style={styles.statLoading}>
+            <ActivityIndicator color={C.yellow} />
+            <Text style={styles.muted}>Loading your stats…</Text>
+          </View>
+        )}
+
         <View style={styles.hubRow}>
           <Pressable style={styles.hubBtn} onPress={() => router.push('/seller/create' as Href)}>
             <Text style={styles.hubBtnText}>＋ Create Listing</Text>
@@ -224,9 +275,14 @@ export default function SellScreen() {
             <Text style={styles.hubBtnText}>📅 Schedule Show</Text>
           </Pressable>
         </View>
-        <Pressable style={[styles.hubBtn, { marginTop: 8 }]} onPress={() => router.push('/seller/shipping' as Href)}>
-          <Text style={styles.hubBtnText}>🚚 Shipping profiles</Text>
-        </Pressable>
+        <View style={styles.hubRow}>
+          <Pressable style={styles.hubBtn} onPress={() => router.push('/seller/shipping' as Href)}>
+            <Text style={styles.hubBtnText}>🚚 Shipping profiles</Text>
+          </Pressable>
+          <Pressable style={styles.hubBtn} onPress={() => router.push('/(tabs)/orders' as Href)}>
+            <Text style={styles.hubBtnText}>📦 Orders</Text>
+          </Pressable>
+        </View>
 
         <Text style={styles.label}>My listings ({sellerStore?.listings.length ?? 0})</Text>
         {(sellerStore?.listings ?? []).length === 0 ? (
@@ -382,7 +438,13 @@ export default function SellScreen() {
 const styles = StyleSheet.create({
   center: { flex: 1, backgroundColor: C.bg, padding: 20, gap: 12, justifyContent: 'center' },
   content: { padding: 16, gap: 12, backgroundColor: C.bg, flexGrow: 1 },
-  h: { color: C.text, fontSize: 22, fontWeight: '800' },
+  h: { color: C.text, fontSize: 28, fontWeight: '800' },
+  statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  statTile: { width: '48.5%', backgroundColor: C.input, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12 },
+  statValue: { color: C.text, fontSize: 20, fontWeight: '800' },
+  statLabel: { color: C.muted, fontSize: 12, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.4, marginTop: 3 },
+  statNote: { color: C.muted, fontSize: 12, marginTop: 2 },
+  statLoading: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 },
   muted: { color: C.muted, lineHeight: 20 },
   card: {
     backgroundColor: '#ffffff', borderColor: C.border, borderWidth: 1,
