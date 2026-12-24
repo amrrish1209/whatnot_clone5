@@ -131,7 +131,7 @@ export default function SellScreen() {
   if (!user) {
     return (
       <View style={styles.center}>
-        <Text style={styles.h}>Sell live on Whatnot</Text>
+        <Text style={styles.h}>Sell live on ShopOn</Text>
         <Text style={styles.muted}>Log in with a seller account to host shows and pin lots for {AUCTION_SECONDS}-second auctions.</Text>
         <Pressable style={styles.btn} onPress={() => router.push('/account' as Href)}>
           <Text style={styles.btnText}>Log in / Sign up</Text>

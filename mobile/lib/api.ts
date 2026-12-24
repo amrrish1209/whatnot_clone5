@@ -247,16 +247,27 @@ export async function apiJson<T>(
   opts: { method?: string; body?: unknown; token?: string | null } = {},
 ): Promise<T> {
   const method = opts.method ?? 'GET';
-  // Retry network failures with backoff for reads and auth/payment calls
-  // (covers free-tier backends waking from sleep). Other POSTs are not
-  // retried, to avoid duplicating bids/orders.
+  // Retry network failures (and transient 5xx on reads) with backoff for
+  // reads and auth/payment calls (covers free-tier backends waking from
+  // sleep). Other POSTs are not retried, to avoid duplicating bids/orders.
+  // Each attempt has a timeout; retryable calls give up after ~55s total.
   const retryable =
     method === 'GET' || path.startsWith('/auth/') || path.startsWith('/payments/');
-  const maxAttempts = retryable ? 6 : 1;
-  const delays = [0, 2000, 4000, 8000, 13000, 18000];
+  const delays = [2000, 4000, 7000, 10000, 14000];
+  const budgetMs = retryable ? 55000 : 20000;
+  const startedAt = Date.now();
   let lastError: unknown = null;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, delays[attempt] ?? 5000));
+  for (let attempt = 0; ; attempt++) {
+    const elapsed = Date.now() - startedAt;
+    if (attempt > 0) {
+      if (!retryable || elapsed >= budgetMs) break;
+      await new Promise((r) => setTimeout(r, delays[attempt - 1] ?? 5000));
+      if (Date.now() - startedAt >= budgetMs) break;
+    }
+    const remaining = budgetMs - (Date.now() - startedAt);
+    const timeoutMs = retryable ? Math.min(20000, Math.max(3000, remaining)) : 20000;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     let res: Response;
     try {
       res = await fetch(`${apiBase()}${path}`, {
@@ -266,23 +277,43 @@ export async function apiJson<T>(
           ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
         },
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        signal: ctrl.signal,
       });
     } catch (err) {
+      // Technical details go to the dev console only — never to the UI.
+      console.warn(`[api] ${method} ${path} attempt ${attempt + 1} failed`, err);
       lastError = err;
       continue;
+    } finally {
+      clearTimeout(timer);
     }
     const data = await res.json().catch(() => null);
     if (!res.ok) {
+      const transient = res.status === 502 || res.status === 503 || res.status === 504;
       const detail = (data as { detail?: unknown } | null)?.detail;
-      let message = `Request failed (${res.status})`;
-      if (typeof detail === 'string') message = detail;
-      else if (Array.isArray(detail))
+      let message: string;
+      if (res.status >= 500) {
+        message = 'Something went wrong on our side. Please try again.';
+      } else if (typeof detail === 'string') {
+        message = detail;
+      } else if (Array.isArray(detail)) {
         message = detail.map((d) => (d as { msg?: string })?.msg ?? 'Invalid input').join('; ');
-      throw new ApiError(res.status, message);
+      } else {
+        message = 'Request failed. Please try again.';
+      }
+      const apiErr = new ApiError(res.status, message);
+      // A sleeping backend often answers 502/503 while it wakes: retry reads.
+      if (retryable && transient && method === 'GET' && Date.now() - startedAt < budgetMs) {
+        console.warn(`[api] ${method} ${path} attempt ${attempt + 1} -> ${res.status} (retrying)`);
+        lastError = apiErr;
+        continue;
+      }
+      throw apiErr;
     }
     return data as T;
   }
-  throw lastError;
+  console.warn(`[api] ${method} ${path} failed after retries`, lastError);
+  throw new ApiError(0, 'Could not connect. Check your connection and try again.');
 }
 
 export async function fetchFeed(): Promise<FeedRoom[]> {
@@ -434,7 +465,7 @@ export const CATEGORIES = [
   'Wholesale & Deals',
   'Anime & Manga',
   'Food & Drink',
-  'and Whatnot',
+  'and ShopOn',
   'Sporting Goods',
   'Pets',
   'Shop from Japan',
@@ -483,7 +514,9 @@ const CAT_GROUPS: Record<string, { cat: string[]; title: string[] }> = {
   'outdoors': { cat: ['outdoor', 'hiking', 'camping'], title: ['backpack', 'hiking', 'camping', 'tent'] },
   'wholesale & deals': { cat: ['wholesale', 'deal'], title: ['wholesale', 'bulk'] },
   'food & drink': { cat: ['food', 'drink', 'candy', 'sweet'], title: ['candy', 'gummy', 'snack', 'food'] },
-  'and whatnot': { cat: [], title: [] },
+  // Display name is "and ShopOn"; legacy backend data may still carry the
+  // old category string, so match both (internal alias only, not shown).
+  'and shopon': { cat: ['and shopon', 'and whatnot'], title: [] },
   'sporting goods': { cat: ['sporting', 'sporting goods'], title: ['basketball', 'football', 'bat', 'glove'] },
   'pets': { cat: ['pet', 'dog', 'cat'], title: ['pet', 'dog', 'puppy'] },
   'shop from japan': { cat: ['japan'], title: ['japan'] },
