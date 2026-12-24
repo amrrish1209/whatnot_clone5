@@ -90,6 +90,8 @@ export type ProductRaw = {
   flash_sale?: boolean;
   flash_price?: string | null;
   flash_ends_at?: string | null;
+  auction_ends_at?: string | null;
+  sudden_death?: boolean;
 };
 
 export type OfferRaw = {

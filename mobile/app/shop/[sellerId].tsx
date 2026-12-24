@@ -166,7 +166,11 @@ export default function ShopScreen() {
         <Text style={styles.muted}>Nothing for sale right now — check back during their next show.</Text>
       ) : (
         buyNow.map((p) => (
-          <View key={p.id} style={styles.card}>
+          <Pressable
+            key={p.id}
+            style={styles.card}
+            onPress={() => router.push(`/product/${p.id}` as Href)}
+          >
             {p.image_url ? (
               <Image source={{ uri: mediaSrc(p.image_url) }} style={styles.prodThumb} resizeMode="cover" />
             ) : (
@@ -183,7 +187,7 @@ export default function ShopScreen() {
                 <Text style={styles.buyBtnText}>Buy Now</Text>
               </Pressable>
             ) : null}
-          </View>
+          </Pressable>
         ))
       )}
     </ScrollView>
