@@ -30,7 +30,7 @@ const LAUNCH_DOODLES: { g: string; top: string; left?: string; right?: string; s
 ];
 
 /** Branded launch screen shown briefly on cold start: yellow canvas, scattered
- *  products/doodles, our W mark and a "Bid Now!" pill (own assets, no copies). */
+ *  products/doodles, our ShopOn S mark and a "Bid Now!" pill (own assets, no copies). */
 function LaunchSplash() {
   return (
     <View style={styles.launch}>
@@ -58,7 +58,7 @@ function LaunchSplash() {
       ))}
       <View style={styles.launchCenter}>
         <View style={styles.launchLogo}>
-          <Text style={styles.launchLogoText}>W</Text>
+          <Text style={styles.launchLogoText}>S</Text>
         </View>
         <View style={styles.launchPill}>
           <Text style={styles.launchPillText}>Bid Now!</Text>

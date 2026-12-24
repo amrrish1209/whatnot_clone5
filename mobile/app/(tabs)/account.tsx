@@ -460,7 +460,7 @@ export default function AccountScreen() {
   if (!user) {
     return (
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
-        <Text style={styles.h}>Join Whatnot!</Text>
+        <Text style={styles.h}>Join ShopOn!</Text>
         <View style={styles.tabs}>
           <Pressable onPress={() => { setMode('signup'); setAuthError(''); setAuthNotice(''); }} style={[styles.tab, mode === 'signup' && styles.tabActive]}>
             <Text style={[styles.tabText, mode === 'signup' && styles.tabTextActive]}>Sign up</Text>

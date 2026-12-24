@@ -14,7 +14,7 @@ import {
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, Gift, MessageCircle, Search } from 'lucide-react-native';
+import { Bell, CloudOff, Gift, MessageCircle, Search } from 'lucide-react-native';
 
 import { useLiveFeedRefresh } from '../../lib/feedLive';
 
@@ -23,7 +23,6 @@ import {
   CATEGORIES,
   Conversation,
   FeedRoom,
-  apiBase,
   apiJson,
   categoryMatches,
   colorFor,
@@ -75,8 +74,11 @@ export default function HomeScreen() {
       }
       setRooms(await fetchFeed());
       setError('');
-    } catch {
-      setError(`Cannot reach the backend at ${apiBase()}. Is the API running?`);
+    } catch (e) {
+      // Friendly message only — technical details stay in the console.
+      console.warn('[home] feed load failed', e);
+      setRooms([]);
+      setError('load-failed');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -162,7 +164,7 @@ export default function HomeScreen() {
                 style={styles.searchInput}
                 value={query}
                 onChangeText={setQuery}
-                placeholder="Search Whatnot"
+                placeholder="Search ShopOn"
                 placeholderTextColor={C.muted}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -205,8 +207,29 @@ export default function HomeScreen() {
             })}
           </ScrollView>
 
-          <Text style={styles.h}>{category === 'following' ? 'Followed hosts' : 'Live now'} <Text style={styles.count}>{visible.length} shows</Text></Text>
-          {error ? <Text style={styles.error}>{error}</Text> : null}
+          {error ? (
+            <View style={styles.errorCard}>
+              <View style={styles.errorIcon}>
+                <CloudOff color={C.text} size={22} strokeWidth={2} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.errorTitle}>Couldn&apos;t load shows</Text>
+                <Text style={styles.errorBody}>Check your connection and try again.</Text>
+              </View>
+              <Pressable
+                style={styles.retryBtn}
+                onPress={() => {
+                  setLoading(true);
+                  setError('');
+                  void load();
+                }}
+              >
+                <Text style={styles.retryBtnText}>Retry</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Text style={styles.h}>{category === 'following' ? 'Followed hosts' : 'Live now'} <Text style={styles.count}>{visible.length} shows</Text></Text>
+          )}
         </View>
       }
       ListEmptyComponent={
@@ -286,6 +309,16 @@ const styles = StyleSheet.create({
   h: { color: C.text, fontSize: 20, fontWeight: '800', marginBottom: 10 },
   count: { color: C.muted, fontSize: 13, fontWeight: '600' },
   error: { color: '#b91c1c', marginBottom: 12 },
+  errorCard: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 16,
+    padding: 14, marginBottom: 12,
+  },
+  errorIcon: { width: 42, height: 42, borderRadius: 21, backgroundColor: C.input, alignItems: 'center', justifyContent: 'center' },
+  errorTitle: { color: C.text, fontSize: 15, fontWeight: '800' },
+  errorBody: { color: C.muted, fontSize: 13, marginTop: 2 },
+  retryBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 9 },
+  retryBtnText: { color: C.onYellow, fontWeight: '800', fontSize: 13 },
   empty: { color: C.muted, marginTop: 24, textAlign: 'center', lineHeight: 20 },
   // Fixed half width (not flex:1): a lone last card in a row must stay
   // half-width like the cards above, not stretch full-width.

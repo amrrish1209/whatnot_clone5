@@ -12,7 +12,7 @@ import {
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, Gift, MessageCircle, Search } from 'lucide-react-native';
+import { Bell, CloudOff, Gift, MessageCircle, Search } from 'lucide-react-native';
 
 import { useLiveFeedRefresh } from '../../lib/feedLive';
 
@@ -43,12 +43,16 @@ export default function CategoriesScreen() {
   const [query, setQuery] = useState('');
   const [unread, setUnread] = useState(0);
   const [giftMsg, setGiftMsg] = useState('');
+  const [loadError, setLoadError] = useState(false);
 
   const load = useCallback(async () => {
+    setLoadError(false);
     try {
       setRooms(await fetchFeed());
-    } catch {
+    } catch (e) {
+      console.warn('[categories] feed load failed', e);
       setRooms([]);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -187,6 +191,27 @@ export default function CategoriesScreen() {
         ))}
       </View>
 
+      {loadError ? (
+        <View style={styles.errorCard}>
+          <View style={styles.errorIcon}>
+            <CloudOff color={C.text} size={22} strokeWidth={2} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.errorTitle}>Couldn&apos;t load shows</Text>
+            <Text style={styles.errorBody}>Check your connection and try again.</Text>
+          </View>
+          <Pressable
+            style={styles.retryBtn}
+            onPress={() => {
+              setLoading(true);
+              void load();
+            }}
+          >
+            <Text style={styles.retryBtnText}>Retry</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {trending.length > 0 ? (
         <>
           <Text style={styles.h2}>{category === 'All' ? '🔥 Trending now' : `🔥 Trending in ${category}`}</Text>
@@ -229,7 +254,7 @@ export default function CategoriesScreen() {
               onPress={() => void openCategory(c)}
             >
               <Text style={styles.tileEmoji}>{emojiFor(c)}</Text>
-              <Text style={styles.tileLabel} numberOfLines={1}>{c}</Text>
+              <Text style={styles.tileLabel} numberOfLines={2}>{c}</Text>
               {n > 0 ? <Text style={styles.tileCount}>{n} live</Text> : null}
             </Pressable>
           );
@@ -237,7 +262,9 @@ export default function CategoriesScreen() {
       </View>
       <Text style={styles.h2}>{category === 'All' ? 'All live shows' : category} · {visible.length}</Text>
       {visible.length === 0 ? (
-        <Text style={styles.muted}>No live shows in this category right now.</Text>
+        loadError ? null : (
+          <Text style={styles.muted}>No live shows in this category right now.</Text>
+        )
       ) : (
         <View style={styles.rooms}>
           {visible.map(({ stream, products }) => {
@@ -293,13 +320,23 @@ const styles = StyleSheet.create({
   muted: { color: C.muted },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   tile: {
-    width: '31%', backgroundColor: C.input, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 6,
-    alignItems: 'center', gap: 4,
+    width: '31%', height: 104, backgroundColor: C.input, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 6,
+    alignItems: 'center', justifyContent: 'center', gap: 4,
   },
   tileActive: { backgroundColor: C.yellow },
   tileEmoji: { fontSize: 22 },
-  tileLabel: { color: C.text, fontWeight: '700', fontSize: 12, textAlign: 'center' },
+  tileLabel: { color: C.text, fontWeight: '700', fontSize: 12, lineHeight: 15, textAlign: 'center' },
   tileCount: { color: '#b91c1c', fontWeight: '800', fontSize: 10 },
+  errorCard: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 16,
+    padding: 14, marginBottom: 14,
+  },
+  errorIcon: { width: 42, height: 42, borderRadius: 21, backgroundColor: C.input, alignItems: 'center', justifyContent: 'center' },
+  errorTitle: { color: C.text, fontSize: 15, fontWeight: '800' },
+  errorBody: { color: C.muted, fontSize: 13, marginTop: 2 },
+  retryBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 9 },
+  retryBtnText: { color: C.onYellow, fontWeight: '800', fontSize: 13 },
   sortRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
   sortChip: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
   sortChipActive: { backgroundColor: C.text },
