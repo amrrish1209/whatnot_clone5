@@ -816,7 +816,7 @@ export default function RoomScreen() {
   const shareShow = async () => {
     try {
       await Share.share({
-        message: `🔴 ${stream?.title || 'Live show'} on Whatnot Clone — join the auction!`,
+        message: `🔴 ${stream?.title || 'Live show'} on ShopOn — join the auction!`,
         url: `whatnotclone://room/${streamId}`,
         title: stream?.title || 'Live show',
       });
