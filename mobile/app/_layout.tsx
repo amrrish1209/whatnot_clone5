@@ -136,6 +136,7 @@ export default function RootLayout() {
         <Stack.Screen name="seller/rehearsal" options={{ title: 'Rehearsal' }} />
         <Stack.Screen name="seller/listing-success" options={{ title: 'Listing created' }} />
         <Stack.Screen name="seller/show-success" options={{ title: 'Show scheduled' }} />
+        <Stack.Screen name="product/[id]" options={{ headerShown: false }} />
         <Stack.Screen name="shop/[sellerId]" options={{ title: 'Seller shop' }} />
         <Stack.Screen name="admin" options={{ title: 'Admin Console' }} />
         <Stack.Screen name="notifications" options={{ title: 'Notifications' }} />
