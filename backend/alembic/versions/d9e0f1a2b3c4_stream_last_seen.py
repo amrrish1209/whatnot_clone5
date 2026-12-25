@@ -25,9 +25,12 @@ def upgrade() -> None:
         'streams',
         sa.Column('last_seen_at', sa.DateTime(timezone=True), nullable=True),
     )
+    # Backfill only; last_seen_at is consulted solely for live streams.
+    # (No status literal here: streams.status is a native PG enum whose
+    # labels are uppercase, unlike products.status which is varchar.)
     op.execute(
         "UPDATE streams SET last_seen_at = started_at "
-        "WHERE status = 'live' AND started_at IS NOT NULL"
+        "WHERE started_at IS NOT NULL"
     )
 
 
