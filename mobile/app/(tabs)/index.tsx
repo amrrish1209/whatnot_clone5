@@ -109,6 +109,9 @@ export default function HomeScreen() {
 
   const q = query.trim().toLowerCase();
   const filtered = rooms.filter((r) => {
+    // "Live now" means truly live: ended (incl. auto-expired stale shows)
+    // and scheduled/upcoming shows never appear here.
+    if (r.stream.status !== 'live') return false;
     if (q) {
       const hay = `${r.stream.title} ${sellerNameOf(r.stream)} ${r.stream.category} ${r.products.map((p) => p.title).join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;

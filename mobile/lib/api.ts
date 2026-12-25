@@ -44,6 +44,7 @@ export type StreamRaw = {
   status: string;
   viewer_count: number;
   started_at?: string | null;
+  last_seen_at?: string | null;
 };
 
 export type DmMsg = {
