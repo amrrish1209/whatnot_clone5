@@ -23,6 +23,11 @@ def stream_payload(stream) -> dict:
         "title": stream.title,
         "category": stream.category,
         "cover_url": getattr(stream, "cover_url", "") or "",
+        "last_seen_at": (
+            stream.last_seen_at.isoformat()
+            if getattr(stream, "last_seen_at", None) is not None
+            else None
+        ),
         "status": stream.status.value if hasattr(stream.status, "value") else str(stream.status),
         "viewer_count": stream.viewer_count,
     }

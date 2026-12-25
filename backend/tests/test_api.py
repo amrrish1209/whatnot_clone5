@@ -804,6 +804,79 @@ def test_buyer_cannot_create_stream(client, accounts):
     assert r.status_code == 403
 
 
+def test_end_show_settles_running_auction(client, accounts):
+    seller_token, _ = accounts["seller"]
+    buyer_token, buyer = accounts["buyer"]
+    s = client.post("/streams", json={"title": "End Settling Show", "category": "Sneakers"}, headers=auth(seller_token))
+    assert s.status_code == 201, s.text
+    stream = s.json()
+    r = client.patch(f"/streams/{stream['id']}/status", json={"status": "live"}, headers=auth(seller_token))
+    assert r.status_code == 200 and r.json()["status"] == "live" and r.json()["last_seen_at"]
+    p = client.post(
+        f"/streams/{stream['id']}/products",
+        json={"title": "End Test Lot", "description": "", "category": "Sneakers", "starting_price": "100"},
+        headers=auth(seller_token),
+    )
+    assert p.status_code == 201, p.text
+    product = p.json()
+    r = client.patch(f"/products/{product['id']}/status", json={"status": "live"}, headers=auth(seller_token))
+    assert r.status_code == 200, r.text
+    r = client.post(f"/products/{product['id']}/bids", json={"amount": "120"}, headers=auth(buyer_token))
+    assert r.status_code == 201, r.text
+
+    r = client.patch(f"/streams/{stream['id']}/status", json={"status": "ended"}, headers=auth(seller_token))
+    assert r.status_code == 200, r.text
+    ended = r.json()
+    assert ended["status"] == "ended"
+    assert ended["ended_at"] is not None
+    assert ended["viewer_count"] == 0
+
+    prod = client.get(f"/products/{product['id']}").json()
+    assert prod["status"] == "sold"
+    orders = client.get("/orders", headers=auth(buyer_token)).json()
+    assert any(o["product_id"] == product["id"] and float(o["amount"]) == 120 for o in orders)
+    live_ids = [x["id"] for x in client.get("/streams", params={"status": "live"}).json()]
+    assert stream["id"] not in live_ids
+
+
+def test_stream_heartbeat_and_stale_expiry(client, accounts, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from app.routers import streams as streams_router
+
+    seller_token, _ = accounts["seller"]
+    s = client.post("/streams", json={"title": "Heartbeat Show", "category": "Music"}, headers=auth(seller_token))
+    stream = s.json()
+    r = client.patch(f"/streams/{stream['id']}/status", json={"status": "live"}, headers=auth(seller_token))
+    assert r.status_code == 200 and r.json()["last_seen_at"]
+    r = client.post(f"/streams/{stream['id']}/heartbeat", headers=auth(seller_token))
+    assert r.status_code == 200, r.text
+    assert r.json()["last_seen_at"] is not None
+    # Buyer cannot heartbeat someone else's stream.
+    buyer_token, _ = accounts["buyer"]
+    assert client.post(f"/streams/{stream['id']}/heartbeat", headers=auth(buyer_token)).status_code == 403
+
+    # Seller vanishes: 10 minutes pass with no heartbeat -> next reads expire it.
+    monkeypatch.setattr(
+        streams_router, "utcnow", lambda: datetime.now(timezone.utc) + timedelta(minutes=10)
+    )
+    listed = {x["id"]: x for x in client.get("/streams").json()}
+    assert listed[stream["id"]]["status"] == "ended"
+    assert listed[stream["id"]]["ended_at"] is not None
+
+
+def test_going_live_ends_sellers_other_live_shows(client, accounts):
+    seller_token, _ = accounts["seller"]
+    a = client.post("/streams", json={"title": "First Live Show", "category": "Comics"}, headers=auth(seller_token)).json()
+    b = client.post("/streams", json={"title": "Second Live Show", "category": "Comics"}, headers=auth(seller_token)).json()
+    assert client.patch(f"/streams/{a['id']}/status", json={"status": "live"}, headers=auth(seller_token)).status_code == 200
+    assert client.patch(f"/streams/{b['id']}/status", json={"status": "live"}, headers=auth(seller_token)).status_code == 200
+    test_ids = {a["id"], b["id"]}
+    live_ids = {x["id"] for x in client.get("/streams", params={"status": "live"}).json()} & test_ids
+    assert live_ids == {b["id"]}
+    assert client.get(f"/streams/{a['id']}").json()["status"] == "ended"
+
+
 def test_stream_cover_url_round_trip(client, accounts):
     seller_token, _ = accounts["seller"]
     r = client.post(
