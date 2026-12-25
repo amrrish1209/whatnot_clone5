@@ -167,6 +167,9 @@ class Stream(Base):
         Enum(StreamStatus), nullable=False, default=StreamStatus.SCHEDULED, index=True
     )
     viewer_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Last seller heartbeat while live (mobile pings every ~25s). Null for
+    # shows created before this column existed / never went live.
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

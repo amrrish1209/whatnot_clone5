@@ -198,6 +198,7 @@ class StreamOut(BaseModel):
     viewer_count: int
     started_at: datetime | None
     ended_at: datetime | None
+    last_seen_at: datetime | None = None
     created_at: datetime
 
 

@@ -196,6 +196,21 @@ export default function RoomScreen() {
     if (topIsMeEarly) setWasTop(true);
   }, [topIsMeEarly]);
 
+  // Seller heartbeat: while this seller is live, ping every 25s so the
+  // backend knows the show is alive. If the app is killed / network lost,
+  // pings stop and the backend auto-ends the show after ~3 minutes.
+  useEffect(() => {
+    if (!isOwner || !token || stream?.status !== 'live') return;
+    const ping = () => {
+      void apiJson(`/streams/${streamId}/heartbeat`, { method: 'POST', token }).catch((e) =>
+        console.warn('[heartbeat] ping failed', e),
+      );
+    };
+    ping();
+    const t = setInterval(ping, 25000);
+    return () => clearInterval(t);
+  }, [isOwner, token, streamId, stream?.status]);
+
   const loadBids = useCallback(async (productId: number, me: User | null) => {
     try {
       const rows = await apiJson<{ user_id: number; amount: string; username?: string | null }[]>(`/products/${productId}/bids`);
@@ -785,12 +800,19 @@ export default function RoomScreen() {
 
   const endShow = async () => {
     if (!token) return;
-    try {
-      await apiJson(`/streams/${streamId}/status`, { method: 'PATCH', body: { status: 'ended' }, token });
-      router.replace('/' as Href);
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not end show');
+    // Retry a few times (backend may be waking): never silently leave the
+    // show live. Only leave the room once the backend confirms "ended".
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await apiJson(`/streams/${streamId}/status`, { method: 'PATCH', body: { status: 'ended' }, token });
+        router.replace('/' as Href);
+        return;
+      } catch (e) {
+        console.warn(`[end-show] attempt ${attempt + 1} failed`, e);
+        if (attempt < 2) await new Promise((r) => setTimeout(r, attempt === 0 ? 1000 : 2500));
+      }
     }
+    setNotice("Couldn't end the show. Check your connection and tap End Show again — your show is still live.");
   };
 
   const addLot = async () => {
