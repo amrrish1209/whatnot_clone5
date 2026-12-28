@@ -141,7 +141,7 @@ export default function ProductScreen() {
     try {
       await Share.share({
         message: `${product.title} — ${money(product.current_price)} on ShopOn`,
-        url: `whatnotclone://product/${product.id}`,
+        url: `shopon://product/${product.id}`,
         title: product.title,
       });
     } catch {
