@@ -36,6 +36,7 @@ import {
   sellerNameOf,
 } from '../../lib/api';
 import { categoryCover } from '../../lib/covers';
+import { BuyerReadiness, BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness } from '../../lib/buyerSetup';
 
 function fmtViewers(n: number): string {
   if (n >= 1000) {
@@ -55,6 +56,8 @@ export default function HomeScreen() {
   const [followingHandles, setFollowingHandles] = useState<string[]>([]);
   const [unread, setUnread] = useState(0);
   const [giftMsg, setGiftMsg] = useState('');
+  const [readiness, setReadiness] = useState<BuyerReadiness>({ hasAddress: null, hasPayment: null });
+  const [setupOpen, setSetupOpen] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -85,12 +88,18 @@ export default function HomeScreen() {
     }
     // Followed hosts + inbox badge (best-effort, needs login).
     try {
-      const { token } = await loadSession();
+      const { user: me, token } = await loadSession();
       setFollowingHandles(await loadFollowingHandles());
       if (token) {
         setFollowingIds(await fetchMyFollowSellerIds(token));
         const convos = await apiJson<Conversation[]>('/messages/conversations', { token }).catch(() => []);
         setUnread(Array.isArray(convos) ? convos.reduce((s, c) => s + (c.unread_count || 0), 0) : 0);
+      }
+      // Buyer setup banner (buyers only; never slows the feed itself).
+      if (me && me.role !== 'seller') {
+        setReadiness(await fetchBuyerReadiness(token));
+      } else {
+        setReadiness({ hasAddress: null, hasPayment: null });
       }
     } catch {
       // optional chrome
@@ -151,6 +160,7 @@ export default function HomeScreen() {
   ];
 
   return (
+    <>
     <FlatList
       data={visible}
       keyExtractor={(r) => String(r.stream.id)}
@@ -194,6 +204,8 @@ export default function HomeScreen() {
             </Pressable>
           </View>
           {giftMsg ? <Text style={styles.giftMsg}>{giftMsg}</Text> : null}
+
+          <BuyerSetupBanner readiness={readiness} onPress={() => setSetupOpen(true)} />
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tiles}>
             {pills.map((t) => {
@@ -278,7 +290,17 @@ export default function HomeScreen() {
           </Pressable>
         );
       }}
-    />
+    >
+      <BuyerSetupSheet
+        visible={setupOpen}
+        readiness={readiness}
+        onClose={() => setSetupOpen(false)}
+        onReady={() => {
+          setReadiness({ hasAddress: true, hasPayment: true });
+        }}
+      />
+    </FlatList>
+    </>
   );
 }
 

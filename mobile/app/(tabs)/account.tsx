@@ -15,6 +15,7 @@ import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import PaymentMethods from '../../lib/PaymentMethods';
+import { BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness, type BuyerReadiness } from '../../lib/buyerSetup';
 import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
 import { pushPermissionStatus, readPushWanted, registerPushToken, requestPushPermission, syncExpoPushToken, writePushWanted } from '../../lib/push';
 import {
@@ -110,6 +111,8 @@ export default function AccountScreen() {
   const [pushOptOut, setPushOptOut] = useState(false);
   // Persisted ON/OFF choice (survives closing/reopening the app).
   const [pushWanted, setPushWanted] = useState(false);
+  const [readiness, setReadiness] = useState<BuyerReadiness>({ hasAddress: null, hasPayment: null });
+  const [setupOpen, setSetupOpen] = useState(false);
 
   const enablePush = async () => {
     if (!token) return;
@@ -218,6 +221,11 @@ export default function AccountScreen() {
           setPushWanted(await readPushWanted());
           setPushState(await pushPermissionStatus());
           void syncExpoPushToken(t);
+          if (u.role !== 'seller') {
+            void fetchBuyerReadiness(t).then(setReadiness).catch(() => {});
+          } else {
+            setReadiness({ hasAddress: null, hasPayment: null });
+          }
           try {
             const me = await apiJson<User>('/auth/me', { token: t });
             setUser(me);
@@ -544,6 +552,17 @@ export default function AccountScreen() {
           <Text style={styles.adminBtnText}>🛡️ Admin Console</Text>
         </Pressable>
       ) : null}
+
+      {user.role !== 'seller' ? (
+        <BuyerSetupBanner readiness={readiness} onPress={() => setSetupOpen(true)} />
+      ) : null}
+
+      <BuyerSetupSheet
+        visible={setupOpen}
+        readiness={readiness}
+        onClose={() => setSetupOpen(false)}
+        onReady={() => setReadiness({ hasAddress: true, hasPayment: true })}
+      />
 
       <Text style={styles.sectionH}>Account</Text>
 
