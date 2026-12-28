@@ -13,6 +13,9 @@ export type BuyerReadiness = {
 
 export const READY_KEY = 'expo-buyer-ready-celebrated';
 
+// Exact ready text shown once both items are done (also saved for tests).
+export const READY_TEXT = "You're ready to bid";
+
 function addressLooksValid(a: any): boolean {
   if (!a) return false;
   const line = String(a.line || '').trim();
@@ -181,7 +184,7 @@ export function BuyerSetupSheet({
 
           {bothDone ? (
             <>
-              <Text style={styles.readyText}>🎉 You&apos;re ready to bid</Text>
+              <Text style={styles.readyText}>🎉 {READY_TEXT}</Text>
               <Pressable style={styles.primaryBtn} onPress={onClose}>
                 <Text style={styles.primaryBtnText}>Start bidding</Text>
               </Pressable>

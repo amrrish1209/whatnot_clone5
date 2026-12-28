@@ -5,7 +5,7 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "scheme": "whatnotclone",
+    "scheme": ["shopon", "whatnotclone"],
     "updates": {
       "url": "https://u.expo.dev/9fc5f378-a93f-49b8-babd-084db3fe0ce5",
       "fallbackToCacheTimeout": 0
@@ -18,8 +18,8 @@
       "supportsTablet": false,
       "bundleIdentifier": "com.whatnotclone.app",
       "infoPlist": {
-        "NSCameraUsageDescription": "Whatnot Clone uses your camera so sellers can broadcast live video to buyers.",
-        "NSMicrophoneUsageDescription": "Whatnot Clone uses your microphone so sellers can talk to viewers while live."
+        "NSCameraUsageDescription": "ShopOn uses your camera so sellers can broadcast live video to buyers.",
+        "NSMicrophoneUsageDescription": "ShopOn uses your microphone so sellers can talk to viewers while live."
       }
     },
     "android": {
