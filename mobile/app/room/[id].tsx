@@ -17,6 +17,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 
 import {
   AUCTION_SECONDS,
+  ApiError,
   C,
   PHOENIX_URL,
   OfferRaw,
@@ -42,6 +43,7 @@ import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../
 import { PhoenixLiveClient } from '../../lib/phoenix';
 import { loadStore } from '../../lib/store';
 import { categoryCover } from '../../lib/covers';
+import { BuyerReadiness, BuyerSetupSheet, fetchBuyerReadiness } from '../../lib/buyerSetup';
 import LiveCamera from '../../lib/LiveKitStage';
 
 type ChatMsg = { user: string; text: string; sys?: boolean };
@@ -133,6 +135,10 @@ export default function RoomScreen() {
   const [simViewers, setSimViewers] = useState<number | null>(null);
   const [liveViewers, setLiveViewers] = useState<number | null>(null);
   const [addrOk, setAddrOk] = useState<boolean | null>(null);
+  const [readiness, setReadiness] = useState<BuyerReadiness>({ hasAddress: null, hasPayment: null });
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [setupHighlight, setSetupHighlight] = useState<'address' | 'payment' | null>(null);
+  const setupCheckedRef = useRef(false);
   const [flashPriceInput, setFlashPriceInput] = useState('');
   const [flashDurSel, setFlashDurSel] = useState(300);
   const [offerAmt, setOfferAmt] = useState('');
@@ -241,25 +247,19 @@ export default function RoomScreen() {
       const { user: me, token: tok } = await loadSession();
       setUser(me);
       setToken(tok);
-      // Delivery-address validity for the bid/buy gate (backend enforces too).
+      // Buyer readiness (delivery address + demo payment) for the bid/buy
+      // gate. Buyers only — sellers never see the checklist.
       try {
-        let ok = false;
-        if (tok) {
-          const saved = await apiJson<{ address: any }>('/auth/shipping-address', { token: tok }).catch(() => null);
-          if (saved?.address) ok = addressLooksValid(saved.address);
-        }
-        if (!ok) {
-          const AS = (await import('@react-native-async-storage/async-storage')).default;
-          const raw = await AS.getItem('expo-shipping-address').catch(() => null);
-          if (raw) {
-            try {
-              ok = addressLooksValid(JSON.parse(raw));
-            } catch {
-              ok = false;
-            }
+        const r = await fetchBuyerReadiness(tok);
+        setReadiness(r);
+        setAddrOk(r.hasAddress === true);
+        if (me && me.role !== 'seller' && !setupCheckedRef.current) {
+          setupCheckedRef.current = true;
+          if (r.hasAddress === false || r.hasPayment === false) {
+            setSetupHighlight(null);
+            setSetupOpen(true);
           }
         }
-        setAddrOk(ok);
       } catch {
         setAddrOk(false);
       }
@@ -287,6 +287,18 @@ export default function RoomScreen() {
     if (lot) loadBids(lot.id, user);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lotIndex]);
+
+  // Returning from address/payment setup refreshes readiness (and won't
+  // reopen the sheet automatically — only Bid/Buy taps do).
+  useEffect(() => {
+    if (!isScreenFocused || !user || !token) return;
+    void fetchBuyerReadiness(token)
+      .then((r) => {
+        setReadiness(r);
+        setAddrOk(r.hasAddress === true);
+      })
+      .catch(() => {});
+  }, [isScreenFocused, user, token]);
 
   // Follow state from the backend (drives go-live push eligibility).
   useEffect(() => {
@@ -745,6 +757,29 @@ export default function RoomScreen() {
     setNotice('Report sent — thank you, our team will review it.');
   };
 
+  const isBuyerReady = readiness.hasAddress === true && readiness.hasPayment === true;
+
+  const openSetup = (highlight: 'address' | 'payment' | null) => {
+    setSetupHighlight(highlight);
+    setSetupOpen(true);
+  };
+
+  const handleSetupError = (e: unknown) => {
+    const msg = e instanceof Error ? e.message : '';
+    const low = msg.toLowerCase();
+    if (low.includes('address') || low.includes('shipping') || low.includes('deliver')) {
+      setReadiness((r) => ({ ...r, hasAddress: false }));
+      openSetup('address');
+      return true;
+    }
+    if (low.includes('payment') || low.includes('card') || low.includes('method')) {
+      setReadiness((r) => ({ ...r, hasPayment: false }));
+      openSetup('payment');
+      return true;
+    }
+    return false;
+  };
+
   const placeBid = async (amount: number) => {
     if (!lot || !user || !token) return;
     setNotice('');
@@ -753,7 +788,9 @@ export default function RoomScreen() {
       await apiJson(`/products/${lot.id}/bids`, { method: 'POST', body: { amount: String(amount) }, token });
       await loadRoom();
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Bid failed');
+      if (handleSetupError(e)) return;
+      console.warn('[bid] failed', e);
+      setNotice('Bid failed. Check your connection and try again.');
     }
   };
 
@@ -762,9 +799,8 @@ export default function RoomScreen() {
       router.push('/account' as Href);
       return;
     }
-    if (addrOk === false) {
-      setNotice('Add a valid delivery address before buying');
-      router.push('/account' as Href);
+    if (!isOwner && !isBuyerReady) {
+      openSetup(readiness.hasAddress === false ? 'address' : readiness.hasPayment === false ? 'payment' : null);
       return;
     }
     try {
@@ -772,7 +808,9 @@ export default function RoomScreen() {
       setNotice('🎉 You bought this item — see Activity for your order.');
       await loadProductsOnly();
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Buy Now failed');
+      if (handleSetupError(e)) return;
+      console.warn('[buy-now] failed', e);
+      setNotice('Buy failed. Check your connection and try again.');
     }
   };
 
@@ -957,10 +995,10 @@ export default function RoomScreen() {
       setNotice("You're already the highest bidder");
       return;
     }
-    // Delivery address required before bidding (backend enforces too).
-    if (addrOk === false) {
-      setNotice('Add a valid delivery address before bidding');
-      router.push('/account' as Href);
+    // Buyer setup first: open the checklist instead of calling the bid API
+    // and getting surprise-blocked by the backend.
+    if (!isOwner && !isBuyerReady) {
+      openSetup(readiness.hasAddress === false ? 'address' : readiness.hasPayment === false ? 'payment' : null);
       return;
     }
     const custom = Number(customBid);
@@ -1449,7 +1487,7 @@ export default function RoomScreen() {
                         disabled={iAmWinning}
                         onPress={handleBid}
                       >
-                        <Text style={styles.bidBtnText}>{iAmWinning ? '🏆 Winning' : `Bid ${money(minBid)}`}</Text>
+                        <Text style={styles.bidBtnText}>{iAmWinning ? '🏆 Winning' : !isBuyerReady ? 'Set up to bid' : `Bid ${money(minBid)}`}</Text>
                       </Pressable>
                       <TextInput
                         ref={bidInputRef}
@@ -1468,12 +1506,12 @@ export default function RoomScreen() {
                         disabled={iAmWinning}
                         onPress={handleBid}
                       >
-                        <Text style={styles.ghostBtnDarkText}>Place bid</Text>
+                        <Text style={styles.ghostBtnDarkText}>{!isBuyerReady ? 'Set up to bid' : 'Place bid'}</Text>
                       </Pressable>
                     </View>
                     {lot.buy_now_price ? (
                       <Pressable style={styles.buyBtn} onPress={() => void buyProduct(lot)}>
-                        <Text style={styles.buyBtnText}>Buy Now · {money(buyPriceFor(lot))}</Text>
+                        <Text style={styles.buyBtnText}>{!isBuyerReady ? 'Set up to bid' : `Buy Now · ${money(buyPriceFor(lot))}`}</Text>
                       </Pressable>
                     ) : null}
                     {lot.accept_offers && lot.buy_now_price ? (
@@ -1751,6 +1789,20 @@ export default function RoomScreen() {
           )}
         </View>
       </Modal>
+
+      <BuyerSetupSheet
+        visible={setupOpen}
+        readiness={readiness}
+        highlight={setupHighlight}
+        onClose={() => {
+          setSetupOpen(false);
+          setSetupHighlight(null);
+        }}
+        onReady={() => {
+          setReadiness({ hasAddress: true, hasPayment: true });
+          setAddrOk(true);
+        }}
+      />
     </View>
   );
 }
