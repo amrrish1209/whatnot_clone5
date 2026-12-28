@@ -877,7 +877,7 @@ export default function RoomScreen() {
     try {
       await Share.share({
         message: `🔴 ${stream?.title || 'Live show'} on ShopOn — join the auction!`,
-        url: `whatnotclone://room/${streamId}`,
+        url: `shopon://room/${streamId}`,
         title: stream?.title || 'Live show',
       });
     } catch {

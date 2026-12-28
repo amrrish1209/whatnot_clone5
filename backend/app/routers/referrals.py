@@ -54,7 +54,12 @@ def my_referrals(
     current_user: User = Depends(get_current_user),
 ):
     code = ensure_referral_code(db, current_user)
-    invite_url = f"{settings.FRONTEND_URL.rstrip('/')}/invite/{code}"
+    # ShopOn-branded invite (web link + app deep link). Keep the legacy
+    # FRONTEND_URL link in the payload for older clients/fallbacks.
+    public_base = (settings.SHOPON_PUBLIC_URL or settings.FRONTEND_URL).rstrip("/")
+    legacy_base = settings.FRONTEND_URL.rstrip("/")
+    invite_url = f"{public_base}/invite/{code}"
+    legacy_invite_url = f"{legacy_base}/invite/{code}" if legacy_base != public_base else None
     referees = db.scalars(
         select(User).where(User.referred_by_id == current_user.id).order_by(User.created_at.desc())
     ).all()
@@ -67,6 +72,9 @@ def my_referrals(
     return {
         "code": code,
         "invite_url": invite_url,
+        "legacy_invite_url": legacy_invite_url,
+        "deep_link": f"shopon://invite/{code}",
+        "legacy_deep_link": f"whatnotclone://invite/{code}",
         "invited_count": len(referees),
         "rewarded_count": len(rewarded_ids),
         "credits_earned": len(rewarded_ids) * CREDIT_PER_REWARDED_REFERRAL,

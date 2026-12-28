@@ -464,7 +464,7 @@ def place_bid(
     if not has_payment_method(db, bidder.id):
         raise HTTPException(
             status_code=402,
-            detail="Save a payment method before bidding (POST /payments/method)",
+            detail="Add a payment method before bidding",
         )
     if not has_valid_shipping_address(bidder):
         raise HTTPException(
@@ -619,7 +619,7 @@ def buy_now_fixed_price(
     if not has_payment_method(db, buyer.id):
         raise HTTPException(
             status_code=402,
-            detail="Save a payment method before buying (POST /payments/method)",
+            detail="Add a payment method before buying",
         )
     if not has_valid_shipping_address(buyer):
         raise HTTPException(

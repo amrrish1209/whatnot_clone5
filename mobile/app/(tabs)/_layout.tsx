@@ -7,7 +7,7 @@ import { C, loadSession } from '../../lib/api';
 function icon(Icon: typeof House) {
   return function TabIcon({ color, size, focused }: any) {
     // The active tab stays charcoal (never yellow); a small yellow dot
-    // marks it, like the Whatnot app.
+    // marks it (active tab indicator).
     return (
       <View style={{ alignItems: 'center' }}>
         <Icon color={color} size={size} strokeWidth={2.2} />
@@ -19,7 +19,7 @@ function icon(Icon: typeof House) {
   };
 }
 
-// Sell = yellow circle with a charcoal +, like the Whatnot app's create button.
+// Sell = yellow circle with a charcoal +, the create button.
 function sellIcon({ size }: any) {
   return (
     <View

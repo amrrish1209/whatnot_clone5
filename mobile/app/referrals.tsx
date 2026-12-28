@@ -8,6 +8,9 @@ type ReferralEntry = { username: string; full_name: string; created_at: string |
 type ReferralMe = {
   code: string;
   invite_url: string;
+  legacy_invite_url?: string | null;
+  deep_link?: string;
+  legacy_deep_link?: string;
   invited_count: number;
   rewarded_count: number;
   credits_earned: number;

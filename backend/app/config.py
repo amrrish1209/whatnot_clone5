@@ -32,7 +32,11 @@ class Settings(BaseSettings):
     FIREBASE_SERVICE_ACCOUNT_EMAIL: str = ""
     FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: str = ""
     # Public origin used to build notification tap-through links.
-    FRONTEND_URL: str = "https://whatnot-clone5.roshanbabubl.workers.dev"
+    # TODO: set to the real ShopOn domain when one exists (e.g. https://shopon.app).
+    FRONTEND_URL: str = "https://shopon.app"
+    # Base for referral invite links shown to users (ShopOn branding).
+    # TODO: point at the real ShopOn domain when one exists.
+    SHOPON_PUBLIC_URL: str = "https://shopon.app"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 43200
 

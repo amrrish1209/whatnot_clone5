@@ -265,7 +265,7 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
         )
         if has_pm is None:
             raise BidRejected(
-                "Save a payment method before bidding (POST /payments/method)"
+                "Add a payment method before bidding"
             )
         bidder = db.get(User, user_id)
         if not has_valid_shipping_address(bidder):
@@ -1117,7 +1117,7 @@ async def stream_socket(
                             select(PaymentMethod.id).where(PaymentMethod.user_id == user.id).limit(1)
                         )
                         if has_pm is None:
-                            await send_error("Save a payment method before making an offer")
+                            await send_error("Add a payment method before making an offer")
                             continue
                         offer = Offer(
                             product_id=product.id,
@@ -1442,7 +1442,7 @@ async def stream_socket(
                             select(PaymentMethod.id).where(PaymentMethod.user_id == user.id).limit(1)
                         )
                         if has_pm is None:
-                            await send_error("Save a payment method before buying")
+                            await send_error("Add a payment method before buying")
                             continue
                         product.stock -= 1
                         if product.stock == 0:
