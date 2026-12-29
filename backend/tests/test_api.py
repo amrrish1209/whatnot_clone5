@@ -622,7 +622,7 @@ def test_fcm_payload_high_priority_default_channel(monkeypatch):
     msg = calls[0]["json"]["message"]
     # Closed/killed app must still wake and display: HIGH priority + channel.
     assert msg["android"]["priority"] == "HIGH"
-    assert msg["android"]["notification"]["channel_id"] == "default"
+    assert msg["android"]["notification"]["channel_id"] == "live"
     assert msg["notification"]["title"] == "Seller is LIVE"
     assert msg["data"]["stream_id"] == "3"
 

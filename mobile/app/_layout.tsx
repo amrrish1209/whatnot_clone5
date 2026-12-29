@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import * as Notifications from 'expo-notifications';
 
-import { C, loadSession } from '../lib/api';
-import { addPushListeners, syncExpoPushToken } from '../lib/push';
+import { C, apiJson, loadSession } from '../lib/api';
+import { PUSH_CHANNEL_ID, addPushListeners, syncExpoPushToken } from '../lib/push';
 
 // Scattered "products" + doodles for the launch screen (our own emoji set).
 const LAUNCH_EMOJI: { e: string; top: string; left?: string; right?: string; size: number; rot: string }[] = [
@@ -78,10 +79,11 @@ export default function RootLayout() {
     return () => clearTimeout(t);
   }, []);
 
-  // Keep this device's push token registered on every app launch and
-  // foreground (only when the user turned push ON — syncExpoPushToken
-  // checks the persisted intent), so alerts arrive even after the app
-  // was closed and reopened, without visiting the Account tab.
+  // Keep this device's push token registered for the CURRENTLY logged-in
+  // account on every app launch and foreground (syncExpoPushToken checks
+  // persisted intent + OS permission itself), so turning permission ON in
+  // system settings takes effect on next open — no logout/login needed.
+  // Token is reassigned to the current account on switch (backend upsert).
   useEffect(() => {
     const autoSync = () => {
       loadSession()
@@ -95,20 +97,48 @@ export default function RootLayout() {
       if (state === 'active') autoSync();
     });
 
-    // Live-push taps deep-link straight into the seller's live room.
+    // Push taps (foreground response + cold start from killed app) open the
+    // live room directly. Navigation may not be ready on cold start, so
+    // retry briefly; the room shows a friendly ended state if needed.
+    let navTimer: ReturnType<typeof setTimeout> | null = null;
+    const openRoom = (streamId: number) => {
+      try {
+        router.push(`/room/${streamId}` as never);
+      } catch {
+        if (navTimer) clearTimeout(navTimer);
+        navTimer = setTimeout(() => {
+          try {
+            router.push(`/room/${streamId}` as never);
+          } catch {
+            // navigation still not ready — ignore
+          }
+        }, 1200);
+      }
+    };
     const unsub = addPushListeners({
-      onTapRoom: (streamId) => {
-        try {
-          router.push(`/room/${streamId}` as never);
-        } catch {
-          // navigation not ready yet — ignore
-        }
-      },
+      onTapRoom: openRoom,
       onTokenRefresh: () => autoSync(),
     });
+    // Cold start: user tapped a push while the app was killed.
+    let lastRespHandled = false;
+    try {
+      const last = Notifications.getLastNotificationResponse();
+      if (last) {
+        lastRespHandled = true;
+        const data = (last.notification.request.content.data || {}) as Record<string, unknown>;
+        const streamId = Number(data.stream_id);
+        if (streamId) {
+          navTimer = setTimeout(() => openRoom(streamId), 1600);
+        }
+      }
+    } catch {
+      // last-response API unavailable in this runtime
+    }
+    void lastRespHandled;
     return () => {
       sub.remove();
       unsub();
+      if (navTimer) clearTimeout(navTimer);
     };
   }, [router]);
 
