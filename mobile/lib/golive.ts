@@ -23,19 +23,39 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
     const l = store.listings.find((x) => x.id === lid);
     return !!l && l.format === 'auction' && l.sequentialLots !== false;
   });
-  const stream = await apiJson<{ id: number }>('/streams', {
-    method: 'POST',
-    body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '', sequential },
-    token,
-  });
-  await apiJson(`/streams/${stream.id}/status`, {
-    method: 'PATCH',
-    body: { status: 'live' },
-    token,
-  }).catch(() => {});
+  // Scheduled shows already have their backend stream (created at
+  // schedule time so buyers see them as Coming): go live on THAT stream
+  // (early starts included). Fresh shows create one now; scheduled_at is
+  // omitted there (it goes live immediately, and a past planned time
+  // must never block the seller going live late).
+  let streamId = show.streamId;
+  if (streamId) {
+    await apiJson(`/streams/${streamId}/sequential`, {
+      method: 'POST',
+      body: { sequential },
+      token,
+    }).catch(() => {});
+    await apiJson(`/streams/${streamId}/status`, {
+      method: 'PATCH',
+      body: { status: 'live' },
+      token,
+    }).catch(() => {});
+  } else {
+    const stream = await apiJson<{ id: number }>('/streams', {
+      method: 'POST',
+      body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '', sequential },
+      token,
+    });
+    streamId = stream.id;
+    await apiJson(`/streams/${streamId}/status`, {
+      method: 'PATCH',
+      body: { status: 'live' },
+      token,
+    }).catch(() => {});
+  }
   const freshShow = store.shows.find((s) => s.id === show.id);
   if (freshShow) {
-    freshShow.streamId = stream.id;
+    freshShow.streamId = streamId;
     freshShow.status = 'live';
     freshShow.updatedAt = new Date().toISOString();
     await saveStore(store);
@@ -46,7 +66,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
     for (const lid of show.listingIds) {
       const listing = store.listings.find((l) => l.id === lid);
       if (!listing || listing.productId) continue;
-      const units = await createUnits(token, listing, stream.id);
+      const units = await createUnits(token, listing, streamId);
       if (units.length) created[listing.id] = { first: units[0].id, ids: units.map((u) => u.id) };
     }
     if (Object.keys(created).length) {
@@ -56,7 +76,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
         if (c) {
           l.productId = c.first;
           l.productIds = c.ids;
-          l.streamId = stream.id;
+          l.streamId = streamId;
           if (!l.showIds.includes(show.id)) l.showIds = [...l.showIds, show.id];
           l.updatedAt = new Date().toISOString();
         }
@@ -65,7 +85,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
     }
   })();
 
-  return stream.id;
+  return streamId;
 }
 
 async function createOne(

@@ -56,6 +56,11 @@ export interface ScheduledShow {
   coverUrl?: string;
   visibility: 'public' | 'followers';
   combinedShipping: boolean;
+  /** Planned start as UTC ISO (backend scheduled_at). dateTime stays the
+   *  legacy local wall-clock string for older displays/sorting. */
+  scheduledAt?: string;
+  /** IANA zone the seller picked the wall time in (default Asia/Kolkata). */
+  timeZone?: string;
   listingIds: string[];
   status: 'draft' | 'scheduled' | 'live' | 'past';
   streamId?: number;
@@ -187,7 +192,7 @@ export async function saveStore(store: SellerStore): Promise<void> {
 export function showBucket(s: ScheduledShow): 'upcoming' | 'live' | 'past' {
   if (s.status === 'live') return 'live';
   if (s.status === 'past') return 'past';
-  const t = new Date(s.dateTime).getTime();
+  const t = new Date(s.scheduledAt || s.dateTime).getTime();
   if (!Number.isNaN(t) && t < Date.now() - 6 * 3600 * 1000) return 'past';
   return 'upcoming';
 }

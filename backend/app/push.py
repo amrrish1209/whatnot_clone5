@@ -321,7 +321,7 @@ def notify_followers_live(stream_id: int) -> None:
     """Background task: push 'seller is LIVE' to every follower's devices."""
     from sqlalchemy import delete, select
 
-    from app.models import Follow, PushToken, Stream, User
+    from app.models import Follow, PushToken, ShowReminder, Stream, User
 
     # Respect dependency overrides (tests override get_db / the session
     # factory, same pattern as the lifespan admin seeding in app/main.py).
@@ -335,7 +335,12 @@ def notify_followers_live(stream_id: int) -> None:
         follower_ids = db.scalars(
             select(Follow.follower_id).where(Follow.seller_id == stream.seller_id)
         ).all()
-        for uid in dict.fromkeys(follower_ids):
+        # "Remind me" users for this specific show get the go-live alert too.
+        reminder_ids = db.scalars(
+            select(ShowReminder.user_id).where(ShowReminder.stream_id == stream.id)
+        ).all()
+        audience_ids = list(dict.fromkeys([*follower_ids, *reminder_ids]))
+        for uid in audience_ids:
             add_notification(
                 db,
                 user_id=uid,
@@ -345,15 +350,13 @@ def notify_followers_live(stream_id: int) -> None:
                 data={"stream_id": stream.id, "seller_id": stream.seller_id},
             )
         db.commit()
-        # Followers ONLY (join on Follow.seller_id) — never broadcast.
+        # Followers + this show's reminder users ONLY — never broadcast.
         tokens = list(dict.fromkeys(db.scalars(
-            select(PushToken.token)
-            .join(Follow, Follow.follower_id == PushToken.user_id)
-            .where(Follow.seller_id == stream.seller_id)
-        ).all()))
+            select(PushToken.token).where(PushToken.user_id.in_(audience_ids))
+        ).all())) if audience_ids else []
         logger.info(
-            "notify_followers_live stream=%s seller=%s followers=%d follower_devices=%d channel=live",
-            stream.id, stream.seller_id, len(dict.fromkeys(follower_ids)), len(tokens),
+            "notify_followers_live stream=%s seller=%s followers=%d reminders=%d follower_devices=%d channel=live",
+            stream.id, stream.seller_id, len(dict.fromkeys(follower_ids)), len(dict.fromkeys(reminder_ids)), len(tokens),
         )
         if not tokens:
             return

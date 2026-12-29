@@ -33,7 +33,7 @@ import {
 } from '../../lib/api';
 import { categoryCover } from '../../lib/covers';
 import { TAB_BAR_BASE_HEIGHT } from './_layout';
-import { comingLabel, isBuyerVisibleStatus } from '../../lib/buyerFeed';
+import { comingLabel, isBuyerVisibleStream, sortBuyerRooms } from '../../lib/buyerFeed';
 
 export default function CategoriesScreen() {
   const router = useRouter();
@@ -81,7 +81,7 @@ export default function CategoriesScreen() {
 
   // Buyer browsing only: live + scheduled/coming. Ended shows never count
   // on tiles and never appear in the lists below.
-  const buyerRooms = rooms.filter((r) => isBuyerVisibleStatus(r.stream.status));
+  const buyerRooms = rooms.filter((r) => isBuyerVisibleStream(r.stream));
   const countFor = (c: string) =>
     buyerRooms.filter((r) =>
       categoryMatches(r.stream.category, c, r.products.map((p) => p.category), r.products.map((p) => p.title), r.stream.title),
@@ -95,7 +95,7 @@ export default function CategoriesScreen() {
   const q = query.trim().toLowerCase();
   const filteredCats = q ? sortedCats.filter((c) => c.toLowerCase().includes(q)) : sortedCats;
 
-  const visible = buyerRooms.filter((r) =>
+  const visible = sortBuyerRooms(buyerRooms.filter((r) =>
     categoryMatches(
       r.stream.category,
       category,
@@ -103,7 +103,7 @@ export default function CategoriesScreen() {
       r.products.map((p) => p.title),
       r.stream.title,
     ),
-  );
+  ));
 
   // Tapping a category card goes to Home with that category selected,
   // showing its live shows there (like the PWA Categories flow).
@@ -283,6 +283,7 @@ export default function CategoriesScreen() {
                 style={styles.roomCard}
                 onPress={() => {
                   if (live) router.push(`/room/${stream.id}` as Href);
+                  else router.push(`/show/${stream.id}` as Href);
                 }}
               >
                 <View style={[styles.thumb, { backgroundColor: colorFor(stream.id) }]}>

@@ -168,6 +168,17 @@ class StreamCreate(BaseModel):
     cover_url: str = Field(default="", max_length=500)
     # Sequential roll for the show (seller can pause/resume it in the room).
     sequential: bool = False
+    # Planned start (UTC ISO). Must be in the future when provided.
+    scheduled_at: datetime | None = None
+
+
+class StreamUpdate(BaseModel):
+    """Edit a show (owner seller only). Only fields sent are changed."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    category: str | None = Field(default=None, max_length=80)
+    cover_url: str | None = Field(default=None, max_length=500)
+    scheduled_at: datetime | None = None
 
 
 class StreamSequentialUpdate(BaseModel):
@@ -205,6 +216,7 @@ class StreamOut(BaseModel):
     sequential: bool = False
     started_at: datetime | None
     ended_at: datetime | None
+    scheduled_at: datetime | None = None
     last_seen_at: datetime | None = None
     created_at: datetime
 
