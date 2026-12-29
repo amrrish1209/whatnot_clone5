@@ -15,6 +15,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, CATEGORIES, apiJson, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
+import { DropdownField } from '../../lib/DropdownField';
 import { Listing, ListingFormat, MediaItem, ShippingProfile, loadStore, saveStore, uid } from '../../lib/store';
 
 const CONDITIONS = ['New', 'Used — like new', 'Used — good', 'As described'];
@@ -209,23 +210,19 @@ export default function CreateListingScreen() {
       <Text style={styles.label}>Description</Text>
       <TextInput style={[styles.input, styles.multiline]} value={description} onChangeText={setDescription} placeholder="Condition, extras, shipping notes…" placeholderTextColor={C.muted} multiline />
 
-      <Text style={styles.label}>Category</Text>
-      <View style={styles.chips}>
-        {CATEGORIES.filter((c) => c !== 'All').map((c) => (
-          <Pressable key={c} onPress={() => setCategory(c)} style={[styles.chip, category === c && styles.chipActive]}>
-            <Text style={[styles.chipText, category === c && styles.chipTextActive]}>{c}</Text>
-          </Pressable>
-        ))}
-      </View>
+      <DropdownField
+        label="Category"
+        value={category}
+        options={CATEGORIES.filter((c) => c !== 'All')}
+        onChange={setCategory}
+      />
 
-      <Text style={styles.label}>Condition</Text>
-      <View style={styles.chips}>
-        {CONDITIONS.map((c) => (
-          <Pressable key={c} onPress={() => setCondition(c)} style={[styles.chip, condition === c && styles.chipActive]}>
-            <Text style={[styles.chipText, condition === c && styles.chipTextActive]}>{c}</Text>
-          </Pressable>
-        ))}
-      </View>
+      <DropdownField
+        label="Condition"
+        value={condition}
+        options={CONDITIONS}
+        onChange={setCondition}
+      />
 
       <Text style={styles.label}>Selling format</Text>
       <View style={styles.chips}>
@@ -284,19 +281,18 @@ export default function CreateListingScreen() {
         <Switch value={suddenDeath} onValueChange={setSuddenDeath} trackColor={{ true: C.text }} />
       </View>
 
-      <Text style={styles.label}>Shipping profile</Text>
-      <View style={styles.chips}>
-        <Pressable onPress={() => setShippingId('')} style={[styles.chip, shippingId === '' && styles.chipActive]}>
-          <Text style={[styles.chipText, shippingId === '' && styles.chipTextActive]}>Default profile</Text>
-        </Pressable>
-        {profiles.map((p) => (
-          <Pressable key={p.id} onPress={() => setShippingId(p.id)} style={[styles.chip, shippingId === p.id && styles.chipActive]}>
-            <Text style={[styles.chipText, shippingId === p.id && styles.chipTextActive]}>
-              {p.name}{p.costType === 'flat' && p.cost ? ` · £${p.cost}` : p.costType === 'free' ? ' · Free' : ''}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+      <DropdownField
+        label="Shipping profile"
+        value={shippingId}
+        options={[
+          { label: 'Default profile', value: '' },
+          ...profiles.map((p) => ({
+            label: `${p.name}${p.costType === 'flat' && p.cost ? ` · £${p.cost}` : p.costType === 'free' ? ' · Free' : ''}`,
+            value: p.id,
+          })),
+        ]}
+        onChange={setShippingId}
+      />
 
       <Text style={styles.label}>Product video link (optional)</Text>
       <TextInput style={styles.input} value={videoUrl} onChangeText={setVideoUrl} placeholder="https://…/product-video.mp4" placeholderTextColor={C.muted} autoCapitalize="none" autoCorrect={false} />
