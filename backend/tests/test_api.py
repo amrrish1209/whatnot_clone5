@@ -5,7 +5,7 @@ SQLite here only makes the suite runnable without a local PG password.
 """
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import jwt
 import pytest
@@ -2361,3 +2361,77 @@ def test_rest_anti_sniping_extends_unless_sudden_death(client, accounts):
     ends4 = client.get(f"/products/{sd['id']}").json()["auction_ends_at"]
     delta = (_parse_dt(ends4) - _parse_dt(ends3)).total_seconds()
     assert abs(delta) < 0.5  # sudden death: ends exactly at the deadline
+
+
+def _future_iso(**kw):
+    return (datetime.now(timezone.utc) + timedelta(**kw)).isoformat()
+
+
+def test_scheduled_at_validation_reminders_and_go_live_push(client, accounts, monkeypatch):
+    import app.push as pushmod
+
+    stok, seller = accounts["seller"]
+    btok, _buyer = accounts["buyer"]
+    b2tok, _buyer2 = accounts["buyer2"]
+
+    # Past scheduled_at rejected server-side.
+    r = client.post("/streams", json={"title": "Past Show", "scheduled_at": _future_iso(hours=-1)},
+                    headers=auth(stok))
+    assert r.status_code == 422 and "future" in r.json()["detail"]
+
+    r = client.post("/streams", json={"title": "Coming Show", "category": "Watches",
+                                      "scheduled_at": _future_iso(hours=3)}, headers=auth(stok))
+    assert r.status_code == 201, r.text
+    stream = r.json()
+    assert stream["scheduled_at"] is not None and stream["status"] == "scheduled"
+
+    # Patch: past rejected, future accepted and returned.
+    r = client.patch(f"/streams/{stream['id']}", json={"scheduled_at": _future_iso(hours=-2)},
+                     headers=auth(stok))
+    assert r.status_code == 422 and "future" in r.json()["detail"]
+    r = client.patch(f"/streams/{stream['id']}", json={"scheduled_at": _future_iso(hours=5),
+                                                       "title": "Coming Show 2"},
+                     headers=auth(stok))
+    assert r.status_code == 200, r.text
+    assert r.json()["title"] == "Coming Show 2" and r.json()["scheduled_at"] is not None
+
+    # Remind-me: idempotent, per-user state, auth required.
+    assert client.post(f"/streams/{stream['id']}/remind").status_code == 401
+    r = client.post(f"/streams/{stream['id']}/remind", headers=auth(b2tok))
+    assert r.status_code == 200 and r.json() == {"remind": True, "count": 1}
+    r = client.post(f"/streams/{stream['id']}/remind", headers=auth(b2tok))
+    assert r.json() == {"remind": True, "count": 1}
+    assert client.get(f"/streams/{stream['id']}/remind", headers=auth(btok)).json()["remind"] is False
+
+    # Go-live push goes to follower (btok) AND reminder user (b2tok).
+    assert client.post(f"/follows/{seller['id']}", headers=auth(btok)).status_code == 201
+    assert client.post("/push/tokens", json={"token": "dev-follower"}, headers=auth(btok)).status_code == 201
+    assert client.post("/push/tokens", json={"token": "dev-reminder"}, headers=auth(b2tok)).status_code == 201
+    calls = []
+
+    def fake_send(tokens, title, body, link="", data=None):
+        calls.append({"tokens": list(tokens), "title": title, "body": body})
+        return {"sent": len(tokens), "dead": [], "configured": True}
+
+    monkeypatch.setattr(pushmod, "send_push_to_tokens", fake_send)
+    r = client.patch(f"/streams/{stream['id']}/status", json={"status": "live"}, headers=auth(stok))
+    assert r.status_code == 200, r.text
+    assert len(calls) == 1 and set(calls[0]["tokens"]) == {"dev-follower", "dev-reminder"}
+
+    # Once live, new reminders are refused.
+    r = client.post(f"/streams/{stream['id']}/remind", headers=auth(btok))
+    assert r.status_code == 409
+
+
+def test_streams_list_live_first_then_soonest(client, accounts):
+    stok, _ = accounts["seller"]
+    later = client.post("/streams", json={"title": "Later", "scheduled_at": _future_iso(days=2)},
+                        headers=auth(stok)).json()
+    sooner = client.post("/streams", json={"title": "Sooner", "scheduled_at": _future_iso(hours=1)},
+                         headers=auth(stok)).json()
+    live = client.post("/streams", json={"title": "Live One"}, headers=auth(stok)).json()
+    r = client.patch(f"/streams/{live['id']}/status", json={"status": "live"}, headers=auth(stok))
+    assert r.status_code == 200, r.text
+
+    ids = [s["id"] for s in client.get("/streams").json()]
+    assert ids.index(live["id"]) < ids.index(sooner["id"]) < ids.index(later["id"])

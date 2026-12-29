@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app import push as pushmod
 from app.config import settings
 from app.database import get_db
-from app.models import Follow, PushToken, Role, User, utcnow
+from app.models import Follow, PushToken, Role, ShowReminder, Stream, StreamStatus, User, utcnow
 from app.schemas import FollowOut, PushTokenRegister, PushTokenRemove
 from app.security import get_current_user
 
@@ -77,6 +77,66 @@ def my_follows(
         FollowOut(seller_id=u.id, username=u.username, full_name=u.full_name)
         for u in rows
     ]
+
+
+# ------------------------------------------------------------- show reminders
+
+def _reminder_count(db: Session, stream_id: int) -> int:
+    return db.scalar(
+        select(func.count(ShowReminder.id)).where(ShowReminder.stream_id == stream_id)
+    ) or 0
+
+
+@router.post("/streams/{stream_id}/remind")
+def remind_me(
+    stream_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Remind me when this upcoming show goes live (push + in-app)."""
+    stream = db.get(Stream, stream_id)
+    if stream is None:
+        raise HTTPException(status_code=404, detail="Show not found")
+    if stream.status != StreamStatus.SCHEDULED:
+        raise HTTPException(status_code=409, detail="Reminders are for upcoming shows")
+    existing = db.scalar(
+        select(ShowReminder).where(
+            ShowReminder.user_id == current_user.id, ShowReminder.stream_id == stream_id
+        )
+    )
+    if existing is None:
+        db.add(ShowReminder(user_id=current_user.id, stream_id=stream_id))
+        db.commit()
+    return {"remind": True, "count": _reminder_count(db, stream_id)}
+
+
+@router.delete("/streams/{stream_id}/remind")
+def unremind_me(
+    stream_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    db.execute(
+        delete(ShowReminder).where(
+            ShowReminder.user_id == current_user.id, ShowReminder.stream_id == stream_id
+        )
+    )
+    db.commit()
+    return {"remind": False, "count": _reminder_count(db, stream_id)}
+
+
+@router.get("/streams/{stream_id}/remind")
+def reminder_state(
+    stream_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    has = db.scalar(
+        select(ShowReminder.id).where(
+            ShowReminder.user_id == current_user.id, ShowReminder.stream_id == stream_id
+        )
+    )
+    return {"remind": has is not None, "count": _reminder_count(db, stream_id)}
 
 
 @router.post("/push/tokens", status_code=201)

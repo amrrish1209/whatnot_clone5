@@ -26,7 +26,6 @@ import {
   apiJson,
   categoryMatches,
   colorFor,
-  emojiFor,
   fetchFeed,
   fetchMyFollowSellerIds,
   loadFollowingHandles,
@@ -38,7 +37,7 @@ import {
 import { categoryCover } from '../../lib/covers';
 import { TAB_BAR_BASE_HEIGHT } from './_layout';
 import { BuyerReadiness, BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness } from '../../lib/buyerSetup';
-import { comingLabel, isBuyerVisibleStatus } from '../../lib/buyerFeed';
+import { comingLabel, isBuyerVisibleStream, sortBuyerRooms } from '../../lib/buyerFeed';
 
 function fmtViewers(n: number): string {
   if (n >= 1000) {
@@ -120,9 +119,9 @@ export default function HomeScreen() {
 
   const q = query.trim().toLowerCase();
   const filtered = rooms.filter((r) => {
-    // Buyer browsing: only live + scheduled/coming shows. Ended shows
-    // (incl. auto-expired stale ones) never appear on Home.
-    if (!isBuyerVisibleStatus(r.stream.status)) return false;
+    // Buyer browsing: live + coming shows (missed shows only within the
+    // 2-hour grace). Ended shows never appear on Home.
+    if (!isBuyerVisibleStream(r.stream)) return false;
     if (q) {
       const hay = `${r.stream.title} ${sellerNameOf(r.stream)} ${r.stream.category} ${r.products.map((p) => p.title).join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -139,10 +138,11 @@ export default function HomeScreen() {
       r.stream.title,
     );
   });
-  // Trending sorts by viewers, like the PWA pill.
+  // Live now first, then Coming up soonest first. Trending sorts by
+  // viewers, like the PWA pill.
   const visible = category === 'Trending'
     ? [...filtered].sort((a, b) => (b.stream.viewer_count || 0) - (a.stream.viewer_count || 0))
-    : filtered;
+    : sortBuyerRooms(filtered);
 
   if (loading) {
     return (
@@ -270,7 +270,7 @@ export default function HomeScreen() {
             style={styles.card}
             onPress={() => {
               if (isLive) router.push(`/room/${item.stream.id}` as Href);
-              else setSetupOpen(true);
+              else router.push(`/show/${item.stream.id}` as Href);
             }}
           >
             <View style={styles.sellerRow}>

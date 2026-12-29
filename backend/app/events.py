@@ -31,6 +31,9 @@ def stream_payload(stream) -> dict:
         "status": stream.status.value if hasattr(stream.status, "value") else str(stream.status),
         "viewer_count": stream.viewer_count,
         "sequential": bool(getattr(stream, "sequential", False)),
+        "scheduled_at": (
+            stream.scheduled_at.isoformat() if getattr(stream, "scheduled_at", None) else None
+        ),
     }
 
 

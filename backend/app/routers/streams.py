@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.orm import Session as _Session
 from sqlalchemy.orm import Session
 
@@ -9,7 +9,7 @@ from app.database import get_db
 from app.events import feed_manager, stream_payload
 from app.models import Bid, Order, Product, ProductStatus, Role, Stream, StreamStatus, User, utcnow
 from app.push import notify_followers_live
-from app.schemas import StreamCreate, StreamOut, StreamSequentialUpdate, StreamStatusUpdate
+from app.schemas import StreamCreate, StreamOut, StreamSequentialUpdate, StreamStatusUpdate, StreamUpdate
 from app.security import require_role
 
 router = APIRouter(prefix="/streams", tags=["streams"])
@@ -26,6 +26,16 @@ def _aware(dt):
     from datetime import timezone
 
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _validated_scheduled_at(value):
+    """scheduled_at must be in the future (stored UTC; naive = UTC)."""
+    if value is None:
+        return None
+    dt = _aware(value)
+    if dt <= utcnow():
+        raise HTTPException(status_code=422, detail="Choose a future time")
+    return dt
 
 
 def _settle_running_products(db: Session, stream_id: int) -> list[dict]:
@@ -138,6 +148,7 @@ def create_stream(
         category=payload.category,
         cover_url=payload.cover_url,
         sequential=bool(payload.sequential),
+        scheduled_at=_validated_scheduled_at(payload.scheduled_at),
     )
     db.add(stream)
     db.commit()
@@ -155,7 +166,16 @@ def list_streams(
     # Expire abandoned live shows first so the feed never lists phantom
     # "live" rooms whose seller disappeared without ending the show.
     expire_stale_streams(db)
-    stmt = select(Stream).order_by(Stream.created_at.desc())
+    # Buyer browsing order: Live now first, then Coming up soonest first
+    # (scheduled_at ascending, undated last), then everything else newest.
+    priority = case(
+        (Stream.status == StreamStatus.LIVE, 0),
+        (Stream.status == StreamStatus.SCHEDULED, 1),
+        else_=2,
+    )
+    stmt = select(Stream).order_by(
+        priority, Stream.scheduled_at.asc().nulls_last(), Stream.created_at.desc()
+    )
     if status_filter is not None:
         stmt = stmt.where(Stream.status == status_filter)
     if category:
@@ -257,6 +277,35 @@ def set_stream_sequential(
     if stream.seller_id != seller.id:
         raise HTTPException(status_code=403, detail="You do not own this stream")
     stream.sequential = bool(payload.sequential)
+    db.commit()
+    db.refresh(stream)
+    feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})
+    return stream
+
+
+@router.patch("/{stream_id}", response_model=StreamOut)
+def update_stream(
+    stream_id: int,
+    payload: StreamUpdate,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Edit a show's title/category/cover/scheduled time (owner only).
+    scheduled_at must stay in the future (explicit null clears it)."""
+    stream = get_stream_or_404(db, stream_id)
+    if stream.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this stream")
+    data = payload.model_dump(exclude_unset=True)
+    if "scheduled_at" in data:
+        if stream.status == StreamStatus.ENDED:
+            raise HTTPException(status_code=409, detail="This show has ended")
+        stream.scheduled_at = _validated_scheduled_at(data["scheduled_at"])
+    if data.get("title") is not None:
+        stream.title = data["title"]
+    if data.get("category") is not None:
+        stream.category = data["category"]
+    if data.get("cover_url") is not None:
+        stream.cover_url = data["cover_url"]
     db.commit()
     db.refresh(stream)
     feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})

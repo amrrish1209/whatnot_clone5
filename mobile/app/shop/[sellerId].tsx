@@ -26,7 +26,7 @@ import {
   unfollowSeller,
 } from '../../lib/api';
 import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
-import { comingLabel, isBuyerVisibleStatus } from '../../lib/buyerFeed';
+import { comingLabel, isBuyerVisibleStream } from '../../lib/buyerFeed';
 
 export default function ShopScreen() {
   const insets = useSafeAreaInsets();
@@ -56,7 +56,7 @@ export default function ShopScreen() {
       // Seller's own shop keeps their full history; buyers see only
       // live + scheduled/coming shows (never ended ones).
       const mine = all.filter((s) => s.seller_id === sellerId);
-      setStreams(me && me.id === sellerId ? mine : mine.filter((s) => isBuyerVisibleStatus(s.status)));
+      setStreams(me && me.id === sellerId ? mine : mine.filter((s) => isBuyerVisibleStream(s)));
       const perStream = await Promise.all(
         mine.map((s) =>
           apiJson<ProductRaw[]>(`/streams/${s.id}/products`).catch(() => [] as ProductRaw[]),
@@ -161,6 +161,7 @@ export default function ShopScreen() {
               style={styles.card}
               onPress={() => {
                 if (live) router.push(`/room/${s.id}` as Href);
+                else if (coming) router.push(`/show/${s.id}` as Href);
               }}
             >
               <View style={[styles.thumb, { backgroundColor: colorFor(s.id) }]}>

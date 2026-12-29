@@ -325,7 +325,7 @@ export default function SellScreen() {
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.showTitle} numberOfLines={1}>{s.title}</Text>
                   <Text style={styles.muted}>
-                    {new Date(s.dateTime).toLocaleString('en-GB')} · {s.listingIds.length} listing{s.listingIds.length === 1 ? '' : 's'} · {bucket}
+                    {new Date(s.scheduledAt || s.dateTime).toLocaleString('en-GB')} · {s.listingIds.length} listing{s.listingIds.length === 1 ? '' : 's'} · {bucket}
                   </Text>
                 </View>
                 {bucket === 'live' && s.streamId ? (
