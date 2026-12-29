@@ -166,6 +166,12 @@ class StreamCreate(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     category: str = Field(default="", max_length=80)
     cover_url: str = Field(default="", max_length=500)
+    # Sequential roll for the show (seller can pause/resume it in the room).
+    sequential: bool = False
+
+
+class StreamSequentialUpdate(BaseModel):
+    sequential: bool
 
 
 class StreamStatusUpdate(BaseModel):
@@ -196,6 +202,7 @@ class StreamOut(BaseModel):
     cover_url: str = ""
     status: StreamStatus
     viewer_count: int
+    sequential: bool = False
     started_at: datetime | None
     ended_at: datetime | None
     last_seen_at: datetime | None = None
@@ -222,6 +229,10 @@ class ProductCreate(BaseModel):
     lot_number: int | None = Field(default=None, ge=1)
     lot_total: int | None = Field(default=None, ge=1)
     min_increment: Decimal | None = Field(default=None, gt=0)
+    # Per-item auction length (seconds). Null/absent = default 30. When the
+    # item goes live the backend sets auction_ends_at = now + this value.
+    duration_seconds: int | None = Field(default=None, ge=1, le=3600)
+    sudden_death: bool = False
     allow_pre_bids: bool = False
     accept_offers: bool = False
     flash_sale: bool = False
@@ -229,6 +240,17 @@ class ProductCreate(BaseModel):
 
 class ProductStatusUpdate(BaseModel):
     status: ProductStatus
+
+
+class ProductPatch(BaseModel):
+    """Edit a queued/pinned/live item (owner seller only). Only fields sent
+    are changed. Changing duration_seconds while live applies at the next
+    start — the running countdown keeps its auction_ends_at."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    starting_price: Decimal | None = Field(default=None, gt=0)
+    duration_seconds: int | None = Field(default=None, ge=1, le=3600)
+    sudden_death: bool | None = None
 
 
 class ProductMediaUpdate(BaseModel):
@@ -261,6 +283,7 @@ class ProductOut(BaseModel):
     lot_total: int | None = None
     min_increment: Decimal | None = None
     auction_ends_at: datetime | None = None
+    duration_seconds: int = 30
     sudden_death: bool = False
     allow_pre_bids: bool = False
     accept_offers: bool = False

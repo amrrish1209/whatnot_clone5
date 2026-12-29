@@ -185,7 +185,11 @@ export default function RoomScreen() {
     })();
   }, [isOwner]);
   useEffect(() => {
-    const secs = lot ? lotDurations[lot.id] : 0;
+    // Server-saved duration wins; the device-local listing map and the
+    // room chips are fallbacks/overrides only.
+    const secs =
+      (lot?.duration_seconds ? Number(lot.duration_seconds) : 0) ||
+      (lot ? lotDurations[lot.id] : 0);
     if (secs) setDurationSel(secs);
   }, [lot, lotDurations]);
 
@@ -237,7 +241,16 @@ export default function RoomScreen() {
   const loadProductsOnly = useCallback(async () => {
     try {
       const ps = await apiJson<ProductRaw[]>(`/streams/${streamId}/products`);
-      if (Array.isArray(ps) && ps.length) setProducts(ps);
+      if (Array.isArray(ps) && ps.length) {
+        setProducts(ps);
+        // Derive the countdown from the server deadline when WS hasn't
+        // provided a (clock-corrected) one yet.
+        const liveP = ps.find((p) => p.status === 'live' && p.auction_ends_at);
+        if (liveP?.auction_ends_at) {
+          const ms = Date.parse(liveP.auction_ends_at);
+          if (!Number.isNaN(ms)) setEndsAtMs((prev) => prev ?? ms);
+        }
+      }
       return ps;
     } catch {
       return [];
@@ -410,6 +423,25 @@ export default function RoomScreen() {
     return () => clearInterval(iv);
   }, [endsAtMs]);
 
+  // Server-clock-corrected countdown: prefer the absolute server deadline
+  // (ends_at offset by server_time) so seller and buyer phones count the
+  // same seconds regardless of local clock skew; fall back to remaining.
+  const applyServerEnds = useCallback(
+    (m: { ends_at?: unknown; server_time?: unknown; remaining_seconds?: unknown }) => {
+      if (typeof m.ends_at === 'string' && typeof m.server_time === 'number') {
+        const endsMs = Date.parse(m.ends_at);
+        if (!Number.isNaN(endsMs)) {
+          setEndsAtMs(Date.now() + (endsMs - m.server_time));
+          return;
+        }
+      }
+      if (typeof m.remaining_seconds === 'number') {
+        setEndsAtMs(Date.now() + m.remaining_seconds * 1000);
+      }
+    },
+    [],
+  );
+
   // Shared room-event handler for BOTH transports (direct FastAPI WS
   // below and the Phoenix relay): identical payloads, one code path.
   const handleWsPayload = useCallback((msg: {
@@ -418,6 +450,10 @@ export default function RoomScreen() {
     amount?: string;
     current_price?: string;
     remaining_seconds?: number;
+    ends_at?: string;
+    server_time?: number;
+    next_product_id?: number | null;
+    auction?: { ends_at?: string; server_time?: number; remaining_seconds?: number } | null;
     username?: string;
     user_id?: number;
     text?: string;
@@ -432,6 +468,9 @@ export default function RoomScreen() {
     if ((msg.type === 'viewer:count' || msg.type === 'connected') && typeof msg.viewer_count === 'number') {
       setLiveViewers(msg.viewer_count);
       if (msg.type === 'viewer:count') return;
+    }
+    if (msg.type === 'connected' && msg.auction?.ends_at) {
+      applyServerEnds(msg.auction);
     }
     if (msg.type === 'stage:mode' || msg.type === 'stage_mode') {
       setRemoteCamera(msg.mode === 'camera');
@@ -451,9 +490,7 @@ export default function RoomScreen() {
       setChat((prev) => [...prev.slice(-60), { user: msg.username || `user-${msg.user_id}`, text: msg.text ?? '' }]);
       return;
     }
-    if (typeof msg.remaining_seconds === 'number') {
-      setEndsAtMs(Date.now() + msg.remaining_seconds * 1000);
-    }
+    applyServerEnds(msg);
     if (msg.type === 'item:pinned' || msg.type === 'item_pinned') {
       const pid = msg.product_id;
       if (pid !== undefined) {
@@ -483,6 +520,9 @@ export default function RoomScreen() {
         ]);
       }
     }
+    if (msg.type === 'queue:finished' || msg.type === 'queue_finished') {
+      setNotice('All items done');
+    }
     if (msg.type === 'auction_ended' || msg.type === 'auction:ended') {
       setEndsAtMs(null);
       setRemaining(0);
@@ -502,7 +542,13 @@ export default function RoomScreen() {
         );
         const soldIdx = next.findIndex((p) => p.id === msg.product_id);
         const upcoming = next.findIndex((p, i) => i > soldIdx && p.status !== 'sold' && p.status !== 'unsold');
-        if (upcoming >= 0) {
+        const rolledId = (msg as { next_product_id?: number | null }).next_product_id;
+        if (rolledId != null) {
+          // Server sequential roll already started this item — move the
+          // stage to it without any client-side pin.
+          const rolledIdx = next.findIndex((p) => p.id === rolledId);
+          if (rolledIdx >= 0) setLotIndex(rolledIdx);
+        } else if (upcoming >= 0) {
           setLotIndex(upcoming);
           // Auto-advance for the seller: load the next lot on stage ~1.5s
           // after the winner banner (same as the PWA), ready for Start.
@@ -511,7 +557,7 @@ export default function RoomScreen() {
         return next;
       });
     }
-  }, [loadProductsOnly]);
+  }, [loadProductsOnly, applyServerEnds]);
 
   // Live WebSocket: chat, bids, pin countdown, anti-sniping, settlement.
   useEffect(() => {
@@ -531,6 +577,10 @@ export default function RoomScreen() {
             amount?: string;
             current_price?: string;
             remaining_seconds?: number;
+            ends_at?: string;
+            server_time?: number;
+            next_product_id?: number | null;
+            auction?: { ends_at?: string; server_time?: number; remaining_seconds?: number } | null;
             username?: string;
             user_id?: number;
             text?: string;
@@ -546,6 +596,9 @@ export default function RoomScreen() {
           if ((msg.type === 'viewer:count' || msg.type === 'connected') && typeof msg.viewer_count === 'number') {
             setLiveViewers(msg.viewer_count);
             if (msg.type === 'viewer:count') return;
+          }
+          if (msg.type === 'connected' && msg.auction?.ends_at) {
+            applyServerEnds(msg.auction);
           }
           if (msg.type === 'stage:mode' || msg.type === 'stage_mode') {
             setRemoteCamera((msg as { mode?: string }).mode === 'camera');
@@ -601,6 +654,9 @@ export default function RoomScreen() {
               ]);
             }
           }
+          if (msg.type === 'queue:finished' || msg.type === 'queue_finished') {
+            setNotice('All items done');
+          }
           if (msg.type === 'auction_ended' || msg.type === 'auction:ended') {
             setEndsAtMs(null);
             setRemaining(0);
@@ -642,7 +698,7 @@ export default function RoomScreen() {
       if (retry) clearTimeout(retry);
       ws?.close();
     };
-  }, [streamId, token, loadProductsOnly]);
+  }, [streamId, token, loadProductsOnly, applyServerEnds]);
 
   // Phoenix Live Service: one socket for chat (native Phoenix topic)
   // and the auction relay (live topic <-> FastAPI engine). When both
@@ -822,6 +878,51 @@ export default function RoomScreen() {
     }
   };
 
+  // Sequential roll switch (seller): persisted server-side; pausing stops
+  // auto-starting the next item after the current one closes.
+  const toggleSequential = async (v: boolean) => {
+    if (!token) return;
+    setStream((prev) => (prev ? { ...prev, sequential: v } : prev));
+    try {
+      await apiJson(`/streams/${streamId}/sequential`, { method: 'POST', body: { sequential: v }, token });
+    } catch {
+      setStream((prev) => (prev ? { ...prev, sequential: !v } : prev));
+      setNotice('Could not change sequential roll — try again.');
+    }
+  };
+
+  // Manual close early: sells to the high bidder (or unsold) right away;
+  // with sequential roll ON the next item starts on the server.
+  const closeLotNow = async () => {
+    if (!token || !lot) return;
+    try {
+      const r = await apiJson<{ next_product?: { id: number } | null }>(`/products/${lot.id}/close`, {
+        method: 'POST',
+        token,
+      });
+      setNotice(r.next_product ? 'Item closed — next item is live.' : 'Item closed.');
+      await loadProductsOnly();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not close this item.');
+    }
+  };
+
+  // Skip the current item without selling it; rolls to the next item when
+  // sequential roll is ON and this item was live.
+  const skipLot = async () => {
+    if (!token || !lot) return;
+    try {
+      const r = await apiJson<{ next_product?: { id: number } | null }>(`/products/${lot.id}/skip`, {
+        method: 'POST',
+        token,
+      });
+      setNotice(r.next_product ? 'Item skipped — next item is live.' : 'Item skipped.');
+      await loadProductsOnly();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not skip this item.');
+    }
+  };
+
   // Auto-advance: pin the next lot to the stage ~1.5s after it is selected
   // (seller only), mirroring the PWA. `pin_item` selects it without starting
   // the countdown, so the seller still taps Start when ready.
@@ -865,6 +966,8 @@ export default function RoomScreen() {
           description: '',
           category: stream?.category || 'Collectibles',
           starting_price: String(Math.max(1, Number(newLotPrice) || 1)),
+          duration_seconds: durationSel,
+          sudden_death: false,
         },
         token,
       });
@@ -1274,6 +1377,18 @@ export default function RoomScreen() {
               <View style={{ flex: 1 }} />
               <Text style={styles.dockTimer}>{lotIsLive && remaining !== null ? fmtTime(Math.ceil(remaining)) : (lot?.status || '').toUpperCase()}</Text>
             </View>
+            <View style={styles.simRow}>
+              <Text style={styles.simLabel}>Sequential roll (auto-start next item)</Text>
+              <Switch
+                value={!!stream?.sequential}
+                onValueChange={(v) => void toggleSequential(v)}
+                trackColor={{ true: C.yellow }}
+              />
+            </View>
+            {products.length > 0 &&
+            products.every((p) => p.status === 'sold' || p.status === 'unsold' || p.status === 'cancelled') ? (
+              <Text style={styles.sellerSub}>All items done</Text>
+            ) : null}
             <Pressable
               style={styles.camToggle}
               onPress={() => {
@@ -1307,6 +1422,18 @@ export default function RoomScreen() {
                 <Text style={styles.endBtnText}>⏹ End Show</Text>
               </Pressable>
             </View>
+            {lot && lot.status !== 'sold' && lot.status !== 'unsold' && lot.status !== 'cancelled' ? (
+              <View style={styles.dockRow}>
+                {lotIsLive ? (
+                  <Pressable style={styles.endBtn} onPress={() => void closeLotNow()}>
+                    <Text style={styles.endBtnText}>Close now</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable style={styles.ghostBtnDark} onPress={() => void skipLot()}>
+                  <Text style={styles.ghostBtnDarkText}>Skip item</Text>
+                </Pressable>
+              </View>
+            ) : null}
             <View style={styles.customRow}>
               <TextInput
                 style={styles.dockInput}

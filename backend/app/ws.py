@@ -55,6 +55,7 @@ the in-memory AuctionState, under a per-stream asyncio lock.
 """
 
 import asyncio
+import logging
 import random
 import time
 from dataclasses import dataclass, field
@@ -71,14 +72,25 @@ from app.events import feed_manager, product_payload
 from app.models import Bid, GiveawayEntry, Offer, Order, OrderStatus, PaymentMethod, Product, ProductStatus, Role, Stream, StreamStatus, User
 from app.payments import charge_winner
 from app.product_qa import PRODUCT_QA_USERNAME, answer_product_question, is_product_question
-from app.routers.auction import _close_product, active_flash_price, effective_increment
+from app.routers.auction import (
+    ANTI_SNIPING_EXTENSION_SECONDS,
+    ANTI_SNIPING_WINDOW_SECONDS,
+    _close_product,
+    active_flash_price,
+    effective_increment,
+    product_duration_seconds,
+    queue_exhausted,
+    roll_next_auction_product,
+)
 from app.security import user_from_token
 
 # Standard mode anti-sniping: a bid landing with <= this many seconds left
 # pushes the deadline out by the extension. Sudden Death never extends.
-ANTI_SNIPING_WINDOW_SECONDS = 10.0
-ANTI_SNIPING_EXTENSION_SECONDS = 5.0
+# (Constants live in app.routers.auction so REST bids share the same rule;
+# with no explicit per-start override the defaults are window=10s, +5s.)
 DEFAULT_AUCTION_DURATION_SECONDS = 30.0
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["websockets"])
 
@@ -150,6 +162,11 @@ class ConnectionManager:
         return list(self._chat_history.get(stream_id, []))
 
     async def connect(self, stream_id: int, ws: WebSocket, user_id: int | None = None) -> None:
+        global _event_loop
+        try:
+            _event_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
         await ws.accept()
         self._rooms.setdefault(stream_id, set()).add(ws)
         if user_id is not None:
@@ -259,7 +276,7 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
             )
         if product.status == ProductStatus.LIVE and product.auction_ends_at is not None:
             if _aware(product.auction_ends_at) <= datetime.now(timezone.utc):
-                raise BidRejected("Auction has ended")
+                raise BidRejected("Auction ended")
         has_pm = db.scalar(
             select(PaymentMethod.id).where(PaymentMethod.user_id == user_id).limit(1)
         )
@@ -315,8 +332,14 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
             )
         db.expire(product)
         order = None
+        next_product = None
         if product.buy_now_price is not None and amount >= product.buy_now_price:
             order = _close_product(db, product)  # same transaction
+            # Sequential roll in the same transaction as the Buy Now close.
+            _stream_row = db.get(Stream, product.stream_id)
+            next_product = roll_next_auction_product(
+                db, _stream_row, product.queue_position
+            )
         db.commit()
         if order is not None:
             order = charge_winner(db, order)  # automatic charge on Buy Now win
@@ -324,7 +347,9 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
         db.refresh(product)
         if order is not None:
             db.refresh(order)
-        return {"bid": bid, "product": product, "order": order}
+        if next_product is not None:
+            db.refresh(next_product)
+        return {"bid": bid, "product": product, "order": order, "next_product": next_product}
     except BidRejected:
         raise
     except Exception:
@@ -334,13 +359,20 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
         db.close()
 
 
-def _settle_product(session_factory, product_id: int) -> dict | None:
-    """Close a live product at countdown expiry (sold to high bid or unsold)."""
+def _settle_product(session_factory, product_id: int, allow_roll: bool = True) -> dict | None:
+    """Close a live product at countdown expiry (sold to high bid or unsold).
+
+    With allow_roll (countdown expiry / lazy expiry), sequential mode then
+    starts the next queued item in the same flow. End Show / stale-show
+    settling passes allow_roll=False so nothing auto-starts. The returned
+    payload carries full product dicts plus next-item info for broadcast."""
     db = session_factory()
     try:
         product = db.get(Product, product_id)
         if product is None or product.status != ProductStatus.LIVE:
             return None
+        stream_id = product.stream_id
+        position = product.queue_position
         order = _close_product(db, product)
         db.commit()
         db.refresh(product)
@@ -351,6 +383,35 @@ def _settle_product(session_factory, product_id: int) -> dict | None:
             winner = db.get(User, order.buyer_id)
             winner_username = winner.username if winner else None
             db.refresh(product)
+        stream = db.get(Stream, stream_id)
+        sequential_on = bool(stream and getattr(stream, "sequential", False))
+        next_product = None
+        if allow_roll and sequential_on and stream is not None and stream.status == StreamStatus.LIVE:
+            next_product = roll_next_auction_product(db, stream, position)
+            if next_product is not None:
+                db.commit()
+                db.refresh(next_product)
+        queue_finished = bool(
+            allow_roll and sequential_on and next_product is None and queue_exhausted(db, stream_id)
+        )
+        next_auction = None
+        if next_product is not None and next_product.auction_ends_at is not None:
+            ends_at = _aware(next_product.auction_ends_at)
+            next_auction = {
+                "product_id": next_product.id,
+                "current_price": str(next_product.current_price),
+                "starting_price": str(next_product.starting_price),
+                "ends_at": ends_at.isoformat(),
+                "remaining_seconds": round(
+                    max(0.0, (ends_at - datetime.now(timezone.utc)).total_seconds()), 3
+                ),
+                "sudden_death": bool(next_product.sudden_death),
+                "is_sudden_death": bool(next_product.sudden_death),
+                "mode": "sudden_death" if next_product.sudden_death else "standard",
+                "window_seconds": ANTI_SNIPING_WINDOW_SECONDS,
+                "extension_seconds": ANTI_SNIPING_EXTENSION_SECONDS,
+                "server_time": _server_time_ms(),
+            }
         return {
             "product_id": product.id,
             "status": product.status.value,
@@ -359,10 +420,106 @@ def _settle_product(session_factory, product_id: int) -> dict | None:
             "winning_bid_id": order.bid_id if order else None,
             "amount": str(order.amount) if order else None,
             "order_id": order.id if order else None,
+            "product": product_payload(product),
+            "next_product_id": next_product.id if next_product else None,
+            "next_product": product_payload(next_product) if next_product else None,
+            "next_auction": next_auction,
+            "queue_finished": queue_finished,
             "server_time": _server_time_ms(),
         }
     finally:
         db.close()
+
+
+async def _broadcast_settlement(stream_id: int, payload: dict | None, session_factory) -> None:
+    """Broadcast an auction settlement: ended (with next-item info), the
+    next item's auction:started when sequential roll started it (arming
+    its countdown state first), full store updates, and queue:finished
+    when the queue is exhausted. Shared by countdown expiry and the
+    connect-time lazy expiry."""
+    if not payload:
+        return
+    await manager.broadcast(stream_id, {"type": "auction:ended", **payload})
+    next_id = payload.get("next_product_id")
+    if next_id and payload.get("next_auction"):
+        ends_at = _aware(datetime.fromisoformat(payload["next_auction"]["ends_at"]))
+        state = AuctionState(
+            product_id=next_id,
+            ends_at=ends_at,
+            sudden_death=bool(payload["next_auction"]["sudden_death"]),
+        )
+        state.task = asyncio.create_task(_countdown(stream_id, next_id, session_factory))
+        _auctions[stream_id] = state
+        await manager.broadcast(stream_id, {"type": "auction:started", **payload["next_auction"]})
+    closed_payload = payload.get("product") or {
+        "id": payload["product_id"],
+        "status": payload["status"],
+    }
+    await manager.broadcast(stream_id, {
+        "type": "store:updated",
+        "product_id": payload["product_id"],
+        "product": closed_payload,
+        "server_time": _server_time_ms(),
+    })
+    feed_manager.publish({"type": "product_updated", "product": closed_payload})
+    feed_manager.publish({"type": "store:updated", "product": closed_payload})
+    if payload.get("next_product"):
+        await manager.broadcast(stream_id, {
+            "type": "store:updated",
+            "product_id": payload["next_product_id"],
+            "product": payload["next_product"],
+            "server_time": _server_time_ms(),
+        })
+        feed_manager.publish({"type": "product_updated", "product": payload["next_product"]})
+        feed_manager.publish({"type": "store:updated", "product": payload["next_product"]})
+    if payload.get("queue_finished"):
+        await manager.broadcast(stream_id, {
+            "type": "queue:finished",
+            "stream_id": stream_id,
+            "server_time": _server_time_ms(),
+        })
+        feed_manager.publish({
+            "type": "queue:finished",
+            "stream_id": stream_id,
+            "server_time": _server_time_ms(),
+        })
+
+
+_event_loop: asyncio.AbstractEventLoop | None = None
+
+
+def schedule_auction_countdown(stream_id: int, product_id: int, ends_at, sudden_death: bool) -> bool:
+    """Arm/replace the in-memory countdown for a started auction from sync
+    contexts (REST starts/rolls/lazy expiry). Schedules onto the room
+    event loop captured at connect/feed time; returns False when no loop
+    is known yet (lazy expiry on the next read/join still settles it)."""
+    loop = _event_loop or feed_manager.loop
+    if loop is None:
+        return False
+
+    def _create() -> None:
+        old = _auctions.get(stream_id)
+        if old is not None and old.product_id == product_id:
+            old.ends_at = _aware(ends_at)
+            old.sudden_death = bool(sudden_death)
+            return
+        if old is not None and old.task is not None:
+            old.task.cancel()
+        state = AuctionState(
+            product_id=product_id,
+            ends_at=_aware(ends_at),
+            sudden_death=bool(sudden_death),
+        )
+        state.task = asyncio.create_task(
+            _countdown(stream_id, product_id, get_session_factory())
+        )
+        _auctions[stream_id] = state
+
+    try:
+        loop.call_soon_threadsafe(_create)
+        return True
+    except RuntimeError:
+        return False
 
 
 async def _countdown(stream_id: int, product_id: int, session_factory) -> None:
@@ -382,22 +539,7 @@ async def _countdown(stream_id: int, product_id: int, session_factory) -> None:
                 return
             _auctions.pop(stream_id, None)
             payload = _settle_product(session_factory, product_id)
-        if payload:
-            await manager.broadcast(stream_id, {"type": "auction:ended", **payload})
-            await manager.broadcast(stream_id, {
-                "type": "store:updated",
-                "product_id": payload["product_id"],
-                "product": {"id": payload["product_id"], "status": payload["status"]},
-                "server_time": _server_time_ms(),
-            })
-            feed_manager.publish({
-                "type": "product_updated",
-                "product": {"id": payload["product_id"], "status": payload["status"]},
-            })
-            feed_manager.publish({
-                "type": "store:updated",
-                "product": {"id": payload["product_id"], "status": payload["status"]},
-            })
+        await _broadcast_settlement(stream_id, payload, session_factory)
     except asyncio.CancelledError:
         return
 
@@ -591,6 +733,29 @@ async def stream_socket(
         return
 
     await manager.connect(stream_id, websocket, user.id)
+    # Lazy expiry on join: settle anything past its deadline while the room
+    # was empty (rolling sequentially), then resync from DB state below.
+    try:
+        _db = session_factory()
+        try:
+            _now = datetime.now(timezone.utc)
+            _due_ids = [
+                p.id
+                for p in _db.scalars(
+                    select(Product).where(
+                        Product.stream_id == stream_id, Product.status == ProductStatus.LIVE
+                    )
+                ).all()
+                if p.auction_ends_at is not None and _aware(p.auction_ends_at) <= _now
+            ]
+        finally:
+            _db.close()
+        for _pid in _due_ids:
+            async with _stream_lock(stream_id):
+                _payload = _settle_product(session_factory, _pid)
+            await _broadcast_settlement(stream_id, _payload, session_factory)
+    except Exception:
+        logger.warning("connect-time lazy expiry failed for stream %s", stream_id, exc_info=True)
     # Resync from DB-stored state: a mid-auction joiner (or everyone after a
     # server restart) gets the pinned item + the running countdown deadline.
     state = _auctions.get(stream_id)
@@ -757,10 +922,10 @@ async def stream_socket(
                         if running is not None and running.product_id != product_id and running.remaining() > 0:
                             await send_error("Another auction is running — wait for it to end before pinning the next item")
                             continue
-                        # Showcase only: clear any timer, mark pinned.
+                        # Showcase only: clear any timer, mark pinned. The
+                        # item's saved duration/sudden-death are preserved.
                         product.status = ProductStatus.PINNED
                         product.auction_ends_at = None
-                        product.sudden_death = False
                         db.commit()
                         db.refresh(product)
                         payload = {
@@ -783,25 +948,44 @@ async def stream_socket(
                 except (TypeError, ValueError):
                     await send_error("product_id must be an integer")
                     continue
+                # Server-authoritative defaults: no explicit duration in the
+                # message -> the item's saved duration_seconds; no explicit
+                # sudden_death -> the item's saved flag. Explicit values are
+                # honoured and persisted back onto the product.
+                _dur_raw = msg.get("duration_seconds")
+                if _dur_raw is None:
+                    _dur_raw = msg.get("duration")
+                duration_explicit = None
+                if _dur_raw is not None:
+                    try:
+                        duration_explicit = min(max(float(_dur_raw), 1.0), 3600.0)
+                    except (TypeError, ValueError):
+                        await send_error("duration_seconds must be a number")
+                        continue
+                sudden_explicit = None
+                if any(k in msg for k in ("sudden_death", "is_sudden_death", "mode")):
+                    sudden_explicit = bool(
+                        msg.get("sudden_death")
+                        or msg.get("is_sudden_death")
+                        or str(msg.get("mode") or "").lower() == "sudden_death"
+                    )
+                _ext_raw = None
+                for _k in ("extension_seconds", "ext_sec", "counter_bid_seconds"):
+                    if msg.get(_k) is not None:
+                        _ext_raw = msg.get(_k)
+                        break
                 try:
-                    duration = float(msg.get("duration_seconds") or msg.get("duration") or DEFAULT_AUCTION_DURATION_SECONDS)
+                    ext_sec = (
+                        float(_ext_raw)
+                        if _ext_raw is not None
+                        else ANTI_SNIPING_EXTENSION_SECONDS
+                    )
                 except (TypeError, ValueError):
-                    await send_error("duration_seconds must be a number")
-                    continue
-                duration = min(max(duration, 1.0), 3600.0)
-                sudden_death = bool(
-                    msg.get("sudden_death")
-                    or msg.get("is_sudden_death")
-                    or str(msg.get("mode") or "").lower() == "sudden_death"
-                )
+                    ext_sec = ANTI_SNIPING_EXTENSION_SECONDS
                 try:
-                    ext_sec = float(msg.get("extension_seconds") or msg.get("ext_sec") or msg.get("counter_bid_seconds") or 0.0)
+                    window_sec = float(msg.get("window_seconds") or msg.get("anti_snipe_window") or ANTI_SNIPING_WINDOW_SECONDS)
                 except (TypeError, ValueError):
-                    ext_sec = 0.0
-                try:
-                    window_sec = float(msg.get("window_seconds") or msg.get("anti_snipe_window") or 10.0)
-                except (TypeError, ValueError):
-                    window_sec = 10.0
+                    window_sec = ANTI_SNIPING_WINDOW_SECONDS
                 ext_sec = min(max(ext_sec, 0.0), 60.0)
                 window_sec = min(max(window_sec, 1.0), 120.0)
 
@@ -822,9 +1006,20 @@ async def stream_socket(
                         if (product.listing_type or "auction") == "buy_now":
                             await send_error("Buy It Now items cannot be auctioned")
                             continue
+                        duration = (
+                            duration_explicit
+                            if duration_explicit is not None
+                            else float(product_duration_seconds(product))
+                        )
+                        sudden_death = (
+                            sudden_explicit
+                            if sudden_explicit is not None
+                            else bool(product.sudden_death)
+                        )
                         ends_at = datetime.now(timezone.utc) + timedelta(seconds=duration)
                         product.status = ProductStatus.LIVE
                         product.auction_ends_at = ends_at
+                        product.duration_seconds = int(round(duration))
                         product.sudden_death = sudden_death
                         db.commit()
                         db.refresh(product)
@@ -880,6 +1075,7 @@ async def stream_socket(
                     bid = result["bid"]
                     product = result["product"]
                     order = result["order"]
+                    next_product = result.get("next_product")
                     extended = False
                     if (
                         active
@@ -908,6 +1104,7 @@ async def stream_socket(
                     finally:
                         db_count.close()
                     ended_payload = None
+                    started_payload = None
                     if order is not None:
                         # Buy Now reached: auction settles inside the bid
                         # transaction; stop the countdown timer.
@@ -924,8 +1121,25 @@ async def stream_socket(
                             "winning_bid_id": order.bid_id,
                             "amount": str(order.amount),
                             "order_id": order.id,
+                            "next_product_id": next_product.id if next_product else None,
                             "server_time": _server_time_ms(),
                         }
+                        if next_product is not None and next_product.auction_ends_at is not None:
+                            # Sequential roll already started the next item in
+                            # the bid transaction — arm its countdown now.
+                            new_state = AuctionState(
+                                product_id=next_product.id,
+                                ends_at=_aware(next_product.auction_ends_at),
+                                sudden_death=bool(next_product.sudden_death),
+                            )
+                            new_state.task = asyncio.create_task(
+                                _countdown(stream_id, next_product.id, session_factory)
+                            )
+                            _auctions[stream_id] = new_state
+                            started_payload = {
+                                "type": "auction:started",
+                                **_auction_payload(new_state, next_product),
+                            }
                     bid_payload = {
                         "type": "bid:placed",
                         "product_id": product.id,
@@ -956,8 +1170,13 @@ async def stream_socket(
                     })
                 if ended_payload:
                     await manager.broadcast(stream_id, ended_payload)
+                if started_payload:
+                    await manager.broadcast(stream_id, started_payload)
                 feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
                 feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
+                if next_product is not None:
+                    feed_manager.publish({"type": "product_updated", "product": product_payload(next_product)})
+                    feed_manager.publish({"type": "store:updated", "product": product_payload(next_product)})
 
             # ------------------------------------------------------ cancel auction (seller, no winner/order)
             elif mtype in ("cancel_auction", "cancel"):

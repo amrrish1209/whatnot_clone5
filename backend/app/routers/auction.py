@@ -1,6 +1,8 @@
 """Products (auction queue), Bids and Orders."""
 
 import logging
+import time
+from datetime import timedelta as _timedelta
 from datetime import timezone as _timezone
 from decimal import Decimal
 
@@ -34,6 +36,7 @@ from app.schemas import (
     ProductCreate,
     ProductMediaUpdate,
     ProductOut,
+    ProductPatch,
     ProductStatusUpdate,
 )
 from app.config import settings
@@ -57,6 +60,16 @@ logger = logging.getLogger(__name__)
 class CloseOut(BaseModel):
     product: ProductOut
     order: OrderOut | None
+    # Set when sequential roll immediately started the next queued item.
+    next_product: ProductOut | None = None
+
+
+# Anti-sniping (Standard mode): a bid landing with <= this many seconds
+# left pushes the deadline out by the extension. Sudden Death never
+# extends. Mirrored by app.ws (imported there) — keep in sync.
+ANTI_SNIPING_WINDOW_SECONDS = 10.0
+ANTI_SNIPING_EXTENSION_SECONDS = 5.0
+DEFAULT_DURATION_SECONDS = 30
 
 
 def get_product_or_404(db: Session, product_id: int) -> Product:
@@ -110,6 +123,180 @@ def _close_product(db: Session, product: Product) -> Order | None:
         data={"stream_id": product.stream_id, "product_id": product.id, "order_id": order.id},
     )
     return order
+
+
+def _aware_utc(dt):
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=_timezone.utc)
+
+
+def product_duration_seconds(product: Product) -> int:
+    """The item's saved auction length (default 30s for legacy rows)."""
+    try:
+        secs = int(getattr(product, "duration_seconds", None) or DEFAULT_DURATION_SECONDS)
+    except (TypeError, ValueError):
+        secs = DEFAULT_DURATION_SECONDS
+    return min(max(secs, 1), 3600)
+
+
+def start_product_auction(db: Session, product: Product, now=None) -> Product:
+    """Go live with a server deadline: auction_ends_at = now + the item's
+    own duration_seconds. Flush only — caller commits."""
+    now = now or utcnow()
+    product.status = ProductStatus.LIVE
+    product.auction_ends_at = now + _timedelta(seconds=product_duration_seconds(product))
+    db.flush()
+    return product
+
+
+def next_queued_auction_product(
+    db: Session, stream_id: int, after_position: int | None = None
+) -> Product | None:
+    """First queued/pinned auction item in queue_position order (after the
+    given position when provided). Buy-now/giveaway items never auto-start."""
+    stmt = (
+        select(Product)
+        .where(
+            Product.stream_id == stream_id,
+            Product.status.in_([ProductStatus.QUEUED, ProductStatus.PINNED]),
+            Product.listing_type == "auction",
+        )
+        .order_by(Product.queue_position)
+    )
+    if after_position is not None:
+        stmt = stmt.where(Product.queue_position > after_position)
+    return db.scalars(stmt).first()
+
+
+def roll_next_auction_product(
+    db: Session, stream: Stream | None, after_position: int | None
+) -> Product | None:
+    """Sequential roll: start the next queued item when the show's
+    sequential flag is ON and the show is live. Flush only; caller commits.
+    Never loops: closed items are no longer QUEUED/PINNED, and the search
+    is strictly after the just-closed item's position."""
+    if stream is None or not getattr(stream, "sequential", False):
+        return None
+    if stream.status != StreamStatus.LIVE:
+        return None
+    nxt = next_queued_auction_product(db, stream.id, after_position)
+    if nxt is None:
+        return None
+    return start_product_auction(db, nxt)
+
+
+def queue_exhausted(db: Session, stream_id: int) -> bool:
+    """True when no queued/pinned auction item remains in the show."""
+    return (
+        next_queued_auction_product(db, stream_id) is None
+    )
+
+
+def expire_product_if_due(
+    db: Session, product: Product, now=None
+) -> tuple[bool, Order | None, Product | None]:
+    """Lazy expiry for one product: if its auction deadline has passed,
+    close it exactly like a manual close (sold+order or unsold) and roll
+    sequentially if enabled. Flush only — caller commits.
+    Returns (expired, order, next_product)."""
+    now = now or utcnow()
+    if product.status != ProductStatus.LIVE or product.auction_ends_at is None:
+        return False, None, None
+    if _aware_utc(product.auction_ends_at) > now:
+        return False, None, None
+    order = _close_product(db, product)
+    stream = db.get(Stream, product.stream_id)
+    nxt = roll_next_auction_product(db, stream, product.queue_position) if stream else None
+    return True, order, nxt
+
+
+def _pop_ws_auction_state(stream_id: int, product_id: int) -> None:
+    """Drop the in-memory countdown for a settled product (sync context;
+    same pattern as streams._settle_running_products)."""
+    try:
+        from app import ws as ws_mod
+
+        state = ws_mod._auctions.get(stream_id)
+        if state is not None and state.product_id == product_id:
+            ws_mod._auctions.pop(stream_id, None)
+            if state.task is not None:
+                state.task.cancel()
+    except Exception:
+        pass
+
+
+def _schedule_ws_countdown(product: Product) -> None:
+    """Ask the WS layer to (re)arm the countdown task for a started item."""
+    try:
+        from app import ws as ws_mod
+
+        if product.auction_ends_at is not None:
+            ws_mod.schedule_auction_countdown(
+                product.stream_id,
+                product.id,
+                _aware_utc(product.auction_ends_at),
+                bool(product.sudden_death),
+            )
+    except Exception:
+        pass
+
+
+def _publish_product_pair(closed: Product, nxt: Product | None) -> None:
+    feed_manager.publish({"type": "product_updated", "product": product_payload(closed)})
+    feed_manager.publish({"type": "store:updated", "product": product_payload(closed)})
+    if nxt is not None:
+        feed_manager.publish({"type": "product_updated", "product": product_payload(nxt)})
+        feed_manager.publish({"type": "store:updated", "product": product_payload(nxt)})
+
+
+def _publish_queue_finished(stream_id: int) -> None:
+    feed_manager.publish(
+        {
+            "type": "queue:finished",
+            "stream_id": stream_id,
+            "server_time": int(time.time() * 1000),
+        }
+    )
+
+
+def _expire_due_products(db: Session, stream_id: int, now=None) -> list[dict]:
+    """Lazy expiry on the read/bid path: settle every due LIVE auction in
+    this stream (sold/unsold + order + sequential roll), commit, charge
+    winners, publish updates and (re)arm countdown tasks. This guarantees
+    auto-close/roll even when no countdown task is alive (app backgrounded,
+    restart, REST-started auctions) — the next product read, bid attempt
+    or room join settles it. Returns settlement outcomes."""
+    now = now or utcnow()
+    live = db.scalars(
+        select(Product).where(
+            Product.stream_id == stream_id, Product.status == ProductStatus.LIVE
+        )
+    ).all()
+    outcomes: list[dict] = []
+    for product in live:
+        expired, order, nxt = expire_product_if_due(db, product, now)
+        if expired:
+            outcomes.append({"closed": product, "order": order, "next": nxt})
+    if not outcomes:
+        return outcomes
+    db.commit()
+    stream = db.get(Stream, stream_id)
+    sequential_on = bool(stream and getattr(stream, "sequential", False))
+    for outcome in outcomes:
+        closed = outcome["closed"]
+        db.refresh(closed)
+        _pop_ws_auction_state(stream_id, closed.id)
+        if outcome["order"] is not None:
+            outcome["order"] = charge_winner(db, outcome["order"])
+            db.refresh(closed)
+        nxt = outcome["next"]
+        if nxt is not None:
+            db.refresh(nxt)
+        _publish_product_pair(closed, nxt)
+        if nxt is not None:
+            _schedule_ws_countdown(nxt)
+        elif sequential_on and queue_exhausted(db, stream_id):
+            _publish_queue_finished(stream_id)
+    return outcomes
 
 
 def effective_increment(product: Product) -> Decimal:
@@ -301,6 +488,12 @@ def create_product(
         lot_number=payload.lot_number,
         lot_total=payload.lot_total,
         min_increment=payload.min_increment,
+        duration_seconds=(
+            min(max(int(payload.duration_seconds), 1), 3600)
+            if payload.duration_seconds
+            else DEFAULT_DURATION_SECONDS
+        ),
+        sudden_death=bool(payload.sudden_death) if listing_type == "auction" else False,
         allow_pre_bids=payload.allow_pre_bids,
         accept_offers=payload.accept_offers,
         flash_sale=payload.flash_sale,
@@ -370,6 +563,10 @@ def backfill_stream_images(
 @router.get("/streams/{stream_id}/products", response_model=list[ProductOut])
 def list_stream_products(stream_id: int, db: Session = Depends(get_db)):
     get_stream_or_404(db, stream_id)
+    # Lazy expiry: settle (and sequentially roll) any auction past its
+    # deadline before returning the queue, so reads always show truth.
+    if _expire_due_products(db, stream_id):
+        db.expire_all()
     return db.scalars(
         select(Product)
         .where(Product.stream_id == stream_id)
@@ -379,7 +576,11 @@ def list_stream_products(stream_id: int, db: Session = Depends(get_db)):
 
 @router.get("/products/{product_id}", response_model=ProductOut)
 def get_product(product_id: int, db: Session = Depends(get_db)):
-    return get_product_or_404(db, product_id)
+    product = get_product_or_404(db, product_id)
+    if _expire_due_products(db, product.stream_id):
+        db.expire_all()
+        product = get_product_or_404(db, product_id)
+    return product
 
 
 @router.patch("/products/{product_id}/status", response_model=ProductOut)
@@ -389,11 +590,16 @@ def update_product_status(
     db: Session = Depends(get_db),
     seller: User = Depends(require_role(Role.SELLER)),
 ):
-    """Call a product live (queued -> live) or pull it (queued -> cancelled)."""
+    """Call a product live (queued -> live, server deadline set from its
+    saved duration_seconds) or pull it (queued -> cancelled)."""
     product = get_product_or_404(db, product_id)
     if product.seller_id != seller.id:
         raise HTTPException(status_code=403, detail="You do not own this product")
-    if product.status in (ProductStatus.SOLD, ProductStatus.UNSOLD):
+    # Settle anything past its deadline first (may close this product).
+    if _expire_due_products(db, product.stream_id):
+        db.expire_all()
+        product = get_product_or_404(db, product_id)
+    if product.status in (ProductStatus.SOLD, ProductStatus.UNSOLD, ProductStatus.CANCELLED):
         raise HTTPException(status_code=409, detail="This product is already closed")
     if payload.status == ProductStatus.SOLD:
         raise HTTPException(
@@ -402,13 +608,51 @@ def update_product_status(
         )
     if payload.status == ProductStatus.UNSOLD and product.status != ProductStatus.LIVE:
         raise HTTPException(status_code=409, detail="Only a live product can be closed unsold")
-    product.status = payload.status
+    if payload.status == ProductStatus.LIVE:
+        # Server-authoritative start: deadline = now + saved duration.
+        # Re-calling live on a running item restarts its countdown.
+        start_product_auction(db, product)
+    else:
+        product.status = payload.status
     if payload.status == ProductStatus.UNSOLD:
         product.closed_at = utcnow()
-    if payload.status == ProductStatus.PINNED:
-        # Showcasing only: no timer runs until the seller starts the auction.
         product.auction_ends_at = None
-        product.sudden_death = False
+    if payload.status == ProductStatus.PINNED:
+        # Showcasing only: no timer runs until the seller starts the
+        # auction. The saved duration/sudden-death are preserved.
+        product.auction_ends_at = None
+    db.commit()
+    db.refresh(product)
+    feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
+    feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
+    if payload.status == ProductStatus.LIVE:
+        _schedule_ws_countdown(product)
+    return product
+
+
+@router.patch("/products/{product_id}", response_model=ProductOut)
+def update_product(
+    product_id: int,
+    payload: ProductPatch,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Edit an item's title/price/duration/sudden-death (owner only).
+    Duration changes apply at the next start; a running countdown keeps
+    its auction_ends_at."""
+    product = get_product_or_404(db, product_id)
+    if product.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this product")
+    if product.status in (ProductStatus.SOLD, ProductStatus.UNSOLD, ProductStatus.CANCELLED):
+        raise HTTPException(status_code=409, detail="This product is already closed")
+    if payload.title is not None:
+        product.title = payload.title
+    if payload.starting_price is not None:
+        product.starting_price = payload.starting_price
+    if payload.duration_seconds is not None:
+        product.duration_seconds = min(max(int(payload.duration_seconds), 1), 3600)
+    if payload.sudden_death is not None:
+        product.sudden_death = bool(payload.sudden_death)
     db.commit()
     db.refresh(product)
     feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
@@ -459,6 +703,14 @@ def place_bid(
     be charged automatically). Reaching Buy Now closes the auction
     immediately and charges the winner."""
     product = get_product_or_404(db, product_id)
+    # Lazy expiry first: a bid landing after auction_ends_at settles the
+    # auction (and rolls sequentially) and is then rejected — never accepted.
+    outcomes = _expire_due_products(db, product.stream_id)
+    if any(o["closed"].id == product.id for o in outcomes):
+        raise HTTPException(status_code=409, detail="Auction ended")
+    if outcomes:
+        db.expire_all()
+        product = get_product_or_404(db, product_id)
     if product.seller_id == bidder.id:
         raise HTTPException(status_code=403, detail="Sellers cannot bid on their own products")
     if not has_payment_method(db, bidder.id):
@@ -498,7 +750,7 @@ def place_bid(
         if ends.tzinfo is None:
             ends = ends.replace(tzinfo=_timezone.utc)
         if utcnow() >= ends:
-            raise HTTPException(status_code=409, detail="Auction has ended")
+            raise HTTPException(status_code=409, detail="Auction ended")
     _prev_top = db.scalars(
         select(Bid).where(Bid.product_id == product.id).order_by(Bid.amount.desc()).limit(1)
     ).first()
@@ -521,14 +773,69 @@ def place_bid(
             data={"stream_id": product.stream_id, "product_id": product.id},
         )
     order = None
+    next_product = None
+    extended_ends = None
+    stream_row = db.get(Stream, product.stream_id)
     if product.buy_now_price is not None and payload.amount >= product.buy_now_price:
         order = _close_product(db, product)  # winning bid is this bid (highest amount)
+        # Sequential roll in the same transaction as the close.
+        next_product = roll_next_auction_product(db, stream_row, product.queue_position)
+    elif (
+        product.status == ProductStatus.LIVE
+        and product.auction_ends_at is not None
+        and not product.sudden_death
+    ):
+        # Anti-sniping (existing rule, applied to REST bids too): a bid
+        # with <=10s left extends the deadline by 5s. Sudden Death never
+        # extends. If the WS start set an explicit extension (e.g. the
+        # web app sends extension_seconds=0 for "off"), honour that exact
+        # window/amount here too so REST and WS bids agree; with no WS
+        # state (REST-started auctions) the standard 10s/+5s rule applies.
+        _window = ANTI_SNIPING_WINDOW_SECONDS
+        _ext = ANTI_SNIPING_EXTENSION_SECONDS
+        try:
+            from app import ws as ws_mod
+
+            _st = ws_mod._auctions.get(product.stream_id)
+            if _st is not None and _st.product_id == product.id:
+                _window = _st.window_sec
+                _ext = _st.ext_sec
+        except Exception:
+            pass
+        ends = _aware_utc(product.auction_ends_at)
+        remaining = (ends - utcnow()).total_seconds()
+        if _ext > 0 and 0 < remaining <= _window:
+            extended_ends = ends + _timedelta(seconds=_ext)
+            product.auction_ends_at = extended_ends
     db.commit()
     db.refresh(bid)
     if order is not None:
         charge_winner(db, order)  # automatic charge off the saved card
     db.refresh(product)
-    feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
+    if next_product is not None:
+        db.refresh(next_product)
+    _publish_product_pair(product, next_product)
+    if order is not None:
+        _pop_ws_auction_state(product.stream_id, product.id)
+    if next_product is not None:
+        _schedule_ws_countdown(next_product)
+    elif (
+        order is not None
+        and stream_row is not None
+        and getattr(stream_row, "sequential", False)
+        and queue_exhausted(db, product.stream_id)
+    ):
+        _publish_queue_finished(product.stream_id)
+    if extended_ends is not None:
+        # Keep the in-memory WS countdown on the extended deadline.
+        try:
+            from app import ws as ws_mod
+
+            _state = ws_mod._auctions.get(product.stream_id)
+            if _state is not None and _state.product_id == product.id:
+                _state.ends_at = extended_ends
+        except Exception:
+            pass
     return bid
 
 
@@ -562,21 +869,85 @@ def close_auction(
     seller: User = Depends(require_role(Role.SELLER)),
 ):
     """End the auction: highest bidder wins (Order created, then charged
-    automatically against their saved card) or it goes unsold."""
+    automatically against their saved card) or it goes unsold. With
+    sequential roll ON, the next queued item starts immediately."""
     product = get_product_or_404(db, product_id)
     if product.seller_id != seller.id:
         raise HTTPException(status_code=403, detail="You do not own this product")
     if product.status not in (ProductStatus.QUEUED, ProductStatus.PINNED, ProductStatus.LIVE):
         raise HTTPException(status_code=409, detail="This product is already closed")
+    stream_row = db.get(Stream, product.stream_id)
     order = _close_product(db, product)
+    next_product = roll_next_auction_product(db, stream_row, product.queue_position)
     db.commit()
     db.refresh(product)
     if order is not None:
         order = charge_winner(db, order)
     db.refresh(product)
-    feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
-    return CloseOut(product=ProductOut.model_validate(product),
-                    order=OrderOut.model_validate(order) if order else None)
+    if next_product is not None:
+        db.refresh(next_product)
+    _pop_ws_auction_state(product.stream_id, product.id)
+    _publish_product_pair(product, next_product)
+    if next_product is not None:
+        _schedule_ws_countdown(next_product)
+    elif (
+        stream_row is not None
+        and getattr(stream_row, "sequential", False)
+        and queue_exhausted(db, product.stream_id)
+    ):
+        _publish_queue_finished(product.stream_id)
+    return CloseOut(
+        product=ProductOut.model_validate(product),
+        order=OrderOut.model_validate(order) if order else None,
+        next_product=ProductOut.model_validate(next_product) if next_product else None,
+    )
+
+
+@router.post("/products/{product_id}/skip", response_model=CloseOut)
+def skip_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Skip the current item without selling it (cancelled, no order).
+    With sequential roll ON and the item was live, the next queued item
+    starts immediately. Skipping a queued item never starts anything."""
+    product = get_product_or_404(db, product_id)
+    if product.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this product")
+    if product.status in (ProductStatus.SOLD, ProductStatus.UNSOLD, ProductStatus.CANCELLED):
+        raise HTTPException(status_code=409, detail="This product is already closed")
+    was_live = product.status == ProductStatus.LIVE
+    stream_row = db.get(Stream, product.stream_id)
+    position = product.queue_position
+    product.status = ProductStatus.CANCELLED
+    product.closed_at = utcnow()
+    product.auction_ends_at = None
+    product.sudden_death = False
+    next_product = (
+        roll_next_auction_product(db, stream_row, position) if was_live else None
+    )
+    db.commit()
+    db.refresh(product)
+    if next_product is not None:
+        db.refresh(next_product)
+    if was_live:
+        _pop_ws_auction_state(product.stream_id, product.id)
+    _publish_product_pair(product, next_product)
+    if next_product is not None:
+        _schedule_ws_countdown(next_product)
+    elif (
+        was_live
+        and stream_row is not None
+        and getattr(stream_row, "sequential", False)
+        and queue_exhausted(db, product.stream_id)
+    ):
+        _publish_queue_finished(product.stream_id)
+    return CloseOut(
+        product=ProductOut.model_validate(product),
+        order=None,
+        next_product=ProductOut.model_validate(next_product) if next_product else None,
+    )
 
 
 @router.get("/streams/{stream_id}/offers", response_model=list[OfferOut])

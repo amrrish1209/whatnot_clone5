@@ -9,7 +9,7 @@ from app.database import get_db
 from app.events import feed_manager, stream_payload
 from app.models import Bid, Order, Product, ProductStatus, Role, Stream, StreamStatus, User, utcnow
 from app.push import notify_followers_live
-from app.schemas import StreamCreate, StreamOut, StreamStatusUpdate
+from app.schemas import StreamCreate, StreamOut, StreamSequentialUpdate, StreamStatusUpdate
 from app.security import require_role
 
 router = APIRouter(prefix="/streams", tags=["streams"])
@@ -54,7 +54,9 @@ def _settle_running_products(db: Session, stream_id: int) -> list[dict]:
     payloads: list[dict] = []
     for pid in live_ids:
         try:
-            payload = ws_mod._settle_product(factory, pid)
+            # allow_roll=False: End Show / stale expiry settles the running
+            # item but must NEVER auto-start the next queued item.
+            payload = ws_mod._settle_product(factory, pid, allow_roll=False)
         except Exception:
             payload = None
         if payload:
@@ -135,6 +137,7 @@ def create_stream(
         title=payload.title,
         category=payload.category,
         cover_url=payload.cover_url,
+        sequential=bool(payload.sequential),
     )
     db.add(stream)
     db.commit()
@@ -237,6 +240,26 @@ def update_stream_status(
         # Push "seller is LIVE" to followers' devices (background, so the
         # go-live response is never delayed by push delivery).
         background_tasks.add_task(notify_followers_live, stream.id)
+    return stream
+
+
+@router.post("/{stream_id}/sequential", response_model=StreamOut)
+def set_stream_sequential(
+    stream_id: int,
+    payload: StreamSequentialUpdate,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Turn sequential roll on/off for this show (owner seller only).
+    Turning it off pauses rolling: the running item finishes, the next
+    stays queued. Turning it on applies from the next close onward."""
+    stream = get_stream_or_404(db, stream_id)
+    if stream.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this stream")
+    stream.sequential = bool(payload.sequential)
+    db.commit()
+    db.refresh(stream)
+    feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})
     return stream
 
 

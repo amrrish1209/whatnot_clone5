@@ -43,6 +43,7 @@ export type StreamRaw = {
   cover_url?: string;
   status: string;
   viewer_count: number;
+  sequential?: boolean;
   started_at?: string | null;
   last_seen_at?: string | null;
 };
@@ -92,6 +93,7 @@ export type ProductRaw = {
   flash_price?: string | null;
   flash_ends_at?: string | null;
   auction_ends_at?: string | null;
+  duration_seconds?: number;
   sudden_death?: boolean;
 };
 
