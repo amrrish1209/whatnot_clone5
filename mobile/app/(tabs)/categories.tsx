@@ -32,6 +32,7 @@ import {
   sellerNameOf,
 } from '../../lib/api';
 import { categoryCover } from '../../lib/covers';
+import { comingLabel, isBuyerVisibleStatus } from '../../lib/buyerFeed';
 
 export default function CategoriesScreen() {
   const router = useRouter();
@@ -77,8 +78,11 @@ export default function CategoriesScreen() {
   // Stay fresh automatically when shows/products change (see lib/feedLive.ts).
   useLiveFeedRefresh(load);
 
+  // Buyer browsing only: live + scheduled/coming. Ended shows never count
+  // on tiles and never appear in the lists below.
+  const buyerRooms = rooms.filter((r) => isBuyerVisibleStatus(r.stream.status));
   const countFor = (c: string) =>
-    rooms.filter((r) =>
+    buyerRooms.filter((r) =>
       categoryMatches(r.stream.category, c, r.products.map((p) => p.category), r.products.map((p) => p.title), r.stream.title),
     ).length;
   const sortedCats = [...CATEGORIES.filter((c) => c !== 'All')].sort((a, b) => {
@@ -90,7 +94,7 @@ export default function CategoriesScreen() {
   const q = query.trim().toLowerCase();
   const filteredCats = q ? sortedCats.filter((c) => c.toLowerCase().includes(q)) : sortedCats;
 
-  const visible = rooms.filter((r) =>
+  const visible = buyerRooms.filter((r) =>
     categoryMatches(
       r.stream.category,
       category,
@@ -112,7 +116,7 @@ export default function CategoriesScreen() {
     router.replace('/' as Href);
   };
 
-  const trending = [...rooms]
+  const trending = [...buyerRooms]
     .filter((r) => r.stream.status === 'live')
     // Trending follows the selected category tile, so tapping "Watches"
     // never leaves unrelated trending cards above the watches list.
@@ -263,18 +267,22 @@ export default function CategoriesScreen() {
       <Text style={styles.h2}>{category === 'All' ? 'All live shows' : category} · {visible.length}</Text>
       {visible.length === 0 ? (
         loadError ? null : (
-          <Text style={styles.muted}>No live shows in this category right now.</Text>
+          <Text style={styles.muted}>No live or upcoming shows in this category right now.</Text>
         )
       ) : (
         <View style={styles.rooms}>
           {visible.map(({ stream, products }) => {
             const lot = products[0];
             const live = stream.status === 'live';
+            const coming = stream.status === 'scheduled';
+            if (!live && !coming) return null;
             return (
               <Pressable
                 key={stream.id}
                 style={styles.roomCard}
-                onPress={() => router.push(`/room/${stream.id}` as Href)}
+                onPress={() => {
+                  if (live) router.push(`/room/${stream.id}` as Href);
+                }}
               >
                 <View style={[styles.thumb, { backgroundColor: colorFor(stream.id) }]}>
                   {lot?.image_url ? (
@@ -284,9 +292,15 @@ export default function CategoriesScreen() {
                   ) : (
                     <Image source={categoryCover(stream.category)} style={styles.thumbImg} resizeMode="cover" />
                   )}
-                  <View style={[styles.livePill, !live && styles.livePillOff]}>
-                    <Text style={styles.livePillText}>{live ? '● LIVE' : stream.status.toUpperCase()}</Text>
-                  </View>
+                  {live ? (
+                    <View style={styles.livePill}>
+                      <Text style={styles.livePillText}>● LIVE</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.comingPill}>
+                      <Text style={styles.comingPillText}>{comingLabel(stream)}</Text>
+                    </View>
+                  )}
                 </View>
                 <Text style={styles.roomTitle} numberOfLines={1}>{stream.title}</Text>
                 <Text style={styles.roomSub} numberOfLines={1}>
@@ -352,6 +366,8 @@ const styles = StyleSheet.create({
   thumbEmoji: { fontSize: 44 },
   livePill: { position: 'absolute', top: 8, left: 8, backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
   livePillOff: { backgroundColor: '#555555' },
+  comingPill: { position: 'absolute', top: 8, left: 8, backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  comingPillText: { color: C.text, fontSize: 10, fontWeight: '800' },
   livePillText: { color: '#fff', fontSize: 10, fontWeight: '800' },
   roomTitle: { color: C.text, fontWeight: '800', fontSize: 14, marginTop: 8 },
   roomSub: { color: C.muted, fontSize: 12, marginTop: 2 },

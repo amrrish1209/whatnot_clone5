@@ -37,6 +37,7 @@ import {
 } from '../../lib/api';
 import { categoryCover } from '../../lib/covers';
 import { BuyerReadiness, BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness } from '../../lib/buyerSetup';
+import { comingLabel, isBuyerVisibleStatus } from '../../lib/buyerFeed';
 
 function fmtViewers(n: number): string {
   if (n >= 1000) {
@@ -118,9 +119,9 @@ export default function HomeScreen() {
 
   const q = query.trim().toLowerCase();
   const filtered = rooms.filter((r) => {
-    // "Live now" means truly live: ended (incl. auto-expired stale shows)
-    // and scheduled/upcoming shows never appear here.
-    if (r.stream.status !== 'live') return false;
+    // Buyer browsing: only live + scheduled/coming shows. Ended shows
+    // (incl. auto-expired stale ones) never appear on Home.
+    if (!isBuyerVisibleStatus(r.stream.status)) return false;
     if (q) {
       const hay = `${r.stream.title} ${sellerNameOf(r.stream)} ${r.stream.category} ${r.products.map((p) => p.title).join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -258,10 +259,19 @@ export default function HomeScreen() {
       }
       renderItem={({ item }) => {
         const lot = item.products[0];
-        const ended = lot?.status === 'sold' || lot?.status === 'unsold';
+        // Badge + tap come from the real stream status, never the lot.
+        const isLive = item.stream.status === 'live';
+        const isComing = item.stream.status === 'scheduled';
+        if (!isLive && !isComing) return null;
         const sName = sellerNameOf(item.stream);
         return (
-          <Pressable style={styles.card} onPress={() => router.push(`/room/${item.stream.id}` as Href)}>
+          <Pressable
+            style={styles.card}
+            onPress={() => {
+              if (isLive) router.push(`/room/${item.stream.id}` as Href);
+              else setSetupOpen(true);
+            }}
+          >
             <View style={styles.sellerRow}>
               <View style={[styles.avatar, { backgroundColor: colorFor(item.stream.seller_id) }]}>
                 <Text style={styles.avatarText}>{sName.slice(0, 1)}</Text>
@@ -269,11 +279,17 @@ export default function HomeScreen() {
               <Text style={styles.sellerName} numberOfLines={1}>{sName}</Text>
             </View>
             <View style={[styles.cover, { backgroundColor: colorFor(item.stream.id) }]}>
-              <View style={[styles.livePill, ended && styles.livePillEnded]}>
-                <Text style={styles.livePillText}>
-                  {ended ? 'ENDED' : `Live • ${fmtViewers(item.stream.viewer_count || 0)}`}
-                </Text>
-              </View>
+              {isLive ? (
+                <View style={styles.livePill}>
+                  <Text style={styles.livePillText}>
+                    {`Live • ${fmtViewers(item.stream.viewer_count || 0)}`}
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.comingPill}>
+                  <Text style={styles.comingPillText}>{comingLabel(item.stream)}</Text>
+                </View>
+              )}
               {lot?.image_url ? (
                 <Image source={{ uri: mediaSrc(lot.image_url) }} style={styles.coverImg} resizeMode="cover" />
               ) : item.stream.cover_url ? (
@@ -362,6 +378,11 @@ const styles = StyleSheet.create({
     backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3,
   },
   livePillEnded: { backgroundColor: '#555555' },
+  comingPill: {
+    position: 'absolute', top: 10, left: 10, zIndex: 2,
+    backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3,
+  },
+  comingPillText: { color: C.text, fontSize: 10, fontWeight: '800' },
   livePillText: { color: '#fff', fontSize: 10, fontWeight: '800' },
   cardTitle: { color: C.text, fontWeight: '800', fontSize: 14, marginTop: 8, lineHeight: 18 },
   cardSub: { color: C.muted, fontSize: 12, marginTop: 3 },
