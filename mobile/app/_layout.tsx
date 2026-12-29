@@ -6,7 +6,8 @@ import * as Notifications from 'expo-notifications';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { C, loadSession } from '../lib/api';
-import { addPushListeners, syncExpoPushToken } from '../lib/push';
+import { addPushListeners, consumePushSettingsPending, syncExpoPushToken } from '../lib/push';
+import { PushPermissionPromptHost } from '../lib/PushPermissionPrompt';
 
 // Scattered "products" + doodles for the launch screen (our own emoji set).
 const LAUNCH_EMOJI: { e: string; top: string; left?: string; right?: string; size: number; rot: string }[] = [
@@ -88,8 +89,13 @@ export default function RootLayout() {
   useEffect(() => {
     const autoSync = () => {
       loadSession()
-        .then(({ token }) => {
-          if (token) void syncExpoPushToken(token);
+        .then(async ({ token }) => {
+          if (!token) return;
+          // Returning from Settings with permission now granted: consume
+          // the pending intent (marks wanted + registers) instead of the
+          // plain sync, so no logout/login or restart is needed.
+          const consumed = await consumePushSettingsPending(token).catch(() => false);
+          if (!consumed) void syncExpoPushToken(token);
         })
         .catch(() => {});
     };
@@ -154,6 +160,7 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <StatusBar style="dark" />
+      <PushPermissionPromptHost />
       <Stack
         screenOptions={{
           headerStyle: { backgroundColor: C.card },

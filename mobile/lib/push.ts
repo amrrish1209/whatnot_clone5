@@ -1,7 +1,8 @@
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
-import { Platform } from 'react-native';
+import { Linking, Platform } from 'react-native';
+import * as ExpoLinking from 'expo-linking';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { apiJson } from './api';
@@ -69,6 +70,8 @@ const OPT_OUT_KEY = 'expo-push-optout';
 const INTENT_KEY = 'expo-push-enabled';
 const TOKEN_KEY = 'expo-push-token';
 const TOKEN_USER_KEY = 'expo-push-token-user';
+const PROMPT_LAST_KEY = 'expo-push-prompt-last-at';
+const SETTINGS_PENDING_KEY = 'expo-push-settings-pending';
 
 /**
  * Whether the user has turned push ON on this device. Persisted across
@@ -94,39 +97,244 @@ export async function writePushWanted(on: boolean): Promise<void> {
     } else {
       await AsyncStorage.removeItem(INTENT_KEY);
       await AsyncStorage.setItem(OPT_OUT_KEY, '1');
+      // Turning push off also cancels any "returning from Settings" intent.
+      await AsyncStorage.removeItem(SETTINGS_PENDING_KEY);
     }
   } catch {
     // storage unavailable — in-memory state still applies this session
   }
 }
 
-/** Current OS notification permission on this device. */
-export async function pushPermissionStatus(): Promise<'granted' | 'denied' | 'undetermined' | 'unsupported'> {
+export type PushPermissionStatus = 'granted' | 'denied' | 'undetermined' | 'unsupported';
+
+export interface PushPermissionInfo {
+  status: PushPermissionStatus;
+  /**
+   * True when Android will still show the in-app Allow/Don't allow popup
+   * (never asked, or denied once without "don't ask again"). False only
+   * when permanently denied — then requestPermissionsAsync silently
+   * returns denied and the user must be deep-linked to Settings.
+   */
+  canAskAgain: boolean;
+}
+
+function toPermissionStatus(status: string): PushPermissionStatus {
+  if (status === 'granted') return 'granted';
+  if (status === 'denied') return 'denied';
+  if (status === 'undetermined') return 'undetermined';
+  return 'unsupported';
+}
+
+async function fetchPermissionInfo(request: boolean): Promise<PushPermissionInfo> {
   try {
-    if (!Device.isDevice) return 'unsupported';
-    const { status } = await Notifications.getPermissionsAsync();
-    if (status === 'granted') return 'granted';
-    if (status === 'denied') return 'denied';
-    return 'undetermined';
+    if (!Device.isDevice) return { status: 'unsupported', canAskAgain: false };
+    const r = request
+      ? await Notifications.requestPermissionsAsync()
+      : await Notifications.getPermissionsAsync();
+    return { status: toPermissionStatus(r.status), canAskAgain: !!r.canAskAgain };
   } catch {
-    return 'unsupported';
+    return { status: 'unsupported', canAskAgain: false };
+  }
+}
+
+/** Current OS notification permission (+ canAskAgain) on this device. */
+export async function getPushPermissionInfo(): Promise<PushPermissionInfo> {
+  return fetchPermissionInfo(false);
+}
+
+/** Current OS notification permission on this device. */
+export async function pushPermissionStatus(): Promise<PushPermissionStatus> {
+  return (await fetchPermissionInfo(false)).status;
+}
+
+/**
+ * Ask the OS for notification permission (shows the system popup when
+ * Android allows it). Call ONLY from a user tap / accepted pre-prompt;
+ * when permanently denied (canAskAgain=false) use
+ * openAppNotificationSettings() instead — the popup will not appear.
+ */
+export async function requestPushPermission(): Promise<PushPermissionStatus> {
+  return (await fetchPermissionInfo(true)).status;
+}
+
+// ---------------------------------------------------------------------------
+// Permission prompt flow
+//
+// Rule: NEVER jump to Settings as the first step. Flow is:
+//   1. friendly in-app pre-sheet ("Turn on notifications?" [Turn on][Not now])
+//   2. system Allow/Don't allow popup (requestPermissionsAsync)
+//   3. only when permanently denied (canAskAgain=false): deep-link straight
+//      to ShopOn's notification settings, then auto-register on return.
+// Moment-based asks (e.g. right after following a seller) are suppressed
+// for 7 days after a "Not now"/deny so the user is never nagged on every
+// screen; the explicit Account toggle always re-asks (force).
+// ---------------------------------------------------------------------------
+
+type PushPromptHostHandler = () => Promise<boolean>;
+
+let pushPromptHost: PushPromptHostHandler | null = null;
+
+/** Registered by <PushPermissionPromptHost/> in the root layout. */
+export function setPushPromptHost(handler: PushPromptHostHandler | null): void {
+  pushPromptHost = handler;
+}
+
+async function showPushPromptSheet(): Promise<boolean> {
+  // No host mounted (web/tests): fall back to asking the system directly.
+  if (!pushPromptHost) return true;
+  try {
+    return await pushPromptHost();
+  } catch {
+    return true;
+  }
+}
+
+const PROMPT_SUPPRESS_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function promptRecentlyDismissedOrDenied(): Promise<boolean> {
+  try {
+    const v = await AsyncStorage.getItem(PROMPT_LAST_KEY).catch(() => null);
+    if (!v) return false;
+    const at = Number(v);
+    return Number.isFinite(at) && Date.now() - at < PROMPT_SUPPRESS_MS;
+  } catch {
+    return false;
+  }
+}
+
+async function markPromptAttempt(): Promise<void> {
+  try {
+    await AsyncStorage.setItem(PROMPT_LAST_KEY, String(Date.now()));
+  } catch {
+    // suppression is best-effort
+  }
+}
+
+async function clearPromptSuppression(): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(PROMPT_LAST_KEY);
+  } catch {
+    // best-effort
+  }
+}
+
+export interface PushPermissionRequestResult extends PushPermissionInfo {
+  /** True when the system popup was actually shown. */
+  askedSystem: boolean;
+  /** False when the user tapped "Not now" on the pre-sheet. */
+  sheetAccepted: boolean;
+}
+
+/**
+ * Show the friendly pre-sheet, then (only if accepted) the system popup.
+ * Pass { force: true } from the explicit Account toggle to bypass the
+ * 7-day moment-prompt suppression. When permanently denied the popup
+ * cannot appear, so this returns canAskAgain=false without asking —
+ * the caller should offer Settings (openAppNotificationSettings).
+ */
+export async function requestPushPermissionWithPrompt(
+  opts?: { force?: boolean },
+): Promise<PushPermissionRequestResult> {
+  const info = await getPushPermissionInfo();
+  if (info.status === 'granted' || info.status === 'unsupported') {
+    return { ...info, askedSystem: false, sheetAccepted: true };
+  }
+  if (info.status === 'denied' && !info.canAskAgain) {
+    return { ...info, askedSystem: false, sheetAccepted: false };
+  }
+  if (!opts?.force && (await promptRecentlyDismissedOrDenied())) {
+    return { ...info, askedSystem: false, sheetAccepted: false };
+  }
+  const accepted = await showPushPromptSheet();
+  await markPromptAttempt();
+  if (!accepted) {
+    return { ...info, askedSystem: false, sheetAccepted: false };
+  }
+  const after = await fetchPermissionInfo(true);
+  if (after.status === 'granted') await clearPromptSuppression();
+  return { ...after, askedSystem: true, sheetAccepted: true };
+}
+
+/**
+ * Ask at a good moment only (called after following a seller — never on
+ * cold first open, never repeatedly). Respects an explicit app-level
+ * opt-out and the 7-day suppression. On grant, marks push wanted and
+ * registers this device for the signed-in account.
+ */
+export async function promptPushPermissionAtGoodMoment(apiToken: string | null): Promise<void> {
+  if (!apiToken || !Device.isDevice) return;
+  try {
+    if ((await AsyncStorage.getItem(OPT_OUT_KEY).catch(() => null)) === '1') return;
+    const info = await getPushPermissionInfo();
+    if (info.status === 'granted') {
+      await writePushWanted(true);
+      await syncExpoPushToken(apiToken);
+      return;
+    }
+    if (info.status === 'unsupported') return;
+    if (info.status === 'denied' && !info.canAskAgain) return;
+    const res = await requestPushPermissionWithPrompt();
+    if (res.status === 'granted') {
+      await writePushWanted(true);
+      await syncExpoPushToken(apiToken);
+    }
+  } catch {
+    // prompt failures are non-fatal; Account toggle remains available
+  }
+}
+
+/** Remember the user chose "Open settings" so returning can auto-enable. */
+export async function markPushSettingsPending(): Promise<void> {
+  try {
+    await AsyncStorage.setItem(SETTINGS_PENDING_KEY, '1');
+  } catch {
+    // best-effort
   }
 }
 
 /**
- * Ask the OS for notification permission. Call ONLY from a user tap (the
- * system prompt is a one-time opportunity on Android 13+); when it has
- * already been denied the caller should open system settings instead.
+ * On returning to the app: if the user went to Settings to enable
+ * notifications and permission is now granted, mark push wanted and
+ * register this device immediately (no logout/login, no restart).
+ * Returns true when that happened.
  */
-export async function requestPushPermission(): Promise<'granted' | 'denied' | 'undetermined' | 'unsupported'> {
+export async function consumePushSettingsPending(apiToken: string | null): Promise<boolean> {
   try {
-    if (!Device.isDevice) return 'unsupported';
-    const { status } = await Notifications.requestPermissionsAsync();
-    if (status === 'granted') return 'granted';
-    if (status === 'denied') return 'denied';
-    return 'undetermined';
+    if ((await AsyncStorage.getItem(SETTINGS_PENDING_KEY).catch(() => null)) !== '1') return false;
+    const info = await getPushPermissionInfo();
+    if (info.status !== 'granted') return false;
+    await AsyncStorage.removeItem(SETTINGS_PENDING_KEY).catch(() => {});
+    await writePushWanted(true);
+    if (apiToken) await syncExpoPushToken(apiToken);
+    return true;
   } catch {
-    return 'unsupported';
+    return false;
+  }
+}
+
+/**
+ * Deep-link straight to ShopOn's own notification settings page
+ * (Android APP_NOTIFICATION_SETTINGS for com.shoponliv) — never the
+ * generic Settings > Apps > Permissions hunt. Falls back to the app-info
+ * page via Linking.openSettings() where the intent is unavailable.
+ */
+export async function openAppNotificationSettings(): Promise<boolean> {
+  try {
+    if (Platform.OS === 'android') {
+      try {
+        // Keep the package in sync with app.json android.package.
+        await ExpoLinking.sendIntent('android.settings.APP_NOTIFICATION_SETTINGS', [
+          { key: 'android.provider.extra.APP_PACKAGE', value: 'com.shoponliv' },
+        ]);
+        return true;
+      } catch {
+        // fall through to openSettings()
+      }
+    }
+    await Linking.openSettings();
+    return true;
+  } catch {
+    return false;
   }
 }
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Linking,
+  AppState,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,7 +19,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import PaymentMethods from '../../lib/PaymentMethods';
 import { BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness, type BuyerReadiness } from '../../lib/buyerSetup';
 import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
-import { fetchPushDeviceCount, pushPermissionStatus, readPushWanted, registerPushToken, requestPushPermission, sendTestPush, syncExpoPushToken, unregisterPushDevice, writePushWanted } from '../../lib/push';
+import { consumePushSettingsPending, fetchPushDeviceCount, getPushPermissionInfo, markPushSettingsPending, openAppNotificationSettings, pushPermissionStatus, readPushWanted, registerPushToken, requestPushPermissionWithPrompt, sendTestPush, syncExpoPushToken, unregisterPushDevice, writePushWanted } from '../../lib/push';
 import {
   FIREBASE_CONFIGURED,
   backendAccountExists,
@@ -124,28 +124,61 @@ export default function AccountScreen() {
     setPushBusy(true);
     setPushMsg('');
     try {
-      // Ask the OS while the user is tapping "Turn on" (Android 13+ prompt).
-      // Once the permission is denied, the system will not ask again, so
-      // offer the settings screen instead of silently doing nothing.
-      let perm = await pushPermissionStatus();
-      if (perm === 'undetermined') perm = await requestPushPermission();
-      if (perm === 'denied') {
+      // 1) Friendly in-app pre-sheet -> 2) Android Allow / Don't allow
+      // popup right here in the app. Settings is ONLY the last resort,
+      // when Android reports we can never ask again (canAskAgain=false) —
+      // never as the first step, and never via a generic Settings hunt:
+      // the button deep-links to ShopOn's own notification settings.
+      const blockedMsg =
+        'Notifications are blocked for ShopOn. Tap Open settings, turn on Notifications, then come back.';
+      const offerSettings = () => {
         setPushState('denied');
-        setPushMsg('Notifications are blocked in your device settings.');
-        Alert.alert(
-          'Turn on notifications',
-          'Allow notifications for ShopOn in your phone settings, then come back and tap the button again.',
-          [
-            { text: 'Not now', style: 'cancel' },
-            { text: 'Open settings', onPress: () => { void Linking.openSettings(); } },
-          ],
-        );
-        return;
-      }
-      if (perm === 'unsupported') {
+        setPushMsg(blockedMsg);
+        Alert.alert('Notifications are off', blockedMsg, [
+          { text: 'Not now', style: 'cancel' },
+          {
+            text: 'Open settings',
+            onPress: () => {
+              void markPushSettingsPending().then(() => openAppNotificationSettings());
+            },
+          },
+        ]);
+      };
+      let info = await getPushPermissionInfo();
+      if (info.status === 'unsupported') {
         setPushState('unsupported');
         return;
       }
+      if (info.status === 'denied' && !info.canAskAgain) {
+        offerSettings();
+        return;
+      }
+      if (info.status !== 'granted') {
+        const res = await requestPushPermissionWithPrompt({ force: true });
+        info = { status: res.status, canAskAgain: res.canAskAgain };
+        if (!res.sheetAccepted) {
+          // "Not now" on the pre-sheet: stay off, no system popup shown.
+          setPushState(res.status);
+          setPushMsg('Notifications stay off for now — you can turn them on any time from here.');
+          return;
+        }
+        if (info.status === 'denied') {
+          if (!info.canAskAgain) {
+            offerSettings();
+          } else {
+            // Denied once: Android can ask again later — keep it simple.
+            setPushState('denied');
+            setPushMsg('Notifications are off — tap Turn on notifications again any time.');
+          }
+          return;
+        }
+        if (info.status !== 'granted') {
+          setPushState(info.status);
+          setPushMsg('Notifications are still off — you can turn them on any time from here.');
+          return;
+        }
+      }
+      // Granted (already, or just allowed): register the token below.
       const r = await registerPushToken();
       if (r) {
         await writePushWanted(true);
@@ -233,6 +266,26 @@ export default function AccountScreen() {
     })();
   }, []);
 
+  // Returning from Settings (or background) while on this screen:
+  // re-check permission, consume any pending-settings intent (which
+  // registers the token), and refresh the device-count line — the
+  // "Push notifications: On (1 device)" line updates with no
+  // logout/login or app restart.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      void (async () => {
+        const t = await loadSession().then(({ token: tok }) => tok).catch(() => null);
+        if (t) await consumePushSettingsPending(t).catch(() => false);
+        setPushOptOut((await AsyncStorage.getItem('expo-push-optout').catch(() => null)) === '1');
+        setPushWanted(await readPushWanted());
+        setPushState(await pushPermissionStatus());
+        if (t) void fetchPushDeviceCount(t).then((n) => { if (n !== null) setPushDevices(n); });
+      })();
+    });
+    return () => sub.remove();
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       loadSession().then(async ({ user: u, token: t }) => {
@@ -243,6 +296,10 @@ export default function AccountScreen() {
           // Push state comes from device-local storage only — never gated
           // on the /auth/me network call (a slow backend must not flip
           // the toggle off after the app is reopened).
+          // Returned from Settings with permission granted? Consume the
+          // pending intent first (marks wanted + registers), then refresh
+          // the Account line below — no logout/login or restart needed.
+          await consumePushSettingsPending(t).catch(() => false);
           setPushOptOut((await AsyncStorage.getItem('expo-push-optout').catch(() => null)) === '1');
           setPushWanted(await readPushWanted());
           setPushState(await pushPermissionStatus());

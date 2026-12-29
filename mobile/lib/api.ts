@@ -364,7 +364,21 @@ export async function fetchMyFollowSellerIds(token: string | null): Promise<numb
 
 export async function followSeller(token: string | null, sellerId: number): Promise<void> {
   if (!token) return;
-  await apiJson(`/follows/${sellerId}`, { method: 'POST', token }).catch(() => {});
+  try {
+    await apiJson(`/follows/${sellerId}`, { method: 'POST', token });
+  } catch {
+    return;
+  }
+  // Good moment (and the only automatic one) to ask for push permission:
+  // the user just followed a seller, so "alert me when they go live" is
+  // exactly what they want. Dynamic import avoids a push.ts <-> api.ts
+  // cycle; failures are non-fatal (Account toggle remains available).
+  try {
+    const { promptPushPermissionAtGoodMoment } = await import('./push');
+    void promptPushPermissionAtGoodMoment(token);
+  } catch {
+    // push prompt unavailable in this runtime
+  }
 }
 
 export async function unfollowSeller(token: string | null, sellerId: number): Promise<void> {
