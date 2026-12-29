@@ -86,10 +86,11 @@ def login(payload: UserLogin, db: Session = Depends(get_db)):
 
 
 def _unique_google_username(db: Session, email: str, full_name: str) -> str:
-    """Derive a free username from the Google email/name for a new account."""
-    base = re.sub(r"[^a-z0-9_]", "_", (email.split("@")[0] or "").lower()).strip("_")[:60]
+    """Derive a free username from the display name first (bids/chat show
+    the username), falling back to the email local-part."""
+    base = re.sub(r"[^a-z0-9_]", "_", (full_name or "").lower()).strip("_")[:60]
     if not base:
-        base = re.sub(r"[^a-z0-9_]", "_", full_name.lower()).strip("_")[:60]
+        base = re.sub(r"[^a-z0-9_]", "_", (email.split("@")[0] or "").lower()).strip("_")[:60]
     if not base or len(base) < 3:
         base = "user"
     candidate = base
@@ -183,6 +184,7 @@ def google_login(payload: GoogleLogin, db: Session = Depends(get_db)):
     full_name = (
         str(claims.get("name") or "").strip()
         or f"{claims.get('given_name') or ''} {claims.get('family_name') or ''}".strip()
+        or email.split("@")[0]
     )
     user = _find_or_create_social_user(
         db,
@@ -232,7 +234,9 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
                 uid_column="google_sub",
                 uid=str(gclaims["sub"]),
                 email=str(gclaims["email"]).strip().lower(),
-                full_name=payload.full_name.strip() or str(gclaims.get("name") or "").strip(),
+                full_name=payload.full_name.strip()
+                or str(gclaims.get("name") or "").strip()
+                or str(gclaims.get("email") or "").split("@")[0],
                 role=payload.role,
                 conflict_detail="This email is linked to a different Google account",
                 country=payload.country,
@@ -256,7 +260,7 @@ def firebase_login(payload: FirebaseLogin, db: Session = Depends(get_db)):
         )
     firebase_uid = str(claims["sub"])
     email = str(claims.get("email") or "").strip().lower() or f"{firebase_uid}@firebase.local"
-    full_name = payload.full_name.strip() or str(claims.get("name") or "").strip()
+    full_name = payload.full_name.strip() or str(claims.get("name") or "").strip() or email.split("@")[0]
     user = _find_or_create_social_user(
         db,
         uid_column="firebase_uid",

@@ -254,7 +254,7 @@ def test_google_login_links_existing_email_account(client, monkeypatch):
 
 
 def test_google_login_username_collision_gets_suffix(client, monkeypatch):
-    register(client, "first@example.com", "guser", "buyer")
+    register(client, "first@example.com", "g_user", "buyer")
     _fake_google(monkeypatch, {
         "collide-token": {
             "sub": "google-sub-collide",
@@ -265,7 +265,9 @@ def test_google_login_username_collision_gets_suffix(client, monkeypatch):
     })
     r = client.post("/auth/google", json={"credential": "collide-token"})
     assert r.status_code == 200, r.text
-    assert r.json()["user"]["username"] == "guser_1"
+    # Username derives from the display name ("g_user"), so the collision
+    # with the pre-registered "g_user" gets the numeric suffix.
+    assert r.json()["user"]["username"] == "g_user_1"
 
 
 def test_google_login_rejects_bad_and_unverified(client, monkeypatch):
@@ -345,7 +347,8 @@ def test_firebase_login_creates_reuses_and_links(client, monkeypatch):
     body = r.json()
     assert body["user"]["email"] == "fred@example.com"
     assert body["user"]["role"] == "seller"
-    assert body["user"]["username"] == "fred"
+    assert body["user"]["username"] == "fred_firebase"
+    assert body["user"]["full_name"] == "Fred Firebase"
     first_id = body["user"]["id"]
     # Returned JWT works like any other login.
     me = client.get("/auth/me", headers=auth(body["access_token"]))
