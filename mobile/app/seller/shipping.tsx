@@ -9,11 +9,13 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C } from '../../lib/api';
 import { ShippingProfile, loadStore, saveStore, uid } from '../../lib/store';
 
 export default function ShippingProfilesScreen() {
+  const insets = useSafeAreaInsets();
   const [profiles, setProfiles] = useState<ShippingProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
@@ -72,7 +74,7 @@ export default function ShippingProfilesScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <Text style={styles.h}>Shipping profiles</Text>
       <Text style={styles.muted}>
         Saved on this device and offered when you create listings, so buyers see consistent delivery costs.

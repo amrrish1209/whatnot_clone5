@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, colorFor, emojiFor, money } from '../../lib/api';
 import { Listing, ScheduledShow, effectiveQty, listingPrice, loadStore } from '../../lib/store';
@@ -12,6 +13,7 @@ type Phase = 'idle' | 'pinned' | 'live' | 'ended';
 type SimChat = { user: string; text: string; sys?: boolean };
 
 export default function RehearsalScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ showId?: string }>();
   const showId = params.showId as string | undefined;
@@ -170,7 +172,7 @@ export default function RehearsalScreen() {
   ];
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <Text style={styles.h}>Rehearsal {show ? `· ${show.title}` : ''}</Text>
       <Text style={styles.muted}>Practice privately — simulated viewers join, nothing here is real or saved to the shop.</Text>
 

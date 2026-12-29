@@ -3,6 +3,7 @@ import { AppState, StyleSheet, Text, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as Notifications from 'expo-notifications';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { C, apiJson, loadSession } from '../lib/api';
 import { PUSH_CHANNEL_ID, addPushListeners, syncExpoPushToken } from '../lib/push';
@@ -142,10 +143,16 @@ export default function RootLayout() {
     };
   }, [router]);
 
-  if (booting) return <LaunchSplash />;
+  if (booting) {
+    return (
+      <SafeAreaProvider>
+        <LaunchSplash />
+      </SafeAreaProvider>
+    );
+  }
 
   return (
-    <>
+    <SafeAreaProvider>
       <StatusBar style="dark" />
       <Stack
         screenOptions={{
@@ -175,7 +182,7 @@ export default function RootLayout() {
         <Stack.Screen name="addresses/edit" options={{ headerShown: false }} />
         <Stack.Screen name="sell-menu" options={{ presentation: 'modal', headerShown: false, animation: 'slide_from_bottom' }} />
       </Stack>
-    </>
+    </SafeAreaProvider>
   );
 }
 

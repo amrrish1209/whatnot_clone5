@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 
 import { C, CATEGORIES, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
@@ -55,6 +56,7 @@ function nextDays(count: number): { iso: string; label: string }[] {
 }
 
 export default function ScheduleShowScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ preselectListingId?: string; fromAddToShow?: string }>();
   const preselectListingId = params.preselectListingId as string | undefined;
@@ -198,7 +200,7 @@ export default function ScheduleShowScreen() {
   const shows = [...(store?.shows ?? [])].sort((a, b) => a.dateTime.localeCompare(b.dateTime));
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <Text style={styles.h}>Schedule a show</Text>
 
       <Text style={styles.label}>Show title</Text>

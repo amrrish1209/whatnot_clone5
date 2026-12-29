@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, loadSession } from '../lib/api';
 import { ScheduledShow, loadStore, showBucket } from '../lib/store';
@@ -12,6 +13,7 @@ import { ScheduledShow, loadStore, showBucket } from '../lib/store';
  * Seller Hub / My Inventory.
  */
 export default function SellMenuScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [ready, setReady] = useState(false);
   const [isSeller, setIsSeller] = useState(false);
@@ -43,7 +45,7 @@ export default function SellMenuScreen() {
   return (
     <View style={styles.root}>
       <Pressable style={styles.overlay} onPress={close} accessibilityLabel="Close sell menu" />
-      <View style={styles.sheet}>
+      <View style={[styles.sheet, { paddingBottom: Math.max(22, insets.bottom + 16) }]}>
         <View style={styles.head}>
           <Text style={styles.title}>Sell</Text>
           <Pressable onPress={close} hitSlop={10} accessibilityLabel="Close sell menu">
@@ -125,7 +127,7 @@ const styles = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)' },
   sheet: {
     backgroundColor: '#ffffff', borderTopLeftRadius: 24, borderTopRightRadius: 24,
-    paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30,
+    paddingHorizontal: 18, paddingTop: 18, paddingBottom: 22,
   },
   head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
   title: { color: C.text, fontSize: 19, fontWeight: '800' },

@@ -36,6 +36,7 @@ import {
   sellerNameOf,
 } from '../../lib/api';
 import { categoryCover } from '../../lib/covers';
+import { TAB_BAR_BASE_HEIGHT } from './_layout';
 import { BuyerReadiness, BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness } from '../../lib/buyerSetup';
 import { comingLabel, isBuyerVisibleStatus } from '../../lib/buyerFeed';
 
@@ -167,7 +168,7 @@ export default function HomeScreen() {
       keyExtractor={(r) => String(r.stream.id)}
       numColumns={2}
       columnWrapperStyle={styles.row}
-      contentContainerStyle={[styles.list, { paddingTop: insets.top + 12 }]}
+      contentContainerStyle={[styles.list, { paddingTop: insets.top + 12, paddingBottom: TAB_BAR_BASE_HEIGHT + insets.bottom + 28 }]}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={C.pink} />}
       ListHeaderComponent={
         <View>

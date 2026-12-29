@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { apiJson, loadSession } from '../lib/api';
 
@@ -32,6 +33,7 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 export default function ReferralsScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [tab, setTab] = useState<(typeof TABS)[number]>('Referrals');
   const [data, setData] = useState<ReferralMe | null>(null);
@@ -105,7 +107,7 @@ export default function ReferralsScreen() {
   return (
     <ScrollView
       style={styles.root}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} tintColor="#ffe414" />}
     >
       <Text style={styles.pageTitle}>Earn Rewards &amp; Unlock Perks</Text>

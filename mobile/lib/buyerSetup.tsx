@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';import { useRouter, type Href } from 'expo-router';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, CreditCard, MapPin, X } from 'lucide-react-native';
 
 import { C, PaymentMethodRaw, apiJson, loadSession } from './api';
@@ -84,6 +86,7 @@ export function BuyerSetupSheet({
   onReady?: () => void;
 }) {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [celebrated, setCelebrated] = useState(false);
 
   useEffect(() => {
@@ -125,7 +128,7 @@ export function BuyerSetupSheet({
         <View />
       </Pressable>
       <View style={styles.sheetWrap} pointerEvents="box-none">
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(22, insets.bottom + 16) }]}>
           <View style={styles.grabber} />
           <View style={styles.head}>
             <Text style={styles.title}>Get ready to bid</Text>

@@ -1,11 +1,13 @@
 import { useCallback, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, money } from '../../lib/api';
 import { Listing, ScheduledShow, listingPrice, loadStore, saveStore } from '../../lib/store';
 
 export default function ShowSuccessScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ showId: string }>();
   const showId = params.showId as string;
@@ -54,7 +56,7 @@ export default function ShowSuccessScreen() {
     : '';
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <View style={styles.checkCircle}>
         <Text style={styles.checkText}>✓</Text>
       </View>
