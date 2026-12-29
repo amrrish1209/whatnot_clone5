@@ -25,6 +25,7 @@ import {
   unfollowSeller,
 } from '../../lib/api';
 import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
+import { comingLabel, isBuyerVisibleStatus } from '../../lib/buyerFeed';
 
 export default function ShopScreen() {
   const router = useRouter();
@@ -50,8 +51,10 @@ export default function ShopScreen() {
         setFollowing(ids.includes(sellerId));
       }
       const all = await apiJson<StreamRaw[]>('/streams');
+      // Seller's own shop keeps their full history; buyers see only
+      // live + scheduled/coming shows (never ended ones).
       const mine = all.filter((s) => s.seller_id === sellerId);
-      setStreams(mine);
+      setStreams(me && me.id === sellerId ? mine : mine.filter((s) => isBuyerVisibleStatus(s.status)));
       const perStream = await Promise.all(
         mine.map((s) =>
           apiJson<ProductRaw[]>(`/streams/${s.id}/products`).catch(() => [] as ProductRaw[]),
@@ -145,20 +148,42 @@ export default function ShopScreen() {
       {streams.length === 0 ? (
         <Text style={styles.muted}>No shows yet.</Text>
       ) : (
-        streams.map((s) => (
-          <Pressable key={s.id} style={styles.card} onPress={() => router.push(`/room/${s.id}` as Href)}>
-            <View style={[styles.thumb, { backgroundColor: colorFor(s.id) }]}>
-              <Text style={styles.thumbEmoji}>{emojiFor(s.category)}</Text>
-              <View style={[styles.pill, s.status !== 'live' && styles.pillOff]}>
-                <Text style={styles.pillText}>{s.status === 'live' ? '● LIVE' : s.status.toUpperCase()}</Text>
+        streams.map((s) => {
+          const live = s.status === 'live';
+          const coming = s.status === 'scheduled';
+          // Buyers never get ended cards here (filtered in load); the
+          // seller's own view may still list them with a muted badge.
+          return (
+            <Pressable
+              key={s.id}
+              style={styles.card}
+              onPress={() => {
+                if (live) router.push(`/room/${s.id}` as Href);
+              }}
+            >
+              <View style={[styles.thumb, { backgroundColor: colorFor(s.id) }]}>
+                <Text style={styles.thumbEmoji}>{emojiFor(s.category)}</Text>
+                {live ? (
+                  <View style={styles.pill}>
+                    <Text style={styles.pillText}>● LIVE</Text>
+                  </View>
+                ) : coming ? (
+                  <View style={styles.comingPill}>
+                    <Text style={styles.comingPillText}>{comingLabel(s)}</Text>
+                  </View>
+                ) : (
+                  <View style={[styles.pill, styles.pillOff]}>
+                    <Text style={styles.pillText}>{s.status.toUpperCase()}</Text>
+                  </View>
+                )}
               </View>
-            </View>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={styles.cardTitle} numberOfLines={2}>{s.title}</Text>
               <Text style={styles.muted}>{s.category || 'Collectibles'} · 👁 {s.viewer_count || 0}</Text>
             </View>
-          </Pressable>
-        ))
+            </Pressable>
+          );
+        })
       )}
 
       <Text style={styles.h2}>Buy It Now</Text>
@@ -212,6 +237,8 @@ const styles = StyleSheet.create({
   thumbEmoji: { fontSize: 34 },
   pill: { position: 'absolute', top: 6, left: 6, backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 },
   pillOff: { backgroundColor: '#555555' },
+  comingPill: { position: 'absolute', top: 6, left: 6, backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 },
+  comingPillText: { color: C.text, fontSize: 9, fontWeight: '800' },
   pillText: { color: '#fff', fontSize: 9, fontWeight: '800' },
   cardTitle: { color: C.text, fontWeight: '700', fontSize: 15 },
   prodThumb: { width: 64, height: 64, borderRadius: 12, backgroundColor: C.input },
