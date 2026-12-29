@@ -19,7 +19,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import PaymentMethods from '../../lib/PaymentMethods';
 import { BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness, type BuyerReadiness } from '../../lib/buyerSetup';
 import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
-import { fetchPushDeviceCount, pushPermissionStatus, readPushWanted, registerPushToken, requestPushPermission, syncExpoPushToken, writePushWanted } from '../../lib/push';
+import { fetchPushDeviceCount, pushPermissionStatus, readPushWanted, registerPushToken, requestPushPermission, sendTestPush, syncExpoPushToken, unregisterPushDevice, writePushWanted } from '../../lib/push';
 import {
   FIREBASE_CONFIGURED,
   backendAccountExists,
@@ -111,6 +111,7 @@ export default function AccountScreen() {
   const [pushState, setPushState] = useState<string>('');
   const [pushMsg, setPushMsg] = useState('');
   const [pushBusy, setPushBusy] = useState(false);
+  const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushOptOut, setPushOptOut] = useState(false);
   // Persisted ON/OFF choice (survives closing/reopening the app).
   const [pushWanted, setPushWanted] = useState(false);
@@ -184,6 +185,31 @@ export default function AccountScreen() {
       setPushMsg('Push notifications turned off on this device.');
     } finally {
       setPushBusy(false);
+    }
+  };
+
+  // Test push: proves the full outside-app path (phone token -> backend ->
+  // Expo/FCM -> this device) without needing a seller to go live.
+  const sendPushTest = async () => {
+    if (!token || pushTestBusy) return;
+    setPushTestBusy(true);
+    setPushMsg('');
+    try {
+      const r = await sendTestPush(token);
+      if (r.sent > 0) {
+        setPushMsg(
+          `Test sent to ${r.sent} device${r.sent === 1 ? '' : 's'} — close the app and check it arrives outside ShopOn.`,
+        );
+      } else if (r.devices > 0) {
+        setPushMsg('Your device is registered, but the test was not accepted — try turning notifications off and on again on this device.');
+      } else {
+        setPushMsg('No device is registered for push yet — tap “Turn on notifications” on this device first.');
+      }
+      void fetchPushDeviceCount(token).then((n) => { if (n !== null) setPushDevices(n); });
+    } catch {
+      setPushMsg('Could not send a test right now — check your connection and try again.');
+    } finally {
+      setPushTestBusy(false);
     }
   };
 
@@ -451,8 +477,14 @@ export default function AccountScreen() {
   };
 
   const logout = async () => {
+    // Unregister this device's push token FIRST (needs the live auth token)
+    // so the signed-out account stops sending go-live pushes to this phone.
+    // The user's push ON/OFF choice stays saved for their next sign-in.
+    await unregisterPushDevice(token).catch(() => {});
     await googleSignOutAll().catch(() => {});
     await clearSession();
+    setPushDevices(null);
+    setPushMsg('');
     setUser(null);
     setToken(null);
     setOpenKey(null);
@@ -603,9 +635,14 @@ export default function AccountScreen() {
           <Text style={styles.muted}>Notifications are blocked in your device settings — allow them for this app to turn alerts on.</Text>
         ) : null}
         {pushState === 'granted' && !pushOptOut && pushWanted ? (
-          <Pressable style={styles.primaryBtn} onPress={disablePush} disabled={pushBusy}>
-            <Text style={styles.primaryText}>{pushBusy ? 'Turning off…' : 'Turn off on this device'}</Text>
-          </Pressable>
+          <>
+            <Pressable style={styles.googleBtn} onPress={sendPushTest} disabled={pushTestBusy || pushBusy}>
+              <Text style={styles.googleBtnText}>{pushTestBusy ? 'Sending test…' : 'Send test notification'}</Text>
+            </Pressable>
+            <Pressable style={styles.primaryBtn} onPress={disablePush} disabled={pushBusy}>
+              <Text style={styles.primaryText}>{pushBusy ? 'Turning off…' : 'Turn off on this device'}</Text>
+            </Pressable>
+          </>
         ) : pushState !== 'unsupported' ? (
           <Pressable style={styles.primaryBtn} onPress={enablePush} disabled={pushBusy}>
             <Text style={styles.primaryText}>{pushBusy ? 'Turning on…' : 'Turn on notifications'}</Text>

@@ -8,6 +8,7 @@ service-account env vars are not set, sending is a no-op
 """
 
 import logging
+import threading
 import time
 
 import httpx
@@ -54,12 +55,125 @@ def _access_token() -> str:
     return _token_cache["value"]
 
 
+def _short(token: str) -> str:
+    """Log-safe token fingerprint: prefix + length only, never the token."""
+    t = token or ""
+    return f"{t[:10]}…(len={len(t)})" if t else "(empty)"
+
+
 def _is_expo_token(token: str) -> bool:
     return token.startswith("ExponentPushToken") or token.startswith("ExpoPushToken")
 
 
+def _fetch_expo_receipts(receipt_ids: list[str]) -> dict[str, dict]:
+    """Fetch Expo push receipts for ticket ids (after a short delay handled
+    by the caller). Returns {receipt_id: receipt}. Best-effort, never raises."""
+    clean = [r for r in receipt_ids if r]
+    if not clean:
+        return {}
+    try:
+        resp = httpx.post(
+            "https://exp.host/--/api/v2/push/getReceipts",
+            json={"ids": clean},
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            # Status only — never log response bodies (may echo tokens).
+            logger.warning("Expo receipts fetch failed (%s)", resp.status_code)
+            return {}
+        data = (resp.json() or {}).get("data") or {}
+        return {k: v for k, v in data.items() if isinstance(v, dict)}
+    except Exception:
+        logger.warning("Expo receipts fetch error", exc_info=True)
+        return {}
+
+
+def _open_db_session():
+    """DB session honouring dependency overrides (tests), like
+    notify_followers_live has always done."""
+    from app.database import get_db, get_session_factory
+    from app.main import app as _fastapi_app
+
+    override_db = _fastapi_app.dependency_overrides.get(get_db)
+    if override_db is not None:
+        produced = override_db()
+        return next(produced) if hasattr(produced, "__next__") else produced
+    factory_fn = _fastapi_app.dependency_overrides.get(get_session_factory, get_session_factory)
+    return factory_fn()()
+
+
+def _prune_dead_tokens_db(dead_tokens) -> None:
+    """Delete dead device tokens in a fresh session (delayed receipt path)."""
+    from sqlalchemy import delete
+
+    from app.models import PushToken
+
+    db = _open_db_session()
+    try:
+        db.execute(delete(PushToken).where(PushToken.token.in_(list(dead_tokens))))
+        db.commit()
+    finally:
+        db.close()
+
+
+def _process_receipts(receipt_ids, ticket_by_id, receipts):
+    """Log one line per receipt (short token fingerprint + status/error
+    code only). Returns (unresolved_ids, dead_tokens)."""
+    unresolved: list[str] = []
+    dead: list[str] = []
+    for rid in receipt_ids:
+        tok = ticket_by_id.get(rid, ("?", "?"))[0]
+        rc = receipts.get(rid)
+        if rc is None:
+            unresolved.append(rid)
+            logger.info("push receipt missing device=%s ticket=%s", _short(tok), rid[:18])
+            continue
+        rstatus = str(rc.get("status") or "")
+        rerr = str((rc.get("details") or {}).get("error") or rc.get("message") or "")
+        if rstatus == "ok":
+            logger.info("push receipt ok device=%s ticket=%s", _short(tok), rid[:18])
+        else:
+            logger.warning(
+                "push receipt error device=%s ticket=%s status=%s error=%s",
+                _short(tok), rid[:18], rstatus or "-", rerr or "-",
+            )
+            if rerr == "DeviceNotRegistered":
+                if tok not in dead:
+                    dead.append(tok)
+            else:
+                unresolved.append(rid)
+    return unresolved, dead
+
+
+def _schedule_receipt_recheck(receipt_ids, ticket_by_id) -> None:
+    """Receipts lag delivery: re-fetch unresolved ones after a short delay
+    on a daemon thread, log them, and prune DeviceNotRegistered tokens."""
+    try:
+        delay = int(getattr(settings, "PUSH_RECEIPT_DELAY_SECONDS", 60))
+    except Exception:
+        delay = 60
+    delay = max(delay, 0)
+    ids = list(receipt_ids)
+    mapping = dict(ticket_by_id)
+
+    def _run() -> None:
+        try:
+            if delay:
+                time.sleep(delay)
+            receipts = _fetch_expo_receipts(ids)
+            _unresolved, dead = _process_receipts(ids, mapping, receipts)
+            if dead:
+                _prune_dead_tokens_db(dead)
+        except Exception:
+            logger.warning("delayed Expo receipt recheck failed", exc_info=True)
+
+    threading.Thread(target=_run, daemon=True, name="expo-receipt-recheck").start()
+
+
 def _send_expo(tokens, title, body, data=None) -> tuple[int, list[str]]:
-    """Send via Expo's push service (no service-account key needed)."""
+    """Send via Expo's push service. Logs ticket + receipt proof per device
+    (short token fingerprint + ticket/receipt status/error code only)."""
     payload = [
         {
             "to": t,
@@ -80,7 +194,8 @@ def _send_expo(tokens, title, body, data=None) -> tuple[int, list[str]]:
             timeout=15,
         )
         if resp.status_code != 200:
-            logger.warning("Expo push send failed (%s): %s", resp.status_code, (resp.text or "")[:300])
+            # Status only — never log response bodies (may echo tokens).
+            logger.warning("Expo push send failed (%s)", resp.status_code)
             return 0, []
         tickets = resp.json().get("data") or []
     except Exception:
@@ -88,22 +203,47 @@ def _send_expo(tokens, title, body, data=None) -> tuple[int, list[str]]:
         return 0, []
     sent = 0
     dead: list[str] = []
+    receipt_ids: list[str] = []
+    ticket_by_id: dict[str, tuple[str, str]] = {}  # receipt_id -> (token, ticket status)
     for tok, ticket in zip(tokens, tickets):
-        if isinstance(ticket, dict) and ticket.get("status") == "ok":
+        if not isinstance(ticket, dict):
+            logger.warning("push ticket[%s]=malformed", _short(tok))
+            continue
+        status = str(ticket.get("status") or "")
+        tid = str(ticket.get("id") or "")
+        if status == "ok":
             sent += 1
-        elif isinstance(ticket, dict) and (ticket.get("details") or {}).get("error") == "DeviceNotRegistered":
-            dead.append(tok)
+            if tid:
+                receipt_ids.append(tid)
+                ticket_by_id[tid] = (tok, status)
+            logger.info("push ticket ok device=%s ticket=%s", _short(tok), tid[:18] or "-")
+        else:
+            err = str((ticket.get("details") or {}).get("error") or ticket.get("message") or "?")
+            logger.warning("push ticket error device=%s status=%s error=%s", _short(tok), status or "-", err)
+            if err == "DeviceNotRegistered":
+                dead.append(tok)
+    if receipt_ids:
+        receipts = _fetch_expo_receipts(receipt_ids)
+        unresolved, receipt_dead = _process_receipts(receipt_ids, ticket_by_id, receipts)
+        for tok in receipt_dead:
+            if tok not in dead:
+                dead.append(tok)
+        if unresolved:
+            # Not ready yet (or a non-DeviceNotRegistered error): recheck
+            # after a short delay instead of guessing the outcome.
+            _schedule_receipt_recheck(unresolved, ticket_by_id)
     return sent, dead
 
 
 def send_push_to_tokens(tokens, title, body, link="", data=None) -> dict:
     """Send one notification to each device token.
 
-    Web/Android tokens go via FCM HTTP v1; Expo Go/dev-build tokens
-    (ExponentPushToken...) go via Expo's push service. Returns
+    Expo tokens (ExponentPushToken...) go via Expo's push service (tickets +
+    receipts logged, DeviceNotRegistered pruned by the caller via "dead").
+    Other tokens go via FCM HTTP v1. Returns
     {"sent": n, "dead": [...], "configured": bool}. Never raises.
     """
-    tokens = [t for t in tokens if t]
+    tokens = list(dict.fromkeys(t for t in tokens if t))
     if not tokens:
         return {"sent": 0, "dead": [], "configured": settings.firebase_push_configured}
     expo_tokens = [t for t in tokens if _is_expo_token(t)]
@@ -151,35 +291,41 @@ def send_push_to_tokens(tokens, title, body, link="", data=None) -> dict:
             resp = httpx.post(url, json={"message": msg}, headers=headers, timeout=15)
             if resp.status_code == 200:
                 sent += 1
+                logger.info("push fcm ok device=%s channel=live", _short(dev))
             else:
                 err = resp.text or ""
                 if "UNREGISTERED" in err or ("INVALID_ARGUMENT" in err and "token" in err.lower()):
                     dead.append(dev)
-                logger.warning("FCM send failed (%s): %s", resp.status_code, err[:300])
+                # Status + fingerprint only — never log bodies or tokens.
+                logger.warning("push fcm failed device=%s status=%s", _short(dev), resp.status_code)
         except Exception:
             logger.warning("FCM send error", exc_info=True)
     return {"sent": sent, "dead": dead, "configured": True}
+
+
+def dedupe_user_push_tokens(db, user_id: int, keep_token: str) -> int:
+    """Keep only `keep_token` for this user; delete every other token row
+    (stale installs). Returns how many were removed. Caller commits."""
+    from sqlalchemy import delete, select
+
+    from app.models import PushToken
+
+    rows = db.scalars(select(PushToken).where(PushToken.user_id == user_id)).all()
+    stale = [r.token for r in rows if r.token != keep_token]
+    if stale:
+        db.execute(delete(PushToken).where(PushToken.token.in_(stale)))
+    return len(stale)
 
 
 def notify_followers_live(stream_id: int) -> None:
     """Background task: push 'seller is LIVE' to every follower's devices."""
     from sqlalchemy import delete, select
 
-    from app.database import get_db, get_session_factory
     from app.models import Follow, PushToken, Stream, User
 
     # Respect dependency overrides (tests override get_db / the session
     # factory, same pattern as the lifespan admin seeding in app/main.py).
-    from app.main import app as _fastapi_app
-
-    db = None
-    override_db = _fastapi_app.dependency_overrides.get(get_db)
-    if override_db is not None:
-        produced = override_db()
-        db = next(produced) if hasattr(produced, "__next__") else produced
-    if db is None:
-        factory_fn = _fastapi_app.dependency_overrides.get(get_session_factory, get_session_factory)
-        db = factory_fn()()
+    db = _open_db_session()
     try:
         stream = db.get(Stream, stream_id)
         if stream is None:
@@ -199,18 +345,25 @@ def notify_followers_live(stream_id: int) -> None:
                 data={"stream_id": stream.id, "seller_id": stream.seller_id},
             )
         db.commit()
-        tokens = db.scalars(
+        # Followers ONLY (join on Follow.seller_id) — never broadcast.
+        tokens = list(dict.fromkeys(db.scalars(
             select(PushToken.token)
             .join(Follow, Follow.follower_id == PushToken.user_id)
             .where(Follow.seller_id == stream.seller_id)
-        ).all()
+        ).all()))
         logger.info(
-            "notify_followers_live stream=%s seller=%s follower_devices=%d",
-            stream.id, stream.seller_id, len(tokens),
+            "notify_followers_live stream=%s seller=%s followers=%d follower_devices=%d channel=live",
+            stream.id, stream.seller_id, len(dict.fromkeys(follower_ids)), len(tokens),
         )
         if not tokens:
             return
         link = f"{settings.FRONTEND_URL.rstrip('/')}/?app=1&room=be-stream-{stream.id}"
+        # Log proof per device (short fingerprint only, never full tokens).
+        for t in tokens:
+            logger.info(
+                "push attempt stream=%s seller=%s device=%s channel=live",
+                stream.id, stream.seller_id, _short(t),
+            )
         result = send_push_to_tokens(
             tokens,
             f"{seller_name} is LIVE 🔴",
