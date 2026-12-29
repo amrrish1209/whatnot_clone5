@@ -1,11 +1,14 @@
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { TAB_BAR_BASE_HEIGHT } from './_layout';
 
 import { AUCTION_SECONDS, C, CATEGORIES, OrderRaw, StreamRaw, User, apiJson, clearSession, loadSession, money } from '../../lib/api';
 import { SellerStore, listingPrice, loadStore, saveStore, showBucket, uid } from '../../lib/store';
 
 export default function SellScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [title, setTitle] = useState('');
@@ -234,7 +237,7 @@ export default function SellScreen() {
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: TAB_BAR_BASE_HEIGHT + insets.bottom + 40 }]}>
       <Text style={styles.h}>Seller Hub</Text>
       <Text style={styles.muted}>
         Create a show, then pin each lot in the room to start its {AUCTION_SECONDS}-second auction.

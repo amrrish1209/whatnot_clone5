@@ -8,12 +8,14 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, loadSession } from '../../lib/api';
 import { goLiveShow } from '../../lib/golive';
 import { Listing, ScheduledShow, listingPrice, loadStore } from '../../lib/store';
 
 export default function PreLiveScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ showId: string }>();
   const [show, setShow] = useState<ScheduledShow | null>(null);
@@ -67,7 +69,7 @@ export default function PreLiveScreen() {
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <Text style={styles.h}>Pre-live check</Text>
       <Text style={styles.muted}>
         {show.title} Â· {show.category} Â· {show.visibility === 'public' ? 'Public' : 'Followers only'}

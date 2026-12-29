@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, Conversation, apiJson, loadSession } from '../lib/api';
 
@@ -18,6 +19,7 @@ function fmtWhen(iso: string): string {
 }
 
 export default function InboxScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [convos, setConvos] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,7 +69,7 @@ export default function InboxScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <Text style={styles.banner}>Messages from us, employees, or outside partners like postal carriers will never be sent here.</Text>
       {convos.length === 0 ? (
         <View style={styles.empty}>

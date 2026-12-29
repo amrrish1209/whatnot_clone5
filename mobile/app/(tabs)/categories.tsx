@@ -32,6 +32,7 @@ import {
   sellerNameOf,
 } from '../../lib/api';
 import { categoryCover } from '../../lib/covers';
+import { TAB_BAR_BASE_HEIGHT } from './_layout';
 import { comingLabel, isBuyerVisibleStatus } from '../../lib/buyerFeed';
 
 export default function CategoriesScreen() {
@@ -141,7 +142,7 @@ export default function CategoriesScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 16 }]} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
+    <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 16, paddingBottom: TAB_BAR_BASE_HEIGHT + insets.bottom + 40 }]} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
       {/* Same top row as Home: search + chat/bell/gift, no page title. */}
       <View style={styles.searchRow}>
         <View style={styles.searchBox}>

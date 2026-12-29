@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   C,
@@ -28,6 +29,7 @@ import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../
 import { comingLabel, isBuyerVisibleStatus } from '../../lib/buyerFeed';
 
 export default function ShopScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ sellerId: string; name?: string; username?: string }>();
   const sellerId = Number(params.sellerId);
@@ -124,7 +126,7 @@ export default function ShopScreen() {
   const isSelf = meId !== undefined && meId === sellerId;
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <View style={styles.head}>
         <View style={[styles.avatar, { backgroundColor: colorFor(sellerId) }]}>
           <Text style={styles.avatarText}>{name.slice(0, 1)}</Text>

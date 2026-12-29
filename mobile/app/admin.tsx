@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, User, apiJson, clearSession, loadSession } from '../lib/api';
 
@@ -29,6 +30,7 @@ type AdminUser = {
 };
 
 export default function AdminScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [me, setMe] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -154,7 +156,7 @@ export default function AdminScreen() {
   ];
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <Text style={styles.h}>Admin Console</Text>
       {err ? <Text style={styles.error}>{err}</Text> : null}
 
@@ -239,7 +241,7 @@ export default function AdminScreen() {
       <Modal visible={!!detail} transparent animationType="slide" onRequestClose={() => setDetail(null)}>
         <Pressable style={styles.overlay} onPress={() => setDetail(null)} />
         {detail ? (
-          <View style={styles.sheet}>
+          <View style={[styles.sheet, { paddingBottom: Math.max(22, insets.bottom + 16) }]}>
             <View style={styles.sheetHead}>
               <View style={[styles.avatar, { backgroundColor: C.text }]}>
                 <Text style={styles.avatarText}>{(detail.full_name || detail.username || '?').slice(0, 1)}</Text>
@@ -316,7 +318,7 @@ const styles = StyleSheet.create({
   signOut: { marginTop: 24, alignItems: 'center', paddingVertical: 12 },
   signOutText: { color: '#b91c1c', fontWeight: '800' },
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)' },
-  sheet: { backgroundColor: '#ffffff', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, maxHeight: '80%' },
+  sheet: { backgroundColor: '#ffffff', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 22, maxHeight: '80%' },
   sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
   sheetClose: { color: C.text, fontWeight: '800', fontSize: 14, backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, overflow: 'hidden' },
   detailGrid: { gap: 6, marginBottom: 16 },

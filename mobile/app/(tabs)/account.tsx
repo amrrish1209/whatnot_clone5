@@ -12,6 +12,8 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { TAB_BAR_BASE_HEIGHT } from './_layout';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import PaymentMethods from '../../lib/PaymentMethods';
@@ -67,6 +69,7 @@ function Row({
 }
 
 export default function AccountScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -465,7 +468,7 @@ export default function AccountScreen() {
 
   if (!user) {
     return (
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: TAB_BAR_BASE_HEIGHT + insets.bottom + 40 }]} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
         <Text style={styles.h}>Join ShopOn!</Text>
         <View style={styles.tabs}>
           <Pressable onPress={() => { setMode('signup'); setAuthError(''); setAuthNotice(''); }} style={[styles.tab, mode === 'signup' && styles.tabActive]}>
@@ -519,7 +522,7 @@ export default function AccountScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: TAB_BAR_BASE_HEIGHT + insets.bottom + 40 }]} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
       <View style={styles.acctHead}>
         <View style={styles.avatarLg}>
           <Text style={styles.avatarText}>{(fullName || user.full_name || 'U').slice(0, 1).toLowerCase()}</Text>

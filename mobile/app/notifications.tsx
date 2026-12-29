@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, NotificationRaw, apiJson, loadSession } from '../lib/api';
 
@@ -23,6 +24,7 @@ function fmtDate(iso: string) {
 }
 
 export default function NotificationsScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [items, setItems] = useState<NotificationRaw[]>([]);
   const [filter, setFilter] = useState<'all' | 'buyer' | 'important'>('all');
@@ -99,7 +101,7 @@ export default function NotificationsScreen() {
 
   return (
     <ScrollView
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} tintColor={C.pink} />}
     >
       <View style={styles.chips}>
