@@ -14,7 +14,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { C, CATEGORIES, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
+import { C, CATEGORIES, apiJson, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
 import { Listing, ListingFormat, MediaItem, ShippingProfile, loadStore, saveStore, uid } from '../../lib/store';
 
 const CONDITIONS = ['New', 'Used — like new', 'Used — good', 'As described'];
@@ -154,6 +154,31 @@ export default function CreateListingScreen() {
       }
       await saveStore(store);
       if (editId) {
+        // If this listing already became backend product(s), push the
+        // edited duration/sudden-death to them too (best-effort).
+        try {
+          const { token: tok } = await loadSession();
+          const updated = store.listings.find((x) => x.id === editId);
+          const ids = updated?.productIds?.length
+            ? updated.productIds
+            : updated?.productId
+              ? [updated.productId]
+              : [];
+          if (tok) {
+            for (const pid of ids) {
+              void apiJson(`/products/${pid}`, {
+                method: 'PATCH',
+                body: {
+                  duration_seconds: format === 'auction' ? duration : null,
+                  sudden_death: format === 'auction' ? suddenDeath : false,
+                },
+                token: tok,
+              }).catch(() => {});
+            }
+          }
+        } catch {
+          // backend sync is best-effort; local listing is saved
+        }
         router.back();
       } else {
         router.replace({ pathname: '/seller/listing-success', params: { listingId: listing.id } } as never);

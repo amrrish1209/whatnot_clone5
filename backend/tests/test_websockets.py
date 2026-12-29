@@ -325,9 +325,10 @@ def test_anti_sniping_extension_and_winner_at_expiry(client, accounts):
     assert len(mine) == 1 and float(mine[0]["amount"]) == 150
 
 
-def test_bid_does_not_extend_timer_by_default(client, accounts):
-    """A bid must not move the countdown unless the seller asked for an
-    anti-sniping extension (extension_seconds)."""
+def test_bid_extends_by_default_unless_seller_disables(client, accounts):
+    """Standard (non-sudden-death) rule: a bid inside the last 10s extends
+    the deadline by 5s by default. An explicit extension_seconds=0 at
+    start (the web app's default "Off") still disables it entirely."""
     stream, product = make_live_stream_and_product(client, accounts, start="100")
     seller_tok, _ = accounts["seller"]
     b1_tok, _buyer1 = accounts["buyer1"]
@@ -343,9 +344,28 @@ def test_bid_does_not_extend_timer_by_default(client, accounts):
         c1.send_json({"type": "place_bid", "product_id": pid, "amount": "120"})
         placed = recv(c1)
         assert placed["type"] == "bid:placed" and float(placed["amount"]) == 120
+        assert placed.get("extended")
+        delta = (datetime.fromisoformat(placed["ends_at"]) - started_ends).total_seconds()
+        assert 4.0 < delta < 5.6, f"default anti-sniping should add ~5s, moved {delta}s"
+        assert recv(sconn)["type"] == "bid:placed"
+
+    stream2, product2 = make_live_stream_and_product(client, accounts, start="100")
+    pid2 = product2["id"]
+    with ws(client, stream2["id"], seller_tok) as sconn, \
+         ws(client, stream2["id"], b1_tok) as c1:
+        recv(sconn); recv(c1)
+        sconn.send_json({"type": "pin_product", "product_id": pid2, "duration_seconds": 3,
+                         "extension_seconds": 0})
+        started = recv(c1)
+        assert started["type"] == "auction:started"
+        started_ends = datetime.fromisoformat(started["ends_at"])
+        recv(sconn)
+        c1.send_json({"type": "place_bid", "product_id": pid2, "amount": "120"})
+        placed = recv(c1)
+        assert placed["type"] == "bid:placed" and float(placed["amount"]) == 120
         assert not placed.get("extended")
         delta = (datetime.fromisoformat(placed["ends_at"]) - started_ends).total_seconds()
-        assert abs(delta) < 0.5, f"timer should not move on a bid, moved {delta}s"
+        assert abs(delta) < 0.5, f"explicit extension 0 must not move timer, moved {delta}s"
         assert recv(sconn)["type"] == "bid:placed"
 
 
@@ -862,4 +882,84 @@ def test_viewer_count_excludes_seller(client, accounts):
             hello_b = recv(buyer_conn)
             assert hello_b["viewer_count"] == 1
         assert recv_viewer_count(seller_conn) == 0
+
+
+def _recv_until(conn, mtype, product_id=None, max_frames=40):
+    """Receive frames (skipping viewer:count) until the wanted type/product."""
+    for _ in range(max_frames):
+        m = recv(conn)
+        if m.get("type") == mtype and (product_id is None or m.get("product_id") == product_id):
+            return m
+    raise AssertionError(f"did not receive {mtype} for product {product_id}")
+
+
+def test_sequential_roll_auto_starts_next_items(client, accounts):
+    """Server-authoritative durations + sequential roll over WS:
+    item1 (2s, extension off) sold -> item2 (3s, saved sudden-death)
+    auto-starts -> sold -> item3 (2s) auto-starts -> unsold at expiry ->
+    queue:finished. No seller taps between items."""
+    seller_tok, _seller = accounts["seller"]
+    b1_tok, buyer1 = accounts["buyer1"]
+    s = client.post("/streams", json={"title": "Seq Roll", "category": "Sneakers", "sequential": True},
+                    headers=auth(seller_tok))
+    assert s.status_code == 201, s.text
+    stream = s.json()
+    assert stream["sequential"] is True
+    r = client.patch(f"/streams/{stream['id']}/status", json={"status": "live"}, headers=auth(seller_tok))
+    assert r.status_code == 200, r.text
+    items = []
+    for i, (dur, sudden) in enumerate([(2, False), (3, True), (2, False)]):
+        p = client.post(
+            f"/streams/{stream['id']}/products",
+            json={"title": f"Seq Lot {i + 1}", "category": "Sneakers", "starting_price": "100",
+                  "duration_seconds": dur, "sudden_death": sudden, "queue_position": i},
+            headers=auth(seller_tok),
+        )
+        assert p.status_code == 201, p.text
+        body = p.json()
+        assert body["duration_seconds"] == dur and body["sudden_death"] is sudden
+        items.append(body)
+    p1, p2, p3 = (i["id"] for i in items)
+
+    with ws(client, stream["id"], seller_tok) as sconn, ws(client, stream["id"], b1_tok) as bconn:
+        recv(sconn); recv(bconn)
+        # Start item 1 with NO duration in the message: server uses its
+        # saved 2s. extension_seconds=0 keeps this deterministic (the
+        # default standard rule would extend on a late bid).
+        sconn.send_json({"type": "start_auction", "product_id": p1, "extension_seconds": 0})
+        started1 = _recv_until(bconn, "auction:started", p1)
+        assert 1.0 < started1["remaining_seconds"] <= 2.05
+        bconn.send_json({"type": "place_bid", "product_id": p1, "amount": "120"})
+        _recv_until(bconn, "bid:placed", p1)
+        ended1 = _recv_until(bconn, "auction:ended", p1)
+        assert ended1["status"] == "sold" and ended1["winner_id"] == buyer1["id"]
+        assert ended1["next_product_id"] == p2
+        started2 = _recv_until(bconn, "auction:started", p2)
+        assert 2.0 < started2["remaining_seconds"] <= 3.05
+        # Item 2's saved sudden-death flag drives the rolled auction.
+        assert started2["sudden_death"] is True and started2["mode"] == "sudden_death"
+        bconn.send_json({"type": "place_bid", "product_id": p2, "amount": "130"})
+        placed2 = _recv_until(bconn, "bid:placed", p2)
+        assert placed2["extended"] is False
+        assert placed2["ends_at"] == started2["ends_at"]  # sudden death: no extension
+        ended2 = _recv_until(bconn, "auction:ended", p2)
+        assert ended2["status"] == "sold" and ended2["next_product_id"] == p3
+        started3 = _recv_until(bconn, "auction:started", p3)
+        assert 1.0 < started3["remaining_seconds"] <= 2.05
+        # No bid on item 3: unsold at expiry, then the queue is finished.
+        ended3 = _recv_until(bconn, "auction:ended", p3)
+        assert ended3["status"] == "unsold" and ended3["winner_id"] is None
+        assert ended3["next_product_id"] is None
+        finished = _recv_until(bconn, "queue:finished")
+        assert finished["stream_id"] == stream["id"]
+
+    products = {p["id"]: p for p in client.get(f"/streams/{stream['id']}/products").json()}
+    assert products[p1]["status"] == "sold"
+    assert products[p2]["status"] == "sold"
+    assert products[p3]["status"] == "unsold"
+    orders = [o for o in client.get("/orders", headers=auth(b1_tok)).json()
+              if o["product_id"] in (p1, p2, p3)]
+    assert {o["product_id"] for o in orders} == {p1, p2}
+    amounts = {o["product_id"]: float(o["amount"]) for o in orders}
+    assert amounts[p1] == 120 and amounts[p2] == 130
 

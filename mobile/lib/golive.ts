@@ -16,9 +16,16 @@ import {
  * (the room polls products, so lots appear in the queue as they land).
  */
 export async function goLiveShow(token: string, show: ScheduledShow): Promise<number> {
+  const store = await loadStore();
+  // Sequential roll for the show: on when any auction listing in it is set
+  // to sequential lots. The seller can pause/resume it in the room switch.
+  const sequential = show.listingIds.some((lid) => {
+    const l = store.listings.find((x) => x.id === lid);
+    return !!l && l.format === 'auction' && l.sequentialLots !== false;
+  });
   const stream = await apiJson<{ id: number }>('/streams', {
     method: 'POST',
-    body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '' },
+    body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '', sequential },
     token,
   });
   await apiJson(`/streams/${stream.id}/status`, {
@@ -26,8 +33,6 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
     body: { status: 'live' },
     token,
   }).catch(() => {});
-
-  const store = await loadStore();
   const freshShow = store.shows.find((s) => s.id === show.id);
   if (freshShow) {
     freshShow.streamId = stream.id;
@@ -91,6 +96,13 @@ async function createOne(
         buy_now_price:
           listing.format === 'buy_now' ? String(Math.max(1, listingPrice(listing) || 1)) : null,
         listing_type: listing.format,
+        // Server-authoritative per-item auction length + sudden death:
+        // the backend sets auction_ends_at = now + duration_seconds.
+        duration_seconds:
+          listing.format === 'auction'
+            ? Math.max(1, Math.min(3600, Number(listing.auctionDuration) || 30))
+            : null,
+        sudden_death: listing.format === 'auction' ? !!listing.suddenDeath : false,
         stock: lot ? 1 : Math.max(1, effectiveQty(listing)),
         lot_number: lot?.n ?? null,
         lot_total: lot?.total ?? null,
@@ -113,7 +125,7 @@ async function createUnits(
     return p ? [p] : [];
   }
   const total = Math.min(100, effectiveQty(listing));
-  const results: Array<{ id: number } | null> = new Array(total).fill(null);
+  const results: ({ id: number } | null)[] = new Array(total).fill(null);
   for (let i = 0; i < total; i += 8) {
     const batch = await Promise.all(
       Array.from({ length: Math.min(8, total - i) }, (_, k) =>

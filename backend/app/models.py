@@ -167,6 +167,10 @@ class Stream(Base):
         Enum(StreamStatus), nullable=False, default=StreamStatus.SCHEDULED, index=True
     )
     viewer_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Sequential roll: when ON, closing an auction (expiry, manual close,
+    # Buy Now, skip) automatically starts the next queued auction item.
+    # OFF (default) keeps the next item queued until the seller starts it.
+    sequential: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Last seller heartbeat while live (mobile pings every ~25s). Null for
     # shows created before this column existed / never went live.
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -251,6 +255,12 @@ class Product(Base):
     auction_ends_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # This item's auction length in seconds, saved at listing time. When an
+    # auction starts the backend sets auction_ends_at = now + this value
+    # (a per-start override from the room is persisted back here). Default
+    # 30s matches the apps' previous fixed timer; old rows backfilled by
+    # migration also get 30.
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
     sudden_death: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
     )

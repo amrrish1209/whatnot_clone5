@@ -4,6 +4,9 @@ The same models/routes run on PostgreSQL in production (DATABASE_URL);
 SQLite here only makes the suite runnable without a local PG password.
 """
 
+import time
+from datetime import datetime, timezone
+
 import jwt
 import pytest
 from fastapi.testclient import TestClient
@@ -2171,3 +2174,190 @@ def test_photon_and_nominatim_result_mapping(monkeypatch):
     row = rows[0]
     assert row["line"] == "10 Downing Street" and row["city"] == "London"
     assert row["country"] == "United Kingdom" and row["title"] == "10 Downing Street"
+
+
+# ---------------------------------------------------------------------------
+# Server-authoritative auction duration + sequential roll (REST paths)
+# ---------------------------------------------------------------------------
+
+def _seq_stream(client, stok, sequential=False):
+    r = client.post("/streams", json={"title": "Seq REST", "category": "Watches"},
+                    headers=auth(stok))
+    assert r.status_code == 201, r.text
+    stream = r.json()
+    if sequential:
+        r = client.post(f"/streams/{stream['id']}/sequential",
+                        json={"sequential": True}, headers=auth(stok))
+        assert r.status_code == 200 and r.json()["sequential"] is True, r.text
+    r = client.patch(f"/streams/{stream['id']}/status", json={"status": "live"},
+                     headers=auth(stok))
+    assert r.status_code == 200, r.text
+    return stream
+
+
+def _seq_product(client, stok, stream_id, title, duration=30, sudden=False, pos=None):
+    body = {"title": title, "category": "Watches", "starting_price": "100",
+            "duration_seconds": duration, "sudden_death": sudden}
+    if pos is not None:
+        body["queue_position"] = pos
+    r = client.post(f"/streams/{stream_id}/products", json=body, headers=auth(stok))
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _products_by_id(client, stream_id):
+    return {p["id"]: p for p in client.get(f"/streams/{stream_id}/products").json()}
+
+
+def _parse_dt(iso):
+    dt = datetime.fromisoformat(iso)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _ends_delta(iso):
+    return (_parse_dt(iso) - datetime.now(timezone.utc)).total_seconds()
+
+
+def test_product_duration_saved_defaulted_and_patchable(client, accounts):
+    stok, _ = accounts["seller"]
+    stream = _seq_stream(client, stok, sequential=True)
+    saved = _seq_product(client, stok, stream["id"], "Timed", duration=10, sudden=True)
+    assert saved["duration_seconds"] == 10 and saved["sudden_death"] is True
+    default = client.post(
+        f"/streams/{stream['id']}/products",
+        json={"title": "Plain", "category": "Watches", "starting_price": "50"},
+        headers=auth(stok),
+    )
+    assert default.status_code == 201, default.text
+    assert default.json()["duration_seconds"] == 30  # sensible legacy default
+    assert default.json()["sudden_death"] is False
+
+    r = client.patch(f"/products/{saved['id']}", json={"duration_seconds": 15, "sudden_death": False},
+                     headers=auth(stok))
+    assert r.status_code == 200, r.text
+    assert r.json()["duration_seconds"] == 15 and r.json()["sudden_death"] is False
+    fetched = client.get(f"/products/{saved['id']}").json()
+    assert fetched["duration_seconds"] == 15
+
+
+def test_rest_sequential_roll_on_lazy_expiry_and_bid_after_end(client, accounts):
+    stok, _ = accounts["seller"]
+    btok, _buyer = accounts["buyer"]
+    stream = _seq_stream(client, stok, sequential=True)
+    p1 = _seq_product(client, stok, stream["id"], "One", duration=1, sudden=True, pos=0)
+    p2 = _seq_product(client, stok, stream["id"], "Two", duration=2, sudden=True, pos=1)
+
+    r = client.patch(f"/products/{p1['id']}/status", json={"status": "live"}, headers=auth(stok))
+    assert r.status_code == 200, r.text
+    assert r.json()["auction_ends_at"] is not None
+    assert 0 < _ends_delta(r.json()["auction_ends_at"]) <= 1.5  # now + saved 1s
+
+    r = client.post(f"/products/{p1['id']}/bids", json={"amount": "120"}, headers=auth(btok))
+    assert r.status_code == 201, r.text
+
+    time.sleep(1.3)
+    # Bid after the deadline: settled by lazy expiry and rejected, never accepted.
+    r = client.post(f"/products/{p1['id']}/bids", json={"amount": "150"}, headers=auth(btok))
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "Auction ended"
+
+    products = _products_by_id(client, stream["id"])
+    assert products[p1["id"]]["status"] == "sold"
+    assert float(products[p1["id"]]["current_price"]) == 120  # late bid not accepted
+    # Sequential roll started item 2 with ITS saved 2s.
+    assert products[p2["id"]]["status"] == "live"
+    assert products[p2["id"]]["auction_ends_at"] is not None
+    assert 0 < _ends_delta(products[p2["id"]]["auction_ends_at"]) <= 2.5
+    orders = [o for o in client.get("/orders", headers=auth(btok)).json()
+              if o["product_id"] == p1["id"]]
+    assert len(orders) == 1 and float(orders[0]["amount"]) == 120
+
+
+def test_rest_manual_close_rolls_and_end_show_stops_everything(client, accounts):
+    stok, _ = accounts["seller"]
+    btok, _buyer = accounts["buyer"]
+    stream = _seq_stream(client, stok, sequential=True)
+    p1 = _seq_product(client, stok, stream["id"], "One", duration=30, pos=0)
+    p2 = _seq_product(client, stok, stream["id"], "Two", duration=30, pos=1)
+    p3 = _seq_product(client, stok, stream["id"], "Three", duration=30, pos=2)
+
+    assert client.patch(f"/products/{p1['id']}/status", json={"status": "live"},
+                        headers=auth(stok)).status_code == 200
+    assert client.post(f"/products/{p1['id']}/bids", json={"amount": "120"},
+                       headers=auth(btok)).status_code == 201
+
+    r = client.post(f"/products/{p1['id']}/close", headers=auth(stok))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["product"]["status"] == "sold" and body["order"] is not None
+    assert body["next_product"] is not None and body["next_product"]["id"] == p2["id"]
+    assert body["next_product"]["status"] == "live"
+    assert body["next_product"]["auction_ends_at"] is not None
+
+    assert client.post(f"/products/{p2['id']}/bids", json={"amount": "130"},
+                       headers=auth(btok)).status_code == 201
+    r = client.patch(f"/streams/{stream['id']}/status", json={"status": "ended"},
+                     headers=auth(stok))
+    assert r.status_code == 200, r.text
+
+    products = _products_by_id(client, stream["id"])
+    assert products[p2["id"]]["status"] == "sold"  # settled by End Show
+    assert products[p3["id"]]["status"] == "queued"  # never auto-started
+    assert all(p["status"] != "live" for p in products.values())
+
+
+def test_sequential_off_does_not_roll(client, accounts):
+    stok, _ = accounts["seller"]
+    btok, _buyer = accounts["buyer"]
+    stream = _seq_stream(client, stok, sequential=False)
+    p1 = _seq_product(client, stok, stream["id"], "One", duration=1, sudden=True, pos=0)
+    p2 = _seq_product(client, stok, stream["id"], "Two", duration=30, pos=1)
+    assert client.patch(f"/products/{p1['id']}/status", json={"status": "live"},
+                        headers=auth(stok)).status_code == 200
+    assert client.post(f"/products/{p1['id']}/bids", json={"amount": "120"},
+                       headers=auth(btok)).status_code == 201
+    time.sleep(1.3)
+    products = _products_by_id(client, stream["id"])  # lazy expiry settles item 1
+    assert products[p1["id"]]["status"] == "sold"
+    assert products[p2["id"]]["status"] == "queued"  # no roll when OFF
+
+
+def test_skip_live_item_rolls_to_next(client, accounts):
+    stok, _ = accounts["seller"]
+    stream = _seq_stream(client, stok, sequential=True)
+    p1 = _seq_product(client, stok, stream["id"], "One", duration=30, pos=0)
+    p2 = _seq_product(client, stok, stream["id"], "Two", duration=30, pos=1)
+    assert client.patch(f"/products/{p1['id']}/status", json={"status": "live"},
+                        headers=auth(stok)).status_code == 200
+    r = client.post(f"/products/{p1['id']}/skip", headers=auth(stok))
+    assert r.status_code == 200, r.text
+    assert r.json()["product"]["status"] == "cancelled"
+    assert r.json()["order"] is None
+    assert r.json()["next_product"]["id"] == p2["id"]
+    products = _products_by_id(client, stream["id"])
+    assert products[p1["id"]]["status"] == "cancelled"
+    assert products[p2["id"]]["status"] == "live"
+
+
+def test_rest_anti_sniping_extends_unless_sudden_death(client, accounts):
+    stok, _ = accounts["seller"]
+    btok, _buyer = accounts["buyer"]
+    stream = _seq_stream(client, stok, sequential=False)
+    std = _seq_product(client, stok, stream["id"], "Std", duration=3, sudden=False, pos=0)
+    sd = _seq_product(client, stok, stream["id"], "SD", duration=3, sudden=True, pos=1)
+
+    r = client.patch(f"/products/{std['id']}/status", json={"status": "live"}, headers=auth(stok))
+    ends1 = r.json()["auction_ends_at"]
+    assert client.post(f"/products/{std['id']}/bids", json={"amount": "120"},
+                       headers=auth(btok)).status_code == 201
+    ends2 = client.get(f"/products/{std['id']}").json()["auction_ends_at"]
+    delta = (_parse_dt(ends2) - _parse_dt(ends1)).total_seconds()
+    assert 4.0 < delta < 5.6  # standard mode: +5s extension on a late bid
+
+    r = client.patch(f"/products/{sd['id']}/status", json={"status": "live"}, headers=auth(stok))
+    ends3 = r.json()["auction_ends_at"]
+    assert client.post(f"/products/{sd['id']}/bids", json={"amount": "120"},
+                       headers=auth(btok)).status_code == 201
+    ends4 = client.get(f"/products/{sd['id']}").json()["auction_ends_at"]
+    delta = (_parse_dt(ends4) - _parse_dt(ends3)).total_seconds()
+    assert abs(delta) < 0.5  # sudden death: ends exactly at the deadline
