@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TAB_BAR_BASE_HEIGHT } from './_layout';
 
 import { AUCTION_SECONDS, C, CATEGORIES, OrderRaw, StreamRaw, User, apiJson, clearSession, loadSession, money } from '../../lib/api';
+import { DropdownField } from '../../lib/DropdownField';
 import { SellerStore, listingPrice, loadStore, saveStore, showBucket, uid } from '../../lib/store';
 
 export default function SellScreen() {
@@ -351,14 +352,12 @@ export default function SellScreen() {
       <View style={styles.card}>
         <Text style={styles.label}>Show title</Text>
         <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="Friday night grails" placeholderTextColor={C.muted} />
-        <Text style={styles.label}>Category</Text>
-        <View style={styles.chips}>
-          {CATEGORIES.filter((c) => c !== 'All').map((c) => (
-            <Pressable key={c} onPress={() => setCategory(c)} style={[styles.chip, category === c && styles.chipActive]}>
-              <Text style={[styles.chipText, category === c && styles.chipTextActive]}>{c}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <DropdownField
+          label="Category"
+          value={category}
+          options={CATEGORIES.filter((c) => c !== 'All')}
+          onChange={setCategory}
+        />
         <Text style={styles.label}>First lot title</Text>
         <TextInput style={styles.input} value={lotTitle} onChangeText={setLotTitle} placeholder="What are you selling first?" placeholderTextColor={C.muted} />
         <Text style={styles.label}>Starting price (£)</Text>
