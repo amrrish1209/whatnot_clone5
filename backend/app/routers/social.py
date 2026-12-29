@@ -1,10 +1,12 @@
-"""Follows + Web Push device tokens (FCM) for go-live notifications.
+"""Follows + Expo push device tokens for go-live notifications.
 
 POST   /follows/{seller_id}   follow a seller (auth, idempotent)
 DELETE /follows/{seller_id}   unfollow a seller (auth)
 GET    /follows               sellers I follow (auth)
-POST   /push/tokens           register this device's FCM token (auth)
-DELETE /push/tokens           unregister a device token (auth)
+POST   /push/tokens           register this device's token (auth, dedupes
+                              the account to this one current device)
+DELETE /push/tokens           unregister a device token (auth; logout)
+POST   /push/test             send a test push to my devices only (auth)
 GET    /push/status           {configured, registered_devices} (auth)
 """
 
@@ -12,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app import push as pushmod
 from app.config import settings
 from app.database import get_db
 from app.models import Follow, PushToken, Role, User, utcnow
@@ -92,8 +95,20 @@ def register_push_token(
         existing.user_id = current_user.id
         existing.platform = payload.platform or "web"
         existing.updated_at = utcnow()
+    # One current device per account: a fresh registration replaces every
+    # older token left behind by previous installs on this account, so the
+    # Account screen shows a single registered device (never the phone's
+    # current token — that one is `keep_token`).
+    pushmod.dedupe_user_push_tokens(db, current_user.id, token)
     db.commit()
-    return {"registered": True, "push_configured": settings.firebase_push_configured}
+    count = db.scalar(
+        select(func.count(PushToken.id)).where(PushToken.user_id == current_user.id)
+    ) or 0
+    return {
+        "registered": True,
+        "push_configured": settings.firebase_push_configured,
+        "registered_devices": count,
+    }
 
 
 @router.delete("/push/tokens")
@@ -110,6 +125,41 @@ def remove_push_token(
     )
     db.commit()
     return {"removed": True}
+
+
+@router.post("/push/test")
+def test_push(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Send a test 'seller is LIVE'-style push to THIS account's devices
+    only (Account > Live notifications > Send test notification). Returns a
+    token-free summary {sent, devices, configured}; dead tokens are pruned.
+    """
+    tokens = list(dict.fromkeys(db.scalars(
+        select(PushToken.token).where(PushToken.user_id == current_user.id)
+    ).all()))
+    if not tokens:
+        return {
+            "sent": 0,
+            "devices": 0,
+            "configured": settings.firebase_push_configured,
+            "message": "No device is registered for push on this account yet.",
+        }
+    result = pushmod.send_push_to_tokens(
+        tokens,
+        "ShopOn test notification 🔴",
+        "Push is working — alerts for sellers you follow going live will arrive like this.",
+        data={"type": "test"},
+    )
+    if result["dead"]:
+        db.execute(delete(PushToken).where(PushToken.token.in_(result["dead"])))
+        db.commit()
+    return {
+        "sent": result["sent"],
+        "devices": len(tokens),
+        "configured": result["configured"],
+    }
 
 
 @router.get("/push/status")

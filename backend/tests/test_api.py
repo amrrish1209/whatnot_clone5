@@ -600,6 +600,94 @@ def test_expo_push_tokens_routed_via_expo_service(monkeypatch):
     assert result == {"sent": 1, "dead": ["ExpoPushToken[def]"], "configured": True}
 
 
+def test_expo_receipt_device_not_registered_is_pruned(monkeypatch):
+    import app.push as pushmod
+
+    calls = []
+
+    class Resp:
+        status_code = 200
+        text = "{}"
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, json=None, headers=None, timeout=None, data=None):
+        calls.append({"url": url, "json": json})
+        if url.endswith("/push/getReceipts"):
+            return Resp({"data": {"receipt-1": {"status": "error", "details": {"error": "DeviceNotRegistered"}}}})
+        return Resp({"data": [{"status": "ok", "id": "receipt-1"}]})
+
+    monkeypatch.setattr(pushmod.httpx, "post", fake_post)
+    monkeypatch.setattr(pushmod, "_schedule_receipt_recheck", lambda ids, by_id: None)
+    result = pushmod.send_push_to_tokens(
+        ["ExponentPushToken[abc]"], "T", "B", data={"stream_id": 7}
+    )
+    assert result["sent"] == 1
+    assert result["dead"] == ["ExponentPushToken[abc]"]
+    assert calls[0]["url"].endswith("/push/send")
+    # Payload channel + priority must match the app's "live" channel.
+    assert calls[0]["json"][0]["channelId"] == "live"
+    assert calls[0]["json"][0]["priority"] == "high"
+    assert calls[1]["url"].endswith("/push/getReceipts")
+    assert calls[1]["json"] == {"ids": ["receipt-1"]}
+
+
+def test_push_token_register_dedupes_to_latest_only(client):
+    btok, _buyer = register(client, "dedupe.buyer@example.com", "dedupebuyer", "buyer")
+    assert client.post("/push/tokens", json={"token": "install-1"}, headers=auth(btok)).status_code == 201
+    assert client.post("/push/tokens", json={"token": "install-2"}, headers=auth(btok)).status_code == 201
+    assert client.get("/push/status", headers=auth(btok)).json()["registered_devices"] == 1
+    # Re-registering an older install makes IT the current device again.
+    assert client.post("/push/tokens", json={"token": "install-1"}, headers=auth(btok)).status_code == 201
+    assert client.get("/push/status", headers=auth(btok)).json()["registered_devices"] == 1
+    # Logout-style unregister removes the current device entirely.
+    assert client.request("DELETE", "/push/tokens", json={"token": "install-1"}, headers=auth(btok)).status_code == 200
+    assert client.get("/push/status", headers=auth(btok)).json()["registered_devices"] == 0
+
+
+def test_push_test_endpoint_sends_to_current_user_only(client, monkeypatch):
+    import app.push as pushmod
+
+    btok, _buyer = register(client, "testpush.buyer@example.com", "testpushbuyer", "buyer")
+    otok, _other = register(client, "testpush.other@example.com", "testpushother", "buyer")
+    assert client.post("/push/tokens", json={"token": "ExponentPushToken[mine]"}, headers=auth(btok)).status_code == 201
+    assert client.post("/push/tokens", json={"token": "ExponentPushToken[theirs]"}, headers=auth(otok)).status_code == 201
+
+    calls = []
+
+    def fake_send(tokens, title, body, link="", data=None):
+        calls.append({"tokens": list(tokens), "title": title, "body": body, "data": data})
+        return {"sent": len(tokens), "dead": [], "configured": True}
+
+    monkeypatch.setattr(pushmod, "send_push_to_tokens", fake_send)
+
+    # Unauthenticated cannot trigger a test push.
+    assert client.post("/push/test").status_code == 401
+
+    r = client.post("/push/test", headers=auth(btok))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"sent": 1, "devices": 1, "configured": True}
+    assert calls == [
+        {
+            "tokens": ["ExponentPushToken[mine]"],
+            "title": "ShopOn test notification 🔴",
+            "body": "Push is working — alerts for sellers you follow going live will arrive like this.",
+            "data": {"type": "test"},
+        }
+    ]
+
+    # An account with no registered device gets a friendly zero summary.
+    ntok, _nodev = register(client, "testpush.nodev@example.com", "testpushnodev", "buyer")
+    r = client.post("/push/test", headers=auth(ntok))
+    assert r.status_code == 200
+    assert r.json()["sent"] == 0 and r.json()["devices"] == 0
+    assert len(calls) == 1
+
+
 def test_fcm_payload_high_priority_default_channel(monkeypatch):
     import app.push as pushmod
 

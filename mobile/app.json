@@ -47,7 +47,13 @@
     "plugins": [
       "expo-router",
       "expo-video",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "color": "#FFE406",
+          "defaultChannel": "live"
+        }
+      ],
       "expo-image-picker",
       "@react-native-google-signin/google-signin",
       "@react-native-firebase/app"

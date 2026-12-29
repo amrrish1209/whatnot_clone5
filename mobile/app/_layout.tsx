@@ -5,8 +5,8 @@ import { StatusBar } from 'expo-status-bar';
 import * as Notifications from 'expo-notifications';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { C, apiJson, loadSession } from '../lib/api';
-import { PUSH_CHANNEL_ID, addPushListeners, syncExpoPushToken } from '../lib/push';
+import { C, loadSession } from '../lib/api';
+import { addPushListeners, syncExpoPushToken } from '../lib/push';
 
 // Scattered "products" + doodles for the launch screen (our own emoji set).
 const LAUNCH_EMOJI: { e: string; top: string; left?: string; right?: string; size: number; rot: string }[] = [

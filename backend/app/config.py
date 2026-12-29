@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # follow/token APIs still work, but no pushes are sent.
     FIREBASE_SERVICE_ACCOUNT_EMAIL: str = ""
     FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: str = ""
+    # Seconds to wait before re-checking Expo push receipts that were not
+    # ready on the immediate fetch (receipts lag delivery). 0 disables the
+    # delayed recheck. Never log tokens — receipts log short prefixes only.
+    PUSH_RECEIPT_DELAY_SECONDS: int = 60
     # Public origin used to build notification tap-through links.
     # TODO: set to the real ShopOn domain when one exists (e.g. https://shopon.app).
     FRONTEND_URL: str = "https://shopon.app"

@@ -41,21 +41,29 @@ try {
 
 // High-importance "live" channel matching the backend payload's channelId,
 // so go-live alerts appear (heads-up) even when the app is closed. Created
-// at module load (app start) on Android.
-if (Platform.OS === 'android') {
+// at module load (app start) on Android, and again before every token
+// registration so a cold start can never race channel creation.
+// NOTE: Android never changes a channel the user has modified in system
+// settings — if alerts seem muted, check Settings > Apps > ShopOn >
+// Notifications > Live shows on the phone itself.
+export async function ensurePushChannel(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
   try {
-    Notifications.setNotificationChannelAsync(PUSH_CHANNEL_ID, {
+    await Notifications.setNotificationChannelAsync(PUSH_CHANNEL_ID, {
       name: PUSH_CHANNEL_NAME,
       description: 'Seller-you-follow-is-live alerts',
+      // eslint-disable-next-line import/namespace -- runtime export exists; SDK types don't surface it to the namespace checker
       importance: Notifications.AndroidImportance.HIGH,
       sound: 'default',
       vibrationPattern: [0, 250, 250, 250],
       lightColor: '#FFE406',
-    }).catch(() => {});
+    });
+    return true;
   } catch {
-    // channel API unavailable in this runtime — non-fatal
+    return false;
   }
 }
+void ensurePushChannel();
 
 const OPT_OUT_KEY = 'expo-push-optout';
 const INTENT_KEY = 'expo-push-enabled';
@@ -131,6 +139,7 @@ export async function requestPushPermission(): Promise<'granted' | 'denied' | 'u
 export async function registerExpoTokenInternal(): Promise<string | null> {
   try {
     if (!Device.isDevice) return null;
+    await ensurePushChannel();
     const existing = await Notifications.getPermissionsAsync();
     let status = existing.status;
     if (status !== 'granted') {
@@ -199,6 +208,38 @@ export async function syncExpoPushToken(apiToken: string | null): Promise<boolea
   }
 }
 
+/**
+ * Unregister THIS device's token from the backend (called on sign-out,
+ * BEFORE the session is cleared, while the auth token still works).
+ * Deliberately keeps the persisted push ON/OFF choice: signing back in
+ * re-registers the same device via syncExpoPushToken. Never throws.
+ */
+export async function unregisterPushDevice(apiToken: string | null): Promise<boolean> {
+  try {
+    const t = await AsyncStorage.getItem(TOKEN_KEY).catch(() => null);
+    if (t && apiToken) {
+      await apiJson('/push/tokens', { method: 'DELETE', body: { token: t }, token: apiToken }).catch(() => {});
+    }
+    await AsyncStorage.removeItem(TOKEN_KEY).catch(() => {});
+    await AsyncStorage.removeItem(TOKEN_USER_KEY).catch(() => {});
+    return !!t;
+  } catch {
+    return false;
+  }
+}
+
+export interface PushTestResult {
+  sent: number;
+  devices: number;
+  configured: boolean;
+  message?: string;
+}
+
+/** Ask the backend to push a test notification to this account's devices. */
+export async function sendTestPush(apiToken: string): Promise<PushTestResult> {
+  return apiJson<PushTestResult>('/push/test', { method: 'POST', token: apiToken });
+}
+
 /** Friendly permission prompt state after following a seller (in-app only). */
 export async function pushPromptState(): Promise<'granted' | 'denied' | 'undetermined' | 'unsupported'> {
   return pushPermissionStatus();
@@ -231,7 +272,6 @@ export function addPushListeners(handlers: {
   // Expo token rotation: re-register the fresh token with the backend.
   try {
     subs.push(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       Notifications.addPushTokenListener(async (token: any) => {
         try { await AsyncStorage.setItem(TOKEN_KEY, String(token?.data ?? token ?? '')); } catch { /* ignore */ }
         handlers.onTokenRefresh?.(String(token?.data ?? token ?? ''));
