@@ -456,6 +456,17 @@ export default function AccountScreen() {
     setUser(null);
     setToken(null);
     setOpenKey(null);
+    // Clear the login/signup form so typed credentials never linger for the
+    // next person on this device.
+    setEmail('');
+    setPassword('');
+    setName('');
+    setRole('buyer');
+    setAgeOk(false);
+    setReferralCode('');
+    setMode('signup');
+    setAuthError('');
+    setAuthNotice('');
   };
 
   if (loading) {
