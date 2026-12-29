@@ -1,8 +1,12 @@
 import { Tabs, useRouter } from 'expo-router';
 import { Alert, Text, View } from 'react-native';
 import { Bell, House, LayoutGrid, Plus, User } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, loadSession } from '../../lib/api';
+
+/** Base tab-bar content height (icons + labels); bottom inset is added on top. */
+export const TAB_BAR_BASE_HEIGHT = 58;
 
 function icon(Icon: typeof House) {
   return function TabIcon({ color, size, focused }: any) {
@@ -39,10 +43,18 @@ function sellIcon({ size }: any) {
 
 export default function TabsLayout() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   return (
     <Tabs
       screenOptions={{
-        tabBarStyle: { backgroundColor: C.card, borderTopColor: C.border },
+        tabBarStyle: {
+          backgroundColor: C.card,
+          borderTopColor: C.border,
+          // Edge-to-edge: sit fully above the phone button bar in 3-button
+          // mode, with no fixed guess. Height grows by the real inset.
+          height: TAB_BAR_BASE_HEIGHT + insets.bottom,
+          paddingBottom: insets.bottom,
+        },
         tabBarActiveTintColor: C.text,
         tabBarInactiveTintColor: C.muted,
         headerStyle: { backgroundColor: C.card },

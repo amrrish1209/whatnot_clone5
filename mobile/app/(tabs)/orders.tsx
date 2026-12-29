@@ -1,6 +1,8 @@
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { TAB_BAR_BASE_HEIGHT } from './_layout';
 
 import PaymentMethods from '../../lib/PaymentMethods';
 import { C, OrderRaw, User, apiJson, loadSession, money } from '../../lib/api';
@@ -15,6 +17,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export default function OrdersScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -85,7 +88,7 @@ export default function OrdersScreen() {
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: TAB_BAR_BASE_HEIGHT + insets.bottom + 40 }]}>
       <Text style={styles.h}>My Orders</Text>
       <Text style={styles.muted}>
         {user.role === 'seller'

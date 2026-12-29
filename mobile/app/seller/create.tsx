@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, CATEGORIES, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
 import { Listing, ListingFormat, MediaItem, ShippingProfile, loadStore, saveStore, uid } from '../../lib/store';
@@ -20,6 +21,7 @@ const CONDITIONS = ['New', 'Used — like new', 'Used — good', 'As described']
 const DURATIONS = [10, 15, 30, 60];
 
 export default function CreateListingScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ editId?: string }>();
   const editId = params.editId as string | undefined;
@@ -164,7 +166,7 @@ export default function CreateListingScreen() {
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <Text style={styles.h}>{editId ? 'Edit listing' : 'Create listing'}</Text>
 
       <Text style={styles.label}>Photos</Text>

@@ -1,11 +1,13 @@
 import { useCallback, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C } from '../../lib/api';
 import { Listing, listingPrice, loadStore } from '../../lib/store';
 
 export default function ListingSuccessScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ listingId: string }>();
   const listingId = params.listingId as string;
@@ -26,7 +28,7 @@ export default function ListingSuccessScreen() {
   const priceLabel = listing?.format === 'giveaway' ? 'Free entry' : `£${listingPrice(listing ?? ({} as Listing)) || 0}`;
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <View style={styles.checkCircle}>
         <Text style={styles.checkText}>✓</Text>
       </View>

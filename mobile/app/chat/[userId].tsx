@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, DmMsg, apiJson, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
 
@@ -21,6 +22,7 @@ export default function ChatScreen() {
   const otherId = Number(params.userId);
   const otherName = (params.name || params.username || 'Messages') as string;
   const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
 
   const [messages, setMessages] = useState<DmMsg[]>([]);
   const [text, setText] = useState('');
@@ -150,7 +152,7 @@ export default function ChatScreen() {
         )}
         {err ? <Text style={styles.err}>{err}</Text> : null}
       </ScrollView>
-      <View style={styles.inputBar}>
+      <View style={[styles.inputBar, { paddingBottom: Math.max(10, insets.bottom + 4) }]}>
         <Pressable style={styles.camBtn} onPress={sendPhoto} disabled={busy} hitSlop={6}>
           <Text style={styles.camBtnText}>📷</Text>
         </Pressable>

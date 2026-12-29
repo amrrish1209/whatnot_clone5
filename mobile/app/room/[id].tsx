@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   AUCTION_SECONDS,
@@ -87,6 +88,7 @@ export default function RoomScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const streamId = Number(id);
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [stream, setStream] = useState<StreamRaw | null>(null);
   const [products, setProducts] = useState<ProductRaw[]>([]);
@@ -1124,7 +1126,7 @@ export default function RoomScreen() {
       </View>
 
       {/* Top bar */}
-      <View style={styles.topBar}>
+      <View style={[styles.topBar, { paddingTop: Math.max(44, insets.top + 12) }]}>
         <Pressable style={styles.circleBtn} onPress={() => router.back()} accessibilityLabel="Back">
           <Text style={styles.circleBtnText}>‹</Text>
         </Pressable>
@@ -1224,7 +1226,7 @@ export default function RoomScreen() {
       </View>
 
       {/* Bottom overlay: mini chat + dock + input */}
-      <View style={styles.bottomOverlay}>
+      <View style={[styles.bottomOverlay, { paddingBottom: Math.max(16, insets.bottom + 12) }]}>
         {notice ? <Text style={styles.noticeDark}>{notice}</Text> : null}
 
         <View style={styles.miniChat} pointerEvents="none">
@@ -1561,7 +1563,7 @@ export default function RoomScreen() {
       {/* Notes sheet (seller notes for the current lot) */}
       <Modal visible={notesOpen} transparent animationType="slide" onRequestClose={() => setNotesOpen(false)}>
         <Pressable style={styles.sheetOverlay} onPress={() => setNotesOpen(false)} />
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(28, insets.bottom + 22) }]}>
           <View style={styles.sheetHead}>
             <Text style={styles.sheetTitle}>🗒️ Seller notes</Text>
             <View style={{ flex: 1 }} />
@@ -1600,7 +1602,7 @@ export default function RoomScreen() {
       {/* Seller sheet (buyer view of the seller) */}
       <Modal visible={sheetOpen} transparent animationType="slide" onRequestClose={() => setSheetOpen(false)}>
         <Pressable style={styles.sheetOverlay} onPress={() => setSheetOpen(false)} />
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(28, insets.bottom + 22) }]}>
           <View style={styles.sheetHead}>
             <View style={[styles.sellerAvatar, { backgroundColor: colorFor(stream.seller_id) }]}>
               <Text style={styles.sellerAvatarText}>{sName.slice(0, 1)}</Text>
@@ -1709,7 +1711,7 @@ export default function RoomScreen() {
       {/* Lots / Shop sheet */}
       <Modal visible={lotsOpen} transparent animationType="slide" onRequestClose={() => setLotsOpen(false)}>
         <Pressable style={styles.sheetOverlay} onPress={() => setLotsOpen(false)} />
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(28, insets.bottom + 22) }]}>
           <View style={styles.sheetHead}>
             <Text style={styles.sheetTitle}>🛍️ Shop · {products.length} lots</Text>
             <View style={{ flex: 1 }} />
@@ -1758,7 +1760,7 @@ export default function RoomScreen() {
       {/* Bid history sheet */}
       <Modal visible={bidsOpen} transparent animationType="slide" onRequestClose={() => setBidsOpen(false)}>
         <Pressable style={styles.sheetOverlay} onPress={() => setBidsOpen(false)} />
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(28, insets.bottom + 22) }]}>
           <View style={styles.sheetHead}>
             <Text style={styles.sheetTitle}>{bidsTitle}</Text>
             <View style={{ flex: 1 }} />
