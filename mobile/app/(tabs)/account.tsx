@@ -17,7 +17,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import PaymentMethods from '../../lib/PaymentMethods';
 import { BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness, type BuyerReadiness } from '../../lib/buyerSetup';
 import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
-import { pushPermissionStatus, readPushWanted, registerPushToken, requestPushPermission, syncExpoPushToken, writePushWanted } from '../../lib/push';
+import { fetchPushDeviceCount, pushPermissionStatus, readPushWanted, registerPushToken, requestPushPermission, syncExpoPushToken, writePushWanted } from '../../lib/push';
 import {
   FIREBASE_CONFIGURED,
   backendAccountExists,
@@ -113,6 +113,7 @@ export default function AccountScreen() {
   const [pushWanted, setPushWanted] = useState(false);
   const [readiness, setReadiness] = useState<BuyerReadiness>({ hasAddress: null, hasPayment: null });
   const [setupOpen, setSetupOpen] = useState(false);
+  const [pushDevices, setPushDevices] = useState<number | null>(null);
 
   const enablePush = async () => {
     if (!token) return;
@@ -149,12 +150,8 @@ export default function AccountScreen() {
         try { await AsyncStorage.setItem('expo-push-token', r.token); } catch { /* ignore */ }
         await apiJson('/push/tokens', { method: 'POST', body: { token: r.token, platform: r.platform }, token }).catch(() => {});
         setPushState('granted');
-        const fcmErr = await AsyncStorage.getItem('expo-fcm-error').catch(() => null);
-        setPushMsg(
-          r.platform === 'fcm'
-            ? '🔴 On (Firebase) — you will get a notification when a seller you follow goes live.'
-            : `🔴 On (Expo fallback) — you will get a notification when a seller you follow goes live.${fcmErr ? ` FCM: ${fcmErr}` : ''}`,
-        );
+        setPushMsg('🔴 On — you will get a notification when a seller you follow goes live.');
+        void fetchPushDeviceCount(token).then((n) => { if (n !== null) setPushDevices(n); });
       } else {
         const s = await pushPermissionStatus();
         setPushState(s);
@@ -221,6 +218,7 @@ export default function AccountScreen() {
           setPushWanted(await readPushWanted());
           setPushState(await pushPermissionStatus());
           void syncExpoPushToken(t);
+          void fetchPushDeviceCount(t).then(setPushDevices);
           if (u.role !== 'seller') {
             void fetchBuyerReadiness(t).then(setReadiness).catch(() => {});
           } else {
@@ -600,6 +598,11 @@ export default function AccountScreen() {
           </Pressable>
         ) : null}
         {pushMsg ? <Text style={styles.ok}>{pushMsg}</Text> : null}
+        {pushState === 'granted' && pushDevices !== null ? (
+          <Text style={styles.muted}>
+            Push notifications: On ({pushDevices} device{pushDevices === 1 ? '' : 's'} registered)
+          </Text>
+        ) : null}
       </Row>
 
       <Row k="notifications" open={openKey === 'notifications'} onToggle={() => setOpenKey(openKey === 'notifications' ? null : 'notifications')} icon="🔔" title="Notifications">
