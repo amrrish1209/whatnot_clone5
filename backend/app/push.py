@@ -67,7 +67,7 @@ def _send_expo(tokens, title, body, data=None) -> tuple[int, list[str]]:
             "body": body,
             "data": {k: str(v) for k, v in (data or {}).items()},
             "sound": "default",
-            "channelId": "default",
+            "channelId": "live",
             "priority": "high",
         }
         for t in tokens
@@ -132,13 +132,13 @@ def send_push_to_tokens(tokens, title, body, link="", data=None) -> dict:
         msg = {
             "token": dev,
             "notification": {"title": title, "body": body},
-            # HIGH priority + the app's "default" channel so Android wakes
+            # HIGH priority + the app's "live" channel so Android wakes
             # the device and shows the alert even when the app is closed /
             # in doze (default-priority messages can be deferred for hours).
             "android": {
                 "priority": "HIGH",
                 "ttl": "3600s",
-                "notification": {"channel_id": "default", "sound": "default"},
+                "notification": {"channel_id": "live", "sound": "default"},
             },
             "data": {k: str(v) for k, v in (data or {}).items()},
             "webpush": {

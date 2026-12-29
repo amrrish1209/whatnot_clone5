@@ -6,13 +6,30 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { apiJson } from './api';
 
+// ONE push path: Expo Notifications (which internally uses FCM on Android).
+// The app must not also run @react-native-firebase/messaging — two
+// MESSAGING_EVENT services compete and swallow remote pushes.
+export const PUSH_CHANNEL_ID = 'live';
+export const PUSH_CHANNEL_NAME = 'Live shows';
+
+/** Registered device count for the signed-in account (Account debug line). */
+export async function fetchPushDeviceCount(token: string | null): Promise<number | null> {
+  if (!token) return null;
+  try {
+    const res = await apiJson<{ registered_devices?: number }>('/push/status', { token });
+    return typeof res?.registered_devices === 'number' ? res.registered_devices : null;
+  } catch {
+    return null;
+  }
+}
+
 // Foreground pushes show nothing by default in Expo; opt into an alert
 // banner (the go-live handler in the root layout also surfaces them).
 try {
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
       shouldShowAlert: true,
-      shouldPlaySound: false,
+      shouldPlaySound: true,
       shouldSetBadge: false,
       shouldShowBanner: true,
       shouldShowList: true,
@@ -22,15 +39,18 @@ try {
   // Not supported in this runtime (e.g. Expo Go / web) — non-fatal.
 }
 
-// High-importance channel matching the backend FCM payload's channel_id,
-// so go-live alerts appear (heads-up) even when the app is closed.
+// High-importance "live" channel matching the backend payload's channelId,
+// so go-live alerts appear (heads-up) even when the app is closed. Created
+// at module load (app start) on Android.
 if (Platform.OS === 'android') {
   try {
-    Notifications.setNotificationChannelAsync('default', {
-      name: 'Live alerts',
+    Notifications.setNotificationChannelAsync(PUSH_CHANNEL_ID, {
+      name: PUSH_CHANNEL_NAME,
       description: 'Seller-you-follow-is-live alerts',
       importance: Notifications.AndroidImportance.HIGH,
       sound: 'default',
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#FFE406',
     }).catch(() => {});
   } catch {
     // channel API unavailable in this runtime — non-fatal
@@ -40,6 +60,7 @@ if (Platform.OS === 'android') {
 const OPT_OUT_KEY = 'expo-push-optout';
 const INTENT_KEY = 'expo-push-enabled';
 const TOKEN_KEY = 'expo-push-token';
+const TOKEN_USER_KEY = 'expo-push-token-user';
 
 /**
  * Whether the user has turned push ON on this device. Persisted across
@@ -102,12 +123,12 @@ export async function requestPushPermission(): Promise<'granted' | 'denied' | 'u
 }
 
 /**
- * Ask for notification permission (call from a user tap) and return this
- * device's Expo push token, or null when unavailable/denied. Works in
- * development builds; in Expo Go, push tokens are unavailable on
- * SDK 53+ — the same code path runs unchanged in EAS builds.
+ * Expo push token via the Expo Push service (single push path).
+ * Needs a build with production credentials: EAS must have an FCM V1
+ * service-account key uploaded for Android (see eas credentials), or
+ * getExpoPushTokenAsync fails — google-services.json alone is NOT enough.
  */
-async function registerExpoTokenInternal(): Promise<string | null> {
+export async function registerExpoTokenInternal(): Promise<string | null> {
   try {
     if (!Device.isDevice) return null;
     const existing = await Notifications.getPermissionsAsync();
@@ -128,69 +149,8 @@ async function registerExpoTokenInternal(): Promise<string | null> {
   }
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-// @react-native-firebase/messaging v27 uses the modular API
-// (getMessaging()/getToken(messaging)/...); older versions used a legacy
-// default-function API (messaging().getToken()). Support both shapes.
-function loadMessagingModule(): any | null {
-  if (Platform.OS === 'web') return null;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require('@react-native-firebase/messaging');
-  } catch {
-    return null;
-  }
-}
-
-function messagingInstance(mod: any): any | null {
-  try {
-    if (mod && typeof mod.getMessaging === 'function') return mod.getMessaging();
-    const fn = mod?.default || mod;
-    return typeof fn === 'function' ? fn() : null;
-  } catch {
-    return null;
-  }
-}
-
-function isModularMessaging(mod: any): boolean {
-  return !!(mod && typeof mod.getMessaging === 'function');
-}
-
-/**
- * Direct Firebase (FCM) token via @react-native-firebase/messaging.
- * This is the Studio/Android path: no Expo Push service or EAS
- * credentials involved — the backend sends via FCM HTTP v1.
- */
-async function registerFcmToken(): Promise<string | null> {
-  const mod = loadMessagingModule();
-  const inst = mod ? messagingInstance(mod) : null;
-  if (!mod || !inst || !Device.isDevice) {
-    try { await AsyncStorage.setItem('expo-fcm-error', 'messaging module unavailable'); } catch { /* ignore */ }
-    return null;
-  }
-  const modular = isModularMessaging(mod);
-  try {
-    const status = modular ? await mod.requestPermission(inst) : await inst.requestPermission();
-    // AuthorizationStatus: DENIED=0, AUTHORIZED=1, PROVISIONAL=2, EPHEMERAL=3
-    if (status !== 1 && status !== 2 && status !== 3) {
-      try { await AsyncStorage.setItem('expo-fcm-error', `permission status=${status}`); } catch { /* ignore */ }
-      return null;
-    }
-    const token = modular ? await mod.getToken(inst) : await inst.getToken();
-    try { await AsyncStorage.removeItem('expo-fcm-error'); } catch { /* ignore */ }
-    return token;
-  } catch (e) {
-    try {
-      await AsyncStorage.setItem('expo-fcm-error', e instanceof Error ? e.message : String(e));
-    } catch { /* ignore */ }
-    return null;
-  }
-}
-
-/** Preferred registration: FCM token first, Expo token as fallback. */
-export async function registerPushToken(): Promise<{ token: string; platform: 'fcm' | 'expo' } | null> {
-  const fcm = await registerFcmToken().catch(() => null);
-  if (fcm) return { token: fcm, platform: 'fcm' };
+/** Single push path: Expo token (backend relays via Expo Push / FCM V1). */
+export async function registerPushToken(): Promise<{ token: string; platform: 'expo' } | null> {
   const expo = await registerExpoTokenInternal().catch(() => null);
   return expo ? { token: expo, platform: 'expo' } : null;
 }
@@ -200,24 +160,48 @@ export async function registerExpoPushToken(): Promise<string | null> {
   return r?.token ?? null;
 }
 
-/** Register (or re-register) this device's push token with the backend. */
+/**
+ * Register (or re-register) this device's Expo push token with the backend
+ * for the CURRENTLY logged-in account.
+ *
+ * Runs on every login, app start, and foreground — and whenever the OS
+ * permission is granted — so no logout/login is needed after turning
+ * permission ON in system settings. The token is stored with the account
+ * id it was registered for: on an account switch the backend reassigns the
+ * device token to the new account (its /push/tokens upserts by token), so
+ * a seller token can never keep stealing a buyer's notifications.
+ *
+ * Never registers silently for users who turned push OFF or never on.
+ * Returns true when a token was registered with the backend.
+ */
 export async function syncExpoPushToken(apiToken: string | null): Promise<boolean> {
   if (!apiToken || !Device.isDevice) return false;
   try {
-    // Only (re-)register when the user has turned push ON on this device
-    // (persisted intent — see readPushWanted). Never register silently for
-    // users who turned it off or never turned it on.
     if (!(await readPushWanted())) return false;
     const perm = await Notifications.getPermissionsAsync();
     if (perm.status !== 'granted') return false;
     const r = await registerPushToken();
     if (!r) return false;
     await apiJson('/push/tokens', { method: 'POST', body: { token: r.token, platform: r.platform }, token: apiToken });
-    try { await AsyncStorage.setItem(TOKEN_KEY, r.token); } catch { /* ignore */ }
+    try {
+      const { user } = await (async () => {
+        const { loadSession } = await import('./api');
+        return loadSession();
+      })();
+      await AsyncStorage.setItem(TOKEN_KEY, r.token);
+      await AsyncStorage.setItem(TOKEN_USER_KEY, user ? String(user.id) : '');
+    } catch { /* ignore */ }
+    console.warn(`[push] registered (${r.platform}) for current account`);
     return true;
-  } catch {
+  } catch (e) {
+    console.warn('[push] token registration failed', e);
     return false;
   }
+}
+
+/** Friendly permission prompt state after following a seller (in-app only). */
+export async function pushPromptState(): Promise<'granted' | 'denied' | 'undetermined' | 'unsupported'> {
+  return pushPermissionStatus();
 }
 
 /** Foreground listener (app open) + tap listener (opens the live room). */
@@ -241,49 +225,20 @@ export function addPushListeners(handlers: {
         if (streamId) handlers.onTapRoom?.(streamId);
       }),
     );
-    // Direct-FCM listeners (native builds using @react-native-firebase,
-    // modular v27 API with legacy fallback).
-    try {
-      const mod = loadMessagingModule();
-      const inst = mod ? messagingInstance(mod) : null;
-      if (mod && inst) {
-        const modular = isModularMessaging(mod);
-        const onMsg = async (remoteMessage: any) => {
-          handlers.onForeground?.(
-            remoteMessage?.notification?.title || 'Seller is LIVE',
-            remoteMessage?.notification?.body || '',
-            (remoteMessage?.data || {}) as Record<string, unknown>,
-          );
-        };
-        const onOpen = (remoteMessage: any) => {
-          const streamId = Number(remoteMessage?.data?.stream_id);
-          if (streamId) handlers.onTapRoom?.(streamId);
-        };
-        const unsubMsg = modular ? mod.onMessage(inst, onMsg) : inst.onMessage(onMsg);
-        subs.push({ remove: () => unsubMsg() } as never);
-        const unsubOpen = modular
-          ? mod.onNotificationOpenedApp(inst, onOpen)
-          : inst.onNotificationOpenedApp(onOpen);
-        subs.push({ remove: () => unsubOpen() } as never);
-        // FCM token rotation: re-register the fresh token with the backend.
-        const onRefresh = (newToken: string) => handlers.onTokenRefresh?.(newToken);
-        const unsubRefresh = modular
-          ? mod.onTokenRefresh(inst, onRefresh)
-          : (typeof inst.onTokenRefresh === 'function' ? inst.onTokenRefresh(onRefresh) : null);
-        if (unsubRefresh) subs.push({ remove: () => unsubRefresh() } as never);
-        const initialP = modular ? mod.getInitialNotification(inst) : inst.getInitialNotification();
-        Promise.resolve(initialP)
-          .then((remoteMessage: any) => {
-            const streamId = Number(remoteMessage?.data?.stream_id);
-            if (streamId) handlers.onTapRoom?.(streamId);
-          })
-          .catch(() => {});
-      }
-    } catch {
-      // messaging unavailable — Expo listeners above still cover Expo tokens
-    }
   } catch {
     // Notifications unavailable in this runtime.
+  }
+  // Expo token rotation: re-register the fresh token with the backend.
+  try {
+    subs.push(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      Notifications.addPushTokenListener(async (token: any) => {
+        try { await AsyncStorage.setItem(TOKEN_KEY, String(token?.data ?? token ?? '')); } catch { /* ignore */ }
+        handlers.onTokenRefresh?.(String(token?.data ?? token ?? ''));
+      }),
+    );
+  } catch {
+    // token listener unavailable in this runtime — startup sync covers it
   }
   return () => subs.forEach((s) => {
     try { s.remove(); } catch { /* ignore */ }
