@@ -1,4 +1,4 @@
-import { apiJson } from './api';
+import { ProductRaw, apiJson } from './api';
 import {
   Listing,
   ScheduledShow,
@@ -71,6 +71,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   void (async () => {
     if (genericMode) {
       await createGenericLots(token, streamId, show, plannedLotCount ?? 1);
+      if (sequential) await autoStartFirstLot(token, streamId);
       return;
     }
     const created: Record<string, { first: number; ids: number[] }> = {};
@@ -100,9 +101,31 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
       }
       await saveStore(next);
     }
+    // Sequential go-live auto-starts Lot 1 (server sets its deadline and
+    // countdown; no extra seller tap). Manual mode leaves Lot 1 queued.
+    if (sequential) await autoStartFirstLot(token, streamId);
   })();
 
   return streamId;
+}
+
+/** Start the first queued lot after go-live creation (sequential ON). */
+async function autoStartFirstLot(token: string, streamId: number): Promise<void> {
+  try {
+    const ps = await apiJson<ProductRaw[]>(`/streams/${streamId}/products`);
+    const first = [...ps]
+      .filter((p) => p.status === 'queued' || p.status === 'pinned')
+      .sort((a, b) => a.queue_position - b.queue_position)[0];
+    if (first) {
+      await apiJson(`/products/${first.id}/status`, {
+        method: 'PATCH',
+        body: { status: 'live' },
+        token,
+      });
+    }
+  } catch {
+    // seller can still tap Start Lot 1 in the room (label is explicit)
+  }
 }
 
 /**
@@ -150,7 +173,7 @@ async function createGenericLots(
             category: show.category || 'Collectibles',
             condition: '',
             starting_price: startBid || '10',
-            duration_seconds: dur || 30,
+            duration_seconds: dur || 10,
             sudden_death: false,
             lot_number: n,
             lot_total: count,
@@ -198,7 +221,7 @@ async function createOne(
         // the backend sets auction_ends_at = now + duration_seconds.
         duration_seconds:
           listing.format === 'auction'
-            ? Math.max(1, Math.min(3600, Number(listing.auctionDuration) || 30))
+            ? Math.max(1, Math.min(3600, Number(listing.auctionDuration) || 10))
             : null,
         sudden_death: listing.format === 'auction' ? !!listing.suddenDeath : false,
         stock: lot ? 1 : Math.max(1, effectiveQty(listing)),

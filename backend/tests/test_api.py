@@ -2229,7 +2229,7 @@ def test_product_duration_saved_defaulted_and_patchable(client, accounts):
         headers=auth(stok),
     )
     assert default.status_code == 201, default.text
-    assert default.json()["duration_seconds"] == 30  # sensible legacy default
+    assert default.json()["duration_seconds"] == 10  # app-wide default auction length
     assert default.json()["sudden_death"] is False
 
     r = client.patch(f"/products/{saved['id']}", json={"duration_seconds": 15, "sudden_death": False},
@@ -2488,6 +2488,32 @@ def test_generic_lots_generate_roll_and_order_lot_number(client, accounts):
     assert r.json()["created"] == 2 and r.json()["lot_count"] == 5 and r.json()["first_lot_number"] == 4
     products = _products_by_id(client, stream["id"])
     assert sorted(p["lot_number"] for p in products.values()) == [1, 2, 3, 4, 5]
+
+
+def test_go_live_auto_starts_lot1_only_when_sequential(client, accounts):
+    stok, _ = accounts["seller"]
+    # Sequential ON: going live auto-starts Lot 1 with its 10s default.
+    s = client.post("/streams", json={"title": "AutoStart", "sequential": True, "lot_count": 3},
+                    headers=auth(stok)).json()
+    r = client.post(f"/streams/{s['id']}/lots", json={"count": 3}, headers=auth(stok))
+    assert r.status_code == 200 and r.json()["created"] == 3 and r.json()["first_product_id"]
+    assert all(p["status"] == "queued" and p["duration_seconds"] == 10
+               for p in client.get(f"/streams/{s['id']}/products").json())
+    r = client.patch(f"/streams/{s['id']}/status", json={"status": "live"}, headers=auth(stok))
+    assert r.status_code == 200, r.text
+    products = _products_by_id(client, s["id"])
+    first = min(products.values(), key=lambda p: p["lot_number"])
+    assert first["status"] == "live" and first["auction_ends_at"] is not None
+    assert 0 < _ends_delta(first["auction_ends_at"]) <= 10.5
+    others = [p for p in products.values() if p["id"] != first["id"]]
+    assert all(p["status"] == "queued" for p in others)
+    assert client.get(f"/streams/{s['id']}").json()["current_lot"] == 1
+
+    # Manual (sequential OFF): going live leaves Lot 1 queued for the seller.
+    m = client.post("/streams", json={"title": "Manual Start"}, headers=auth(stok)).json()
+    p = _seq_product(client, stok, m["id"], "Manual Lot", duration=30)
+    assert client.patch(f"/streams/{m['id']}/status", json={"status": "live"}, headers=auth(stok)).status_code == 200
+    assert client.get(f"/products/{p['id']}").json()["status"] == "queued"
 
 
 def test_streams_list_live_first_then_soonest(client, accounts):

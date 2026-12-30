@@ -114,7 +114,7 @@ export default function PreLiveScreen() {
         {listings.map((l, i) => (
           <Text key={l.id} style={styles.muted}>
             Lot {i + 1}. {l.format === 'auction' ? '🔨' : l.format === 'buy_now' ? '🛍️' : '🎁'} {l.title} — £{listingPrice(l) || 0}
-            {l.format === 'auction' ? ` · ${l.auctionDuration || 30}s` : ''}
+            {l.format === 'auction' ? ` · ${l.auctionDuration || 10}s` : ''}
             {l.quantity > 1 ? ` · qty ${l.quantity}` : ''}
           </Text>
         ))}

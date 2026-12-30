@@ -137,7 +137,7 @@ function seedStore(): SellerStore {
     fixedPrice: '',
     quantity: 3,
     sequentialLots: true,
-    auctionDuration: 30,
+    auctionDuration: 10,
     suddenDeath: false,
     allowPreBids: true,
     acceptOffers: false,

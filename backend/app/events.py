@@ -62,7 +62,7 @@ def product_payload(product) -> dict:
         "lot_total": getattr(product, "lot_total", None),
         "min_increment": str(product.min_increment) if getattr(product, "min_increment", None) is not None else None,
         "auction_ends_at": product.auction_ends_at.isoformat() if getattr(product, "auction_ends_at", None) else None,
-        "duration_seconds": int(getattr(product, "duration_seconds", 30) or 30),
+        "duration_seconds": int(getattr(product, "duration_seconds", 10) or 10),
         "sudden_death": bool(getattr(product, "sudden_death", False)),
         "allow_pre_bids": bool(getattr(product, "allow_pre_bids", False)),
         "accept_offers": bool(getattr(product, "accept_offers", False)),

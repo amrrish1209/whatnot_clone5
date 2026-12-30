@@ -242,7 +242,7 @@ def test_bid_rejections_over_websocket(client, accounts):
         assert err["type"] == "error" and "own products" in err["detail"]
 
 
-def test_pin_default_duration_is_30_seconds(client, accounts):
+def test_pin_default_duration_is_10_seconds(client, accounts):
     stream, product = make_live_stream_and_product(client, accounts)
     seller_tok, _ = accounts["seller"]
     with ws(client, stream["id"], seller_tok) as sconn:
@@ -250,7 +250,7 @@ def test_pin_default_duration_is_30_seconds(client, accounts):
         sconn.send_json({"type": "pin_product", "product_id": product["id"]})  # no duration -> default
         started = recv(sconn)
         assert started["type"] == "auction:started"
-        assert 29.0 < started["remaining_seconds"] <= 30.0, started
+        assert 9.0 < started["remaining_seconds"] <= 10.0, started
 
 
 def test_feed_broadcasts_stream_and_product_created(client, accounts):
