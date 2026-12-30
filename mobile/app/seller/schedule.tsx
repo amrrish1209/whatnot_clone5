@@ -200,7 +200,7 @@ export default function ScheduleShowScreen() {
       const current =
         kind === 'date'
           ? (pickedDate ?? new Date())
-          : (pickedTime ?? new Date(new Date().setHours(19, 0, 0, 0)));
+          : (pickedTime ?? new Date()); // real current local time at tap moment
       setIosTemp(current);
       setIosSheet(kind);
     } else {
@@ -662,14 +662,7 @@ export default function ScheduleShowScreen() {
         <DateTimePicker
           mode="time"
           locale="en"
-          value={
-            pickedTime ??
-            (() => {
-              const d = new Date();
-              d.setHours(19, 0, 0, 0);
-              return d;
-            })()
-          }
+          value={pickedTime ?? new Date()}
           onChange={onAndroidPickerChange('time')}
         />
       )}

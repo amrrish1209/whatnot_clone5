@@ -401,7 +401,7 @@ export default function PreLiveScreen() {
 
   const openPicker = (kind: PickerKind) => {
     if (Platform.OS === 'ios') {
-      setIosTemp(kind === 'date' ? (tDate ?? new Date()) : (tTime ?? new Date(new Date().setHours(19, 0, 0, 0))));
+      setIosTemp(kind === 'date' ? (tDate ?? new Date()) : (tTime ?? new Date()));
       setIosPick(kind);
     } else {
       setAndroidPicker(kind);
@@ -758,14 +758,7 @@ export default function PreLiveScreen() {
         <DateTimePicker
           mode="time"
           locale="en"
-          value={
-            tTime ??
-            (() => {
-              const d = new Date();
-              d.setHours(19, 0, 0, 0);
-              return d;
-            })()
-          }
+          value={tTime ?? new Date()}
           onChange={onAndroidPickerChange('time')}
         />
       ) : null}
