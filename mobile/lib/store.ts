@@ -113,7 +113,7 @@ export function subcategoriesFor(category: string): string[] {
 }
 
 export function isSequentialListing(l: Listing): boolean {
-  return l.format === 'auction' && l.sequentialLots !== false && effectiveQty(l) > 1;
+  return l.format === 'auction' && l.sequentialLots === true && effectiveQty(l) > 1;
 }
 
 export function listingPrice(l: Listing): number {

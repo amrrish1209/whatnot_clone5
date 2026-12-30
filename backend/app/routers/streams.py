@@ -142,6 +142,9 @@ def create_stream(
     seller: User = Depends(require_role(Role.SELLER)),
 ):
     """Create a live room. Sellers only."""
+    _count = payload.lot_count if payload.lot_count is not None else payload.planned_lot_count
+    if payload.sequential and not _count:
+        raise HTTPException(status_code=422, detail="Enter 1 to 100 lots")
     stream = Stream(
         seller_id=seller.id,
         title=payload.title,
@@ -149,12 +152,8 @@ def create_stream(
         cover_url=payload.cover_url,
         sequential=bool(payload.sequential),
         scheduled_at=_validated_scheduled_at(payload.scheduled_at),
-        planned_lot_count=(
-            payload.lot_count if payload.lot_count is not None else payload.planned_lot_count
-        ),
-        lot_count=(
-            payload.lot_count if payload.lot_count is not None else payload.planned_lot_count
-        ),
+        planned_lot_count=_count,
+        lot_count=_count,
     )
     db.add(stream)
     db.commit()
@@ -331,6 +330,8 @@ def update_stream(
         stream.planned_lot_count = resolved
     if data.get("sequential") is not None:
         stream.sequential = bool(data["sequential"])
+    if stream.sequential and not stream.lot_count:
+        raise HTTPException(status_code=422, detail="Enter 1 to 100 lots")
     db.commit()
     db.refresh(stream)
     feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})
