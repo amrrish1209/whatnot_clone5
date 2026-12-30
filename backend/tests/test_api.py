@@ -2545,6 +2545,44 @@ def test_sequential_requires_valid_lot_count(client, accounts):
     assert r.status_code == 200 and r.json()["lot_count"] == 3
 
 
+def test_recorded_video_mode_validation_and_pause(client, accounts):
+    import time as _time
+
+    stok, _ = accounts["seller"]
+    # Recorded without a video URL is rejected.
+    r = client.post("/streams", json={"title": "No Video", "video_mode": "recorded"}, headers=auth(stok))
+    assert r.status_code == 422 and "recorded video" in r.json()["detail"]
+    # Invalid mode rejected by schema.
+    r = client.post("/streams", json={"title": "Bad Mode", "video_mode": "hologram"}, headers=auth(stok))
+    assert r.status_code == 422
+
+    r = client.post("/streams", json={
+        "title": "Recorded Show", "video_mode": "recorded",
+        "recorded_video_url": "/media/abc123.mp4", "video_duration_seconds": 600}, headers=auth(stok))
+    assert r.status_code == 201, r.text
+    stream = r.json()
+    assert stream["video_mode"] == "recorded" and stream["recorded_video_url"] == "/media/abc123.mp4"
+    assert stream["video_duration_seconds"] == 600 and stream["video_paused"] is False
+
+    # Pause (idempotent-ish) then resume accumulates paused seconds.
+    r = client.post(f"/streams/{stream['id']}/video-pause", json={"paused": True}, headers=auth(stok))
+    assert r.status_code == 200 and r.json()["video_paused"] is True
+    assert r.json()["video_pause_started_at"] is not None
+    _time.sleep(0.3)
+    r = client.post(f"/streams/{stream['id']}/video-pause", json={"paused": False}, headers=auth(stok))
+    assert r.status_code == 200 and r.json()["video_paused"] is False
+    assert r.json()["video_total_paused_seconds"] >= 0.25
+
+    # Camera-mode shows cannot pause playback.
+    cam = client.post("/streams", json={"title": "Camera Show"}, headers=auth(stok)).json()
+    r = client.post(f"/streams/{cam['id']}/video-pause", json={"paused": True}, headers=auth(stok))
+    assert r.status_code == 409
+
+    # Clearing the video while recorded is rejected.
+    r = client.patch(f"/streams/{stream['id']}", json={"recorded_video_url": ""}, headers=auth(stok))
+    assert r.status_code == 422
+
+
 def test_streams_list_live_first_then_soonest(client, accounts):
     stok, _ = accounts["seller"]
     later = client.post("/streams", json={"title": "Later", "scheduled_at": _future_iso(days=2)},

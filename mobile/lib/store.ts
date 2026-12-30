@@ -75,6 +75,13 @@ export interface ScheduledShow {
   commonTitle?: string;
   commonStartBid?: string;
   commonDuration?: number;
+  /** How the show is presented: live seller camera (default) or a
+   *  recorded video uploaded by the seller (camera stays off). */
+  videoMode?: 'camera' | 'recorded';
+  recordedVideoUrl?: string;
+  recordedVideoDuration?: number | null;
+  recordedVideoName?: string;
+  recordedVideoSize?: number | null;
   listingIds: string[];
   status: 'draft' | 'scheduled' | 'live' | 'past';
   streamId?: number;

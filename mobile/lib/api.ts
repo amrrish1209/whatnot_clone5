@@ -47,6 +47,13 @@ export type StreamRaw = {
   planned_lot_count?: number | null;
   lot_count?: number | null;
   current_lot?: number | null;
+  video_mode?: string;
+  recorded_video_url?: string;
+  video_duration_seconds?: number | null;
+  video_thumbnail_url?: string;
+  video_paused?: boolean;
+  video_pause_started_at?: string | null;
+  video_total_paused_seconds?: number;
   scheduled_at?: string | null;
   started_at?: string | null;
   last_seen_at?: string | null;
@@ -228,6 +235,59 @@ export async function uploadMediaImage(
       xhr.onload = () => resolve({ status: xhr.status, raw: xhr.responseText || '' });
       xhr.onerror = () => reject(new Error('Upload failed — check your internet connection'));
       xhr.ontimeout = () => reject(new Error('Upload timed out — try a smaller image'));
+      xhr.send(form as never);
+    }));
+  }
+  let data: { url?: string; detail?: string } | null = null;
+  try {
+    data = JSON.parse(raw) as { url?: string; detail?: string };
+  } catch {
+    data = null;
+  }
+  if (status < 200 || status >= 300 || !data?.url) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail : `Upload failed (${status})`);
+  }
+  return data.url;
+}
+
+/**
+ * Upload a picked recorded video to POST /media/video (seller only,
+ * 100 MB cap server-side); returns its /media URL. Progress via XHR
+ * upload events (native); web falls back to fetch without progress.
+ */
+export async function uploadMediaVideo(
+  token: string,
+  uri: string,
+  name: string,
+  mimeType: string,
+  onProgress?: (pct: number) => void,
+): Promise<string> {
+  const form = new FormData();
+  let status = 0;
+  let raw = '';
+  if (Platform.OS === 'web') {
+    const blob = await (await fetch(uri)).blob();
+    form.append('file', blob, name);
+    const res = await fetch(`${apiBase()}/media/video`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+    status = res.status;
+    raw = await res.text();
+    onProgress?.(100);
+  } else {
+    form.append('file', { uri, name, type: mimeType } as never);
+    ({ status, raw } = await new Promise<{ status: number; raw: string }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${apiBase()}/media/video`);
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && e.total > 0) onProgress?.(Math.min(100, Math.round((e.loaded / e.total) * 100)));
+      };
+      xhr.onload = () => resolve({ status: xhr.status, raw: xhr.responseText || '' });
+      xhr.onerror = () => reject(new Error('Upload failed — check your internet connection'));
+      xhr.ontimeout = () => reject(new Error('Upload timed out — try again'));
       xhr.send(form as never);
     }));
   }

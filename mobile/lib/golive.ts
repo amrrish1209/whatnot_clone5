@@ -39,7 +39,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   if (streamId) {
     await apiJson(`/streams/${streamId}`, {
       method: 'PATCH',
-      body: { sequential, planned_lot_count: plannedLotCount ?? null, lot_count: sequential ? plannedLotCount ?? null : undefined },
+      body: { sequential, planned_lot_count: plannedLotCount ?? null, lot_count: sequential ? plannedLotCount ?? null : undefined, video_mode: show.videoMode || 'camera', recorded_video_url: show.recordedVideoUrl || '', video_duration_seconds: show.recordedVideoDuration ?? undefined },
       token,
     }).catch(() => {});
     await apiJson(`/streams/${streamId}/status`, {
@@ -50,7 +50,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   } else {
     const stream = await apiJson<{ id: number }>('/streams', {
       method: 'POST',
-      body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '', sequential, planned_lot_count: plannedLotCount ?? null, lot_count: sequential ? plannedLotCount ?? null : undefined },
+      body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '', sequential, planned_lot_count: plannedLotCount ?? null, lot_count: sequential ? plannedLotCount ?? null : undefined, video_mode: show.videoMode || 'camera', recorded_video_url: show.recordedVideoUrl || '', video_duration_seconds: show.recordedVideoDuration ?? undefined },
       token,
     });
     streamId = stream.id;

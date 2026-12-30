@@ -84,6 +84,79 @@ function LotVisual({ product }: { product: ProductRaw }) {
   );
 }
 
+/** Seconds into the recorded video everyone should be at right now. */
+function recordedOffset(
+  startedAt: string | null | undefined,
+  duration: number | null | undefined,
+  paused: boolean,
+  totalPaused: number,
+  pauseStartedAt: string | null | undefined,
+): number {
+  if (!startedAt) return 0;
+  const startMs = Date.parse(startedAt);
+  if (Number.isNaN(startMs)) return 0;
+  let elapsed = (Date.now() - startMs) / 1000 - (totalPaused || 0);
+  if (paused && pauseStartedAt) {
+    const pm = Date.parse(pauseStartedAt);
+    if (!Number.isNaN(pm)) elapsed -= (Date.now() - pm) / 1000;
+  }
+  if (elapsed < 0) elapsed = 0;
+  return duration && duration > 0 ? elapsed % duration : elapsed;
+}
+
+/**
+ * Recorded show video: loops from the server-synchronised position
+ * (late joiners land at the live offset), muted for the seller's local
+ * preview, audible for buyers. Pause state mirrors the server flag.
+ */
+function RecordedStageVideo({
+  source,
+  muted,
+  startedAt,
+  duration,
+  paused,
+  totalPaused,
+  pauseStartedAt,
+}: {
+  source: string;
+  muted: boolean;
+  startedAt?: string | null;
+  duration?: number | null;
+  paused: boolean;
+  totalPaused: number;
+  pauseStartedAt?: string | null;
+}) {
+  const player = useVideoPlayer(source, (p) => {
+    p.loop = true;
+    p.muted = muted;
+  });
+  const seekedRef = useRef(false);
+  useEffect(() => {
+    const iv = setInterval(() => {
+      if (seekedRef.current) return;
+      const st = (player as unknown as { status?: string }).status;
+      if (st === 'readyToPlay' || st === 'loaded') {
+        seekedRef.current = true;
+        clearInterval(iv);
+        const off = recordedOffset(startedAt, duration, paused, totalPaused, pauseStartedAt);
+        try {
+          if (off > 0.5) player.currentTime = off;
+        } catch {
+          // seek is best-effort; loop playback still runs
+        }
+        if (paused) player.pause();
+        else player.play();
+      }
+    }, 300);
+    return () => clearInterval(iv);
+  }, [player, startedAt, duration, paused, totalPaused, pauseStartedAt]);
+  useEffect(() => {
+    if (paused) player.pause();
+    else if (seekedRef.current) player.play();
+  }, [paused, player]);
+  return <VideoView player={player} style={styles.stageVideoFill} contentFit="cover" nativeControls={false} />;
+}
+
 export default function RoomScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const streamId = Number(id);
@@ -186,6 +259,8 @@ export default function RoomScreen() {
       ...products.map((x) => x.lot_number || 0),
     );
   const showBigLot = !!lot?.lot_number && !lot.image_url;
+  const isRecorded = stream?.video_mode === 'recorded' && !!stream?.recorded_video_url;
+  const recSrc = isRecorded ? mediaSrc(stream?.recorded_video_url) : undefined;
   const selSecs = durationSel ?? lot?.duration_seconds ?? 10;
   const lotLabel = (p: ProductRaw) =>
     p.lot_number ? `Lot ${p.lot_number} of ${lotTotalFor(p)} · ` : '';
@@ -488,6 +563,7 @@ export default function RoomScreen() {
     server_time?: number;
     next_product_id?: number | null;
     auction?: { ends_at?: string; server_time?: number; remaining_seconds?: number } | null;
+    stream?: StreamRaw;
     username?: string;
     user_id?: number;
     text?: string;
@@ -535,6 +611,9 @@ export default function RoomScreen() {
         });
       }
       void loadProductsOnly();
+    }
+    if (msg.type === 'stream_updated' && msg.stream) {
+      setStream((prev) => (prev ? { ...prev, ...msg.stream } : prev));
     }
     if (msg.type === 'store:updated') {
       void loadProductsOnly();
@@ -615,6 +694,7 @@ export default function RoomScreen() {
             server_time?: number;
             next_product_id?: number | null;
             auction?: { ends_at?: string; server_time?: number; remaining_seconds?: number } | null;
+            stream?: StreamRaw;
             username?: string;
             user_id?: number;
             text?: string;
@@ -669,6 +749,9 @@ export default function RoomScreen() {
               });
             }
             void loadProductsOnly();
+          }
+          if (msg.type === 'stream_updated' && msg.stream) {
+            setStream((prev) => (prev ? { ...prev, ...msg.stream } : prev));
           }
           if (msg.type === 'store:updated') {
             void loadProductsOnly();
@@ -948,6 +1031,23 @@ export default function RoomScreen() {
 
   // Skip the current item without selling it; rolls to the next item when
   // sequential roll is ON and this item was live.
+  // Recorded mode: seller pause/resume syncs every viewer's playback.
+  const toggleVideoPause = async () => {
+    if (!token || !stream) return;
+    const nextPaused = !stream.video_paused;
+    try {
+      const r = await apiJson<StreamRaw>(`/streams/${streamId}/video-pause`, {
+        method: 'POST',
+        body: { paused: nextPaused },
+        token,
+      });
+      setStream(r);
+      showToast(nextPaused ? 'Video paused' : 'Video resumed');
+    } catch (e) {
+      showToast(e instanceof Error && e.message ? e.message : 'Could not pause the video.', 'error');
+    }
+  };
+
   // Append 10 more generic lots mid-live (numbering continues, total updates).
   const appendLots = async () => {
     if (!token || !stream?.sequential) return;
@@ -1305,22 +1405,41 @@ export default function RoomScreen() {
       ) : null}
       {/* Fullscreen stage */}
       <View style={styles.stageFill}>
-        <LiveCamera
-          streamId={streamId}
-          apiToken={token}
-          isPublisher={isOwner}
-          enabled={(isOwner ? cameraOn : stream.status === 'live' && remoteCamera) && isScreenFocused}
-        >
-          {lot ? (
-            <LotVisual key={lot.id} product={lot} />
-          ) : (
-            <Image
-              source={stream.cover_url ? { uri: mediaSrc(stream.cover_url) } : categoryCover(stream.category)}
-              style={styles.stageImageFill}
-              resizeMode="cover"
+        {isRecorded && recSrc ? (
+          <>
+            <RecordedStageVideo
+              source={recSrc}
+              muted={isOwner}
+              startedAt={stream?.started_at}
+              duration={stream?.video_duration_seconds}
+              paused={!!stream?.video_paused}
+              totalPaused={stream?.video_total_paused_seconds || 0}
+              pauseStartedAt={stream?.video_pause_started_at}
             />
-          )}
-        </LiveCamera>
+            <View style={[styles.recordedPill, { top: insets.top + 64 }]} pointerEvents="none">
+              <Text style={styles.recordedPillText}>
+                {stream?.video_paused ? 'Paused by seller' : 'Recorded video'}
+              </Text>
+            </View>
+          </>
+        ) : (
+          <LiveCamera
+            streamId={streamId}
+            apiToken={token}
+            isPublisher={isOwner}
+            enabled={(isOwner ? cameraOn : stream.status === 'live' && remoteCamera) && isScreenFocused}
+          >
+            {lot ? (
+              <LotVisual key={lot.id} product={lot} />
+            ) : (
+              <Image
+                source={stream.cover_url ? { uri: mediaSrc(stream.cover_url) } : categoryCover(stream.category)}
+                style={styles.stageImageFill}
+                resizeMode="cover"
+              />
+            )}
+          </LiveCamera>
+        )}
         <View style={styles.stageShade} pointerEvents="none" />
       </View>
 
@@ -1536,6 +1655,11 @@ export default function RoomScreen() {
                 <Pressable style={styles.ghostBtnDark} onPress={() => void skipLot()}>
                   <Text style={styles.ghostBtnDarkText}>Skip item</Text>
                 </Pressable>
+                {isRecorded ? (
+                  <Pressable style={styles.ghostBtnDark} onPress={() => void toggleVideoPause()}>
+                    <Text style={styles.ghostBtnDarkText}>{stream?.video_paused ? '▶ Resume video' : '⏸ Pause video'}</Text>
+                  </Pressable>
+                ) : null}
                 {stream?.sequential ? (
                   <Pressable style={styles.ghostBtnDark} onPress={() => void appendLots()}>
                     <Text style={styles.ghostBtnDarkText}>＋10 lots</Text>
@@ -2081,6 +2205,11 @@ const styles = StyleSheet.create({
   emptyText: { color: '#ffffff', fontWeight: '800', fontSize: 17, textAlign: 'center' },
   stageFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#1a1a1a' },
   stageShade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '46%', backgroundColor: 'rgba(0,0,0,0.30)' },
+  recordedPill: {
+    position: 'absolute', left: 12, zIndex: 5,
+    backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6,
+  },
+  recordedPillText: { color: C.text, fontSize: 12, fontWeight: '800' },
   stageVideoFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   stageImageFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%' },
   stageEmojiWrap: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },

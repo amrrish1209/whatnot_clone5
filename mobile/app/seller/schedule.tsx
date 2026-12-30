@@ -20,6 +20,7 @@ import DateTimePicker, { type DateTimePickerEvent } from '@react-native-communit
 
 import { C, CATEGORIES, apiJson, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
 import { DropdownField } from '../../lib/DropdownField';
+import { RecordedVideoPicker, type RecordedVideoValue } from '../../lib/RecordedVideoPicker';
 import {
   DEFAULT_SHOW_TIMEZONE,
   SHOW_TIMEZONES,
@@ -81,9 +82,11 @@ export default function ScheduleShowScreen() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   // Sequential lots are the seller's CHOICE: default OFF (manual lot
-  // starts). Turning it ON asks "How many lots?" (1-50) and the lineup
-  // becomes Lot 1..N auto-roll slots. Turning OFF keeps filled lots.
+  // starts). Turning it ON reveals the typed count field; lots then
+  // ready-wait one by one for the seller's Start tap.
   const [sequentialOn, setSequentialOn] = useState(false);
+  const [videoMode, setVideoMode] = useState<'camera' | 'recorded'>('camera');
+  const [recVideo, setRecVideo] = useState<RecordedVideoValue | null>(null);
   const [seqTouched, setSeqTouched] = useState(false);
   const [lotCountText, setLotCountText] = useState('');
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -110,6 +113,17 @@ export default function ScheduleShowScreen() {
         setCombined(existing.combinedShipping !== false);
         setPicked(existing.listingIds || []);
         setSequentialOn(existing.sequential === true);
+        setVideoMode(existing.videoMode === 'recorded' ? 'recorded' : 'camera');
+        setRecVideo(
+          existing.recordedVideoUrl
+            ? {
+                url: existing.recordedVideoUrl,
+                name: existing.recordedVideoName || 'Recorded video',
+                size: existing.recordedVideoSize ?? null,
+                duration: existing.recordedVideoDuration ?? null,
+              }
+            : null,
+        );
         setSeqTouched(true);
         setLotCountText(
           String(existing.lotCount || existing.plannedLotCount || (existing.listingIds || []).length || ''),
@@ -256,6 +270,9 @@ export default function ScheduleShowScreen() {
     if (effSeqOn && (!Number.isFinite(parsedLotCount) || parsedLotCount < 1 || parsedLotCount > 100)) {
       return setErr('Enter 1 to 100 lots');
     }
+    if (videoMode === 'recorded' && !recVideo?.url) {
+      return setErr('Add a recorded video to continue');
+    }
     if (!pickedDate || !pickedTime) return setErr('Select a date and time.');
     const dateParts = partsFromDate(pickedDate);
     const timeParts = partsFromDate(pickedTime);
@@ -285,6 +302,11 @@ export default function ScheduleShowScreen() {
         existing.visibility = visibility;
         existing.combinedShipping = combined;
         existing.sequential = effSeqOn;
+        existing.videoMode = videoMode;
+        existing.recordedVideoUrl = videoMode === 'recorded' ? recVideo?.url : undefined;
+        existing.recordedVideoDuration = videoMode === 'recorded' ? recVideo?.duration ?? null : undefined;
+        existing.recordedVideoName = videoMode === 'recorded' ? recVideo?.name : undefined;
+        existing.recordedVideoSize = videoMode === 'recorded' ? recVideo?.size ?? null : undefined;
         existing.plannedLotCount = slotCount;
         existing.lotCount = effSeqOn ? slotCount : undefined;
         existing.genericLots = effSeqOn;
@@ -303,7 +325,7 @@ export default function ScheduleShowScreen() {
         if (existing.streamId && token) {
           await apiJson(`/streams/${existing.streamId}`, {
             method: 'PATCH',
-            body: { title: title.trim(), category, cover_url: coverUrl || '', scheduled_at: utc.toISOString(), sequential: effSeqOn, planned_lot_count: slotCount, lot_count: effSeqOn ? slotCount : undefined },
+            body: { title: title.trim(), category, cover_url: coverUrl || '', scheduled_at: utc.toISOString(), sequential: effSeqOn, planned_lot_count: slotCount, lot_count: effSeqOn ? slotCount : undefined, video_mode: videoMode, recorded_video_url: videoMode === 'recorded' ? recVideo?.url : undefined, video_duration_seconds: videoMode === 'recorded' ? recVideo?.duration ?? undefined : undefined },
             token,
           }).catch(() => {});
         }
@@ -328,6 +350,9 @@ export default function ScheduleShowScreen() {
               planned_lot_count: slotCount,
               lot_count: effSeqOn ? slotCount : undefined,
               scheduled_at: utc.toISOString(),
+              video_mode: videoMode,
+              recorded_video_url: videoMode === 'recorded' ? recVideo?.url : undefined,
+              video_duration_seconds: videoMode === 'recorded' ? recVideo?.duration ?? undefined : undefined,
             },
             token,
           });
@@ -355,6 +380,11 @@ export default function ScheduleShowScreen() {
         commonTitle: effSeqOn ? commonTitle.trim() || undefined : undefined,
         commonStartBid: effSeqOn ? commonStartBid : undefined,
         commonDuration: effSeqOn ? Math.min(3600, Math.max(1, Number(commonDuration) || 10)) : undefined,
+        videoMode,
+        recordedVideoUrl: videoMode === 'recorded' ? recVideo?.url : undefined,
+        recordedVideoDuration: videoMode === 'recorded' ? recVideo?.duration ?? null : undefined,
+        recordedVideoName: videoMode === 'recorded' ? recVideo?.name : undefined,
+        recordedVideoSize: videoMode === 'recorded' ? recVideo?.size ?? null : undefined,
         listingIds: picked,
         status: 'scheduled',
         streamId: backendStreamId,
@@ -372,6 +402,8 @@ export default function ScheduleShowScreen() {
       setLotCountText('');
       setSeqTouched(false);
       setSequentialOn(false); // next new show defaults to manual again
+      setVideoMode('camera');
+      setRecVideo(null);
       setDoneMsg(`✓ "${show.title}" scheduled — find it in My shows below.`);
       if (fromAddToShow) {
         // Continuous flow from Add to Show: straight to the live
@@ -486,7 +518,7 @@ export default function ScheduleShowScreen() {
               </Text>
               <Text style={styles.seqSub}>
                 {effSeqOn
-                  ? 'Lots will auto-start one after another.'
+                  ? 'Each lot waits ready — you tap Start for it.'
                   : 'Manual: you start each lot yourself.'}
               </Text>
             </View>
@@ -505,6 +537,41 @@ export default function ScheduleShowScreen() {
               />
             </View>
           ) : null}
+        </View>
+      ) : null}
+
+      <Text style={styles.label}>Show video</Text>
+      <Pressable
+        style={[styles.modeCard, videoMode === 'camera' && styles.modeCardActive]}
+        onPress={() => setVideoMode('camera')}
+        accessibilityState={{ selected: videoMode === 'camera' }}
+      >
+        <View style={[styles.radioCircle, videoMode === 'camera' && styles.radioCircleActive]}>
+          {videoMode === 'camera' ? <View style={styles.radioDot} /> : null}
+        </View>
+        <Text style={styles.modeIcon}>🎥</Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.modeTitle}>Live camera</Text>
+          <Text style={styles.modeSub}>Open your camera and sell live.</Text>
+        </View>
+      </Pressable>
+      <Pressable
+        style={[styles.modeCard, videoMode === 'recorded' && styles.modeCardActive]}
+        onPress={() => setVideoMode('recorded')}
+        accessibilityState={{ selected: videoMode === 'recorded' }}
+      >
+        <View style={[styles.radioCircle, videoMode === 'recorded' && styles.radioCircleActive]}>
+          {videoMode === 'recorded' ? <View style={styles.radioDot} /> : null}
+        </View>
+        <Text style={styles.modeIcon}>🎬</Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.modeTitle}>Recorded video</Text>
+          <Text style={styles.modeSub}>Play your recorded video while you sell. Camera stays off.</Text>
+        </View>
+      </Pressable>
+      {videoMode === 'recorded' ? (
+        <View style={{ marginBottom: 12 }}>
+          <RecordedVideoPicker value={recVideo} onChange={setRecVideo} />
         </View>
       ) : null}
 
@@ -782,6 +849,21 @@ const styles = StyleSheet.create({
     borderWidth: 1.5, borderColor: C.border, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12,
   },
   seqTitle: { color: C.text, fontSize: 16, fontWeight: '800' },
+  modeCard: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 68,
+    paddingHorizontal: 16, paddingVertical: 12, marginBottom: 10,
+    backgroundColor: '#FFFFFF', borderWidth: 1.5, borderColor: '#E8E6E3', borderRadius: 16,
+  },
+  modeCardActive: { backgroundColor: '#FFF6BF', borderColor: C.yellow },
+  radioCircle: {
+    width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: '#D8D3CE',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  radioCircleActive: { borderColor: C.text },
+  radioDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: C.yellow },
+  modeIcon: { fontSize: 22 },
+  modeTitle: { color: C.text, fontSize: 16, fontWeight: '800' },
+  modeSub: { color: C.muted, fontSize: 13, marginTop: 3 },
   seqSub: { color: C.muted, fontSize: 13, marginTop: 3 },
   detailsToggle: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
