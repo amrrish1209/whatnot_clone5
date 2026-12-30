@@ -414,7 +414,11 @@ export default function ScheduleShowScreen() {
   const shows = [...(store?.shows ?? [])].sort((a, b) => a.dateTime.localeCompare(b.dateTime));
 
   return (
-    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
+    <View style={styles.root}>
+    <ScrollView
+      contentContainerStyle={[styles.content, { paddingBottom: 24 }]}
+      keyboardShouldPersistTaps="handled"
+    >
       <Text style={styles.h}>{editShowId ? 'Edit show' : 'Schedule a show'}</Text>
 
       <Text style={styles.label}>Show title</Text>
@@ -582,11 +586,7 @@ export default function ScheduleShowScreen() {
         </>
       ) : null}
 
-      {err ? <Text style={styles.error}>{err}</Text> : null}
       {doneMsg ? <Text style={styles.ok}>{doneMsg}</Text> : null}
-      <Pressable style={styles.btn} onPress={saveShow} disabled={busy}>
-        {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>{editShowId ? 'Save changes' : 'Schedule show'}</Text>}
-      </Pressable>
 
       <Text style={styles.h2}>My shows</Text>
       {!store ? (
@@ -691,14 +691,27 @@ export default function ScheduleShowScreen() {
           </View>
         </View>
       </Modal>
-
-
     </ScrollView>
+
+      <View style={[styles.bottomBar, { paddingBottom: insets.bottom + 12 }]}>
+        {err ? <Text style={styles.barError}>{err}</Text> : null}
+        <Pressable style={styles.btnBar} onPress={saveShow} disabled={busy}>
+          {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>{editShowId ? 'Save changes' : 'Schedule show'}</Text>}
+        </Pressable>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 16, backgroundColor: C.bg, flexGrow: 1, paddingBottom: 40 },
+  root: { flex: 1, backgroundColor: C.bg },
+  content: { padding: 16, backgroundColor: C.bg, paddingBottom: 24 },
+  bottomBar: {
+    backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: C.border,
+    paddingHorizontal: 16, paddingTop: 12,
+  },
+  barError: { color: '#b91c1c', backgroundColor: '#fef2f2', borderRadius: 10, padding: 9, marginBottom: 10, fontSize: 13 },
+  btnBar: { backgroundColor: C.text, borderRadius: 999, paddingVertical: 14, alignItems: 'center', minHeight: 52, justifyContent: 'center' },
   h: { color: C.text, fontSize: 22, fontWeight: '800', marginBottom: 4 },
   h2: { color: C.text, fontSize: 18, fontWeight: '800', marginTop: 26, marginBottom: 10 },
   label: { color: C.text, fontWeight: '700', marginTop: 14, marginBottom: 6 },
