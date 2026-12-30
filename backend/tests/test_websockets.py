@@ -908,7 +908,7 @@ def test_sequential_roll_auto_starts_next_items(client, accounts):
     queue:finished. No seller taps between items."""
     seller_tok, _seller = accounts["seller"]
     b1_tok, buyer1 = accounts["buyer1"]
-    s = client.post("/streams", json={"title": "Seq Roll", "category": "Sneakers", "sequential": True},
+    s = client.post("/streams", json={"title": "Seq Roll", "category": "Sneakers", "sequential": True, "lot_count": 3},
                     headers=auth(seller_tok))
     assert s.status_code == 201, s.text
     stream = s.json()
@@ -942,9 +942,17 @@ def test_sequential_roll_auto_starts_next_items(client, accounts):
         ended1 = _recv_until(bconn, "auction:ended", p1)
         assert ended1["status"] == "sold" and ended1["winner_id"] == buyer1["id"]
         assert ended1["next_product_id"] == p2
+        # Next lot is READY/waiting (pinned, no countdown, no auto-start).
+        assert ended1.get("next_auction") is None
+        assert ended1["next_product"]["status"] == "pinned"
+        # Bids are rejected until the seller starts Lot 2.
+        bconn.send_json({"type": "place_bid", "product_id": p2, "amount": "130"})
+        err = _recv_until(bconn, "error")
+        assert "start this lot soon" in err["detail"]
+        # Seller taps Start Lot 2 (saved 3s + sudden-death drive it).
+        sconn.send_json({"type": "start_auction", "product_id": p2})
         started2 = _recv_until(bconn, "auction:started", p2)
         assert 2.0 < started2["remaining_seconds"] <= 3.05
-        # Item 2's saved sudden-death flag drives the rolled auction.
         assert started2["sudden_death"] is True and started2["mode"] == "sudden_death"
         bconn.send_json({"type": "place_bid", "product_id": p2, "amount": "130"})
         placed2 = _recv_until(bconn, "bid:placed", p2)
@@ -952,6 +960,8 @@ def test_sequential_roll_auto_starts_next_items(client, accounts):
         assert placed2["ends_at"] == started2["ends_at"]  # sudden death: no extension
         ended2 = _recv_until(bconn, "auction:ended", p2)
         assert ended2["status"] == "sold" and ended2["next_product_id"] == p3
+        assert ended2["next_product"]["status"] == "pinned"
+        sconn.send_json({"type": "start_auction", "product_id": p3})
         started3 = _recv_until(bconn, "auction:started", p3)
         assert 1.0 < started3["remaining_seconds"] <= 2.05
         # No bid on item 3: unsold at expiry, then the queue is finished.
@@ -980,7 +990,7 @@ def test_expiry_sweeper_settles_and_rolls_without_any_socket(client, accounts, m
 
     monkeypatch.setattr(_settings, "EXPIRY_SWEEPER_ENABLED", True)
     seller_tok, _seller = accounts["seller"]
-    s = client.post("/streams", json={"title": "Sweeper Room", "category": "Sneakers", "sequential": True},
+    s = client.post("/streams", json={"title": "Sweeper Room", "category": "Sneakers", "sequential": True, "lot_count": 2},
                     headers=auth(seller_tok))
     assert s.status_code == 201, s.text
     stream = s.json()
@@ -1000,5 +1010,5 @@ def test_expiry_sweeper_settles_and_rolls_without_any_socket(client, accounts, m
     time.sleep(3.2)  # past the 1s deadline + a sweeper cycle; no reads yet
     products = {p["id"]: p for p in client.get(f"/streams/{stream['id']}/products").json()}
     assert products[p1["id"]]["status"] == "unsold"
-    assert products[p2["id"]]["status"] == "live"  # rolled without any seller tap
+    assert products[p2["id"]]["status"] == "pinned"  # readied without any seller tap
 

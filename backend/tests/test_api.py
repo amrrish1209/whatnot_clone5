@@ -2264,10 +2264,16 @@ def test_rest_sequential_roll_on_lazy_expiry_and_bid_after_end(client, accounts)
     products = _products_by_id(client, stream["id"])
     assert products[p1["id"]]["status"] == "sold"
     assert float(products[p1["id"]]["current_price"]) == 120  # late bid not accepted
-    # Sequential roll started item 2 with ITS saved 2s.
-    assert products[p2["id"]]["status"] == "live"
-    assert products[p2["id"]]["auction_ends_at"] is not None
-    assert 0 < _ends_delta(products[p2["id"]]["auction_ends_at"]) <= 2.5
+    # Sequential roll READIED item 2 (pinned/waiting, no countdown yet).
+    assert products[p2["id"]]["status"] == "pinned"
+    assert products[p2["id"]]["auction_ends_at"] is None
+    # Bids rejected until the seller starts Lot 2.
+    r = client.post(f"/products/{p2['id']}/bids", json={"amount": "130"}, headers=auth(btok))
+    assert r.status_code == 409 and r.json()["detail"] == "Seller will start this lot soon"
+    # Seller starts Lot 2: deadline = its saved 2s from the tap.
+    r = client.patch(f"/products/{p2['id']}/status", json={"status": "live"}, headers=auth(stok))
+    assert r.status_code == 200 and r.json()["auction_ends_at"] is not None
+    assert 0 < _ends_delta(r.json()["auction_ends_at"]) <= 2.5
     orders = [o for o in client.get("/orders", headers=auth(btok)).json()
               if o["product_id"] == p1["id"]]
     assert len(orders) == 1 and float(orders[0]["amount"]) == 120
@@ -2291,9 +2297,12 @@ def test_rest_manual_close_rolls_and_end_show_stops_everything(client, accounts)
     body = r.json()
     assert body["product"]["status"] == "sold" and body["order"] is not None
     assert body["next_product"] is not None and body["next_product"]["id"] == p2["id"]
-    assert body["next_product"]["status"] == "live"
-    assert body["next_product"]["auction_ends_at"] is not None
+    assert body["next_product"]["status"] == "pinned"  # ready/waiting, not started
+    assert body["next_product"]["auction_ends_at"] is None
 
+    # Seller starts Lot 2, then bidding works.
+    assert client.patch(f"/products/{p2['id']}/status", json={"status": "live"},
+                        headers=auth(stok)).status_code == 200
     assert client.post(f"/products/{p2['id']}/bids", json={"amount": "130"},
                        headers=auth(btok)).status_code == 201
     r = client.patch(f"/streams/{stream['id']}/status", json={"status": "ended"},
@@ -2334,9 +2343,10 @@ def test_skip_live_item_rolls_to_next(client, accounts):
     assert r.json()["product"]["status"] == "cancelled"
     assert r.json()["order"] is None
     assert r.json()["next_product"]["id"] == p2["id"]
+    assert r.json()["next_product"]["status"] == "pinned"  # ready/waiting
     products = _products_by_id(client, stream["id"])
     assert products[p1["id"]]["status"] == "cancelled"
-    assert products[p2["id"]]["status"] == "live"
+    assert products[p2["id"]]["status"] == "pinned"
 
 
 def test_rest_anti_sniping_extends_unless_sudden_death(client, accounts):
@@ -2472,7 +2482,7 @@ def test_generic_lots_generate_roll_and_order_lot_number(client, accounts):
     time.sleep(1.3)
     products = _products_by_id(client, stream["id"])
     assert products[p1["id"]]["status"] == "sold"
-    assert products[p2["id"]]["status"] == "live"
+    assert products[p2["id"]]["status"] == "pinned"  # ready/waiting for seller start
     live_stream = client.get(f"/streams/{stream['id']}").json()
     assert live_stream["current_lot"] == 2 and live_stream["lot_count"] == 3
 
@@ -2490,9 +2500,10 @@ def test_generic_lots_generate_roll_and_order_lot_number(client, accounts):
     assert sorted(p["lot_number"] for p in products.values()) == [1, 2, 3, 4, 5]
 
 
-def test_go_live_auto_starts_lot1_only_when_sequential(client, accounts):
+def test_go_live_readies_lot1_only_when_sequential(client, accounts):
     stok, _ = accounts["seller"]
-    # Sequential ON: going live auto-starts Lot 1 with its 10s default.
+    # Sequential ON: going live makes Lot 1 READY (pinned, no countdown
+    # until the seller taps Start Lot 1 auction); duration default 10s.
     s = client.post("/streams", json={"title": "AutoStart", "sequential": True, "lot_count": 3},
                     headers=auth(stok)).json()
     r = client.post(f"/streams/{s['id']}/lots", json={"count": 3}, headers=auth(stok))
@@ -2503,8 +2514,7 @@ def test_go_live_auto_starts_lot1_only_when_sequential(client, accounts):
     assert r.status_code == 200, r.text
     products = _products_by_id(client, s["id"])
     first = min(products.values(), key=lambda p: p["lot_number"])
-    assert first["status"] == "live" and first["auction_ends_at"] is not None
-    assert 0 < _ends_delta(first["auction_ends_at"]) <= 10.5
+    assert first["status"] == "pinned" and first["auction_ends_at"] is None
     others = [p for p in products.values() if p["id"] != first["id"]]
     assert all(p["status"] == "queued" for p in others)
     assert client.get(f"/streams/{s['id']}").json()["current_lot"] == 1

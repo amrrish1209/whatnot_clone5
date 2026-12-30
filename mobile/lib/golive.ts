@@ -71,7 +71,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   void (async () => {
     if (genericMode) {
       await createGenericLots(token, streamId, show, plannedLotCount ?? 1);
-      if (sequential) await autoStartFirstLot(token, streamId);
+      if (sequential) await readyFirstLot(token, streamId);
       return;
     }
     const created: Record<string, { first: number; ids: number[] }> = {};
@@ -101,25 +101,26 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
       }
       await saveStore(next);
     }
-    // Sequential go-live auto-starts Lot 1 (server sets its deadline and
-    // countdown; no extra seller tap). Manual mode leaves Lot 1 queued.
-    if (sequential) await autoStartFirstLot(token, streamId);
+    // Sequential go-live makes Lot 1 READY (pinned/waiting for the seller
+    // to tap Start Lot 1 auction). Manual mode leaves Lot 1 queued.
+    if (sequential) await readyFirstLot(token, streamId);
   })();
 
   return streamId;
 }
 
-/** Start the first queued lot after go-live creation (sequential ON). */
-async function autoStartFirstLot(token: string, streamId: number): Promise<void> {
+/** Pin Lot 1 ready after go-live creation (sequential ON): on screen,
+ *  waiting for the seller to tap "Start Lot 1 auction" — no countdown. */
+async function readyFirstLot(token: string, streamId: number): Promise<void> {
   try {
     const ps = await apiJson<ProductRaw[]>(`/streams/${streamId}/products`);
     const first = [...ps]
       .filter((p) => p.status === 'queued' || p.status === 'pinned')
       .sort((a, b) => a.queue_position - b.queue_position)[0];
-    if (first) {
+    if (first && first.status !== 'pinned') {
       await apiJson(`/products/${first.id}/status`, {
         method: 'PATCH',
-        body: { status: 'live' },
+        body: { status: 'pinned' },
         token,
       });
     }

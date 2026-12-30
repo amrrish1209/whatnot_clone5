@@ -81,7 +81,7 @@ from app.routers.auction import (
     effective_increment,
     product_duration_seconds,
     queue_exhausted,
-    roll_next_auction_product,
+    ready_next_auction_product,
 )
 from app.security import user_from_token
 
@@ -267,6 +267,11 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
             raise BidRejected("Product not found")
         if product.seller_id == user_id:
             raise BidRejected("Sellers cannot bid on their own products")
+        # Sequential ready lot: no bids until the seller starts that lot.
+        if product.status in (ProductStatus.QUEUED, ProductStatus.PINNED):
+            _seq_stream = db.get(Stream, product.stream_id)
+            if _seq_stream is not None and _seq_stream.sequential:
+                raise BidRejected("Seller will start this lot soon")
         pre_bid_ok = bool(getattr(product, "allow_pre_bids", False)) and product.status in (
             ProductStatus.QUEUED,
             ProductStatus.PINNED,
@@ -338,7 +343,7 @@ def place_bid_atomic(session_factory, *, product_id: int, user_id: int, amount: 
             order = _close_product(db, product)  # same transaction
             # Sequential roll in the same transaction as the Buy Now close.
             _stream_row = db.get(Stream, product.stream_id)
-            next_product = roll_next_auction_product(
+            next_product = ready_next_auction_product(
                 db, _stream_row, product.queue_position
             )
         db.commit()
@@ -388,31 +393,15 @@ def _settle_product(session_factory, product_id: int, allow_roll: bool = True) -
         sequential_on = bool(stream and getattr(stream, "sequential", False))
         next_product = None
         if allow_roll and sequential_on and stream is not None and stream.status == StreamStatus.LIVE:
-            next_product = roll_next_auction_product(db, stream, position)
+            next_product = ready_next_auction_product(db, stream, position)
             if next_product is not None:
                 db.commit()
                 db.refresh(next_product)
         queue_finished = bool(
             allow_roll and sequential_on and next_product is None and queue_exhausted(db, stream_id)
         )
+        # Next lot is READY/waiting (pinned, no countdown) — never auto-started.
         next_auction = None
-        if next_product is not None and next_product.auction_ends_at is not None:
-            ends_at = _aware(next_product.auction_ends_at)
-            next_auction = {
-                "product_id": next_product.id,
-                "current_price": str(next_product.current_price),
-                "starting_price": str(next_product.starting_price),
-                "ends_at": ends_at.isoformat(),
-                "remaining_seconds": round(
-                    max(0.0, (ends_at - datetime.now(timezone.utc)).total_seconds()), 3
-                ),
-                "sudden_death": bool(next_product.sudden_death),
-                "is_sudden_death": bool(next_product.sudden_death),
-                "mode": "sudden_death" if next_product.sudden_death else "standard",
-                "window_seconds": ANTI_SNIPING_WINDOW_SECONDS,
-                "extension_seconds": ANTI_SNIPING_EXTENSION_SECONDS,
-                "server_time": _server_time_ms(),
-            }
         return {
             "product_id": product.id,
             "status": product.status.value,
@@ -433,25 +422,13 @@ def _settle_product(session_factory, product_id: int, allow_roll: bool = True) -
 
 
 async def _broadcast_settlement(stream_id: int, payload: dict | None, session_factory) -> None:
-    """Broadcast an auction settlement: ended (with next-item info), the
-    next item's auction:started when sequential roll started it (arming
-    its countdown state first), full store updates, and queue:finished
-    when the queue is exhausted. Shared by countdown expiry and the
-    connect-time lazy expiry."""
+    """Broadcast an auction settlement: ended (with next-item info — the
+    next lot is READY/waiting, never auto-started), full store updates,
+    and queue:finished when the queue is exhausted. Shared by countdown
+    expiry and the connect-time lazy expiry."""
     if not payload:
         return
     await manager.broadcast(stream_id, {"type": "auction:ended", **payload})
-    next_id = payload.get("next_product_id")
-    if next_id and payload.get("next_auction"):
-        ends_at = _aware(datetime.fromisoformat(payload["next_auction"]["ends_at"]))
-        state = AuctionState(
-            product_id=next_id,
-            ends_at=ends_at,
-            sudden_death=bool(payload["next_auction"]["sudden_death"]),
-        )
-        state.task = asyncio.create_task(_countdown(stream_id, next_id, session_factory))
-        _auctions[stream_id] = state
-        await manager.broadcast(stream_id, {"type": "auction:started", **payload["next_auction"]})
     closed_payload = payload.get("product") or {
         "id": payload["product_id"],
         "status": payload["status"],
@@ -1158,7 +1135,6 @@ async def stream_socket(
                     finally:
                         db_count.close()
                     ended_payload = None
-                    started_payload = None
                     if order is not None:
                         # Buy Now reached: auction settles inside the bid
                         # transaction; stop the countdown timer.
@@ -1178,22 +1154,6 @@ async def stream_socket(
                             "next_product_id": next_product.id if next_product else None,
                             "server_time": _server_time_ms(),
                         }
-                        if next_product is not None and next_product.auction_ends_at is not None:
-                            # Sequential roll already started the next item in
-                            # the bid transaction — arm its countdown now.
-                            new_state = AuctionState(
-                                product_id=next_product.id,
-                                ends_at=_aware(next_product.auction_ends_at),
-                                sudden_death=bool(next_product.sudden_death),
-                            )
-                            new_state.task = asyncio.create_task(
-                                _countdown(stream_id, next_product.id, session_factory)
-                            )
-                            _auctions[stream_id] = new_state
-                            started_payload = {
-                                "type": "auction:started",
-                                **_auction_payload(new_state, next_product),
-                            }
                     bid_payload = {
                         "type": "bid:placed",
                         "product_id": product.id,
@@ -1224,8 +1184,6 @@ async def stream_socket(
                     })
                 if ended_payload:
                     await manager.broadcast(stream_id, ended_payload)
-                if started_payload:
-                    await manager.broadcast(stream_id, started_payload)
                 feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
                 feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
                 if next_product is not None:

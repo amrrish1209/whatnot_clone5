@@ -184,11 +184,13 @@ def next_queued_auction_product(
     return db.scalars(stmt).first()
 
 
-def roll_next_auction_product(
+def ready_next_auction_product(
     db: Session, stream: Stream | None, after_position: int | None
 ) -> Product | None:
-    """Sequential roll: start the next queued item when the show's
-    sequential flag is ON and the show is live. Flush only; caller commits.
+    """Sequential roll: make the next queued item READY when the show's
+    sequential flag is ON and the show is live: it becomes PINNED (on
+    screen, waiting for the seller) with NO countdown running — the
+    seller taps Start to begin its timer. Flush only; caller commits.
     Never loops: closed items are no longer QUEUED/PINNED, and the search
     is strictly after the just-closed item's position."""
     if stream is None or not getattr(stream, "sequential", False):
@@ -198,7 +200,12 @@ def roll_next_auction_product(
     nxt = next_queued_auction_product(db, stream.id, after_position)
     if nxt is None:
         return None
-    return start_product_auction(db, nxt)
+    nxt.status = ProductStatus.PINNED
+    nxt.auction_ends_at = None
+    if nxt.lot_number is not None:
+        stream.current_lot = nxt.lot_number
+    db.flush()
+    return nxt
 
 
 def queue_exhausted(db: Session, stream_id: int) -> bool:
@@ -222,7 +229,7 @@ def expire_product_if_due(
         return False, None, None
     order = _close_product(db, product)
     stream = db.get(Stream, product.stream_id)
-    nxt = roll_next_auction_product(db, stream, product.queue_position) if stream else None
+    nxt = ready_next_auction_product(db, stream, product.queue_position) if stream else None
     return True, order, nxt
 
 
@@ -309,9 +316,7 @@ def _expire_due_products(db: Session, stream_id: int, now=None) -> list[dict]:
         if nxt is not None:
             db.refresh(nxt)
         _publish_product_pair(closed, nxt)
-        if nxt is not None:
-            _schedule_ws_countdown(nxt)
-        elif sequential_on and queue_exhausted(db, stream_id):
+        if nxt is None and sequential_on and queue_exhausted(db, stream_id):
             _publish_queue_finished(stream_id)
     return outcomes
 
@@ -810,6 +815,11 @@ def place_bid(
         product = get_product_or_404(db, product_id)
     if product.seller_id == bidder.id:
         raise HTTPException(status_code=403, detail="Sellers cannot bid on their own products")
+    # Sequential ready lot: no bids until the seller starts that lot.
+    if product.status in (ProductStatus.QUEUED, ProductStatus.PINNED):
+        _seq_stream = db.get(Stream, product.stream_id)
+        if _seq_stream is not None and _seq_stream.sequential:
+            raise HTTPException(status_code=409, detail="Seller will start this lot soon")
     if not has_payment_method(db, bidder.id):
         raise HTTPException(
             status_code=402,
@@ -876,7 +886,7 @@ def place_bid(
     if product.buy_now_price is not None and payload.amount >= product.buy_now_price:
         order = _close_product(db, product)  # winning bid is this bid (highest amount)
         # Sequential roll in the same transaction as the close.
-        next_product = roll_next_auction_product(db, stream_row, product.queue_position)
+        next_product = ready_next_auction_product(db, stream_row, product.queue_position)
     elif (
         product.status == ProductStatus.LIVE
         and product.auction_ends_at is not None
@@ -914,10 +924,9 @@ def place_bid(
     _publish_product_pair(product, next_product)
     if order is not None:
         _pop_ws_auction_state(product.stream_id, product.id)
-    if next_product is not None:
-        _schedule_ws_countdown(next_product)
-    elif (
-        order is not None
+    if (
+        next_product is None
+        and order is not None
         and stream_row is not None
         and getattr(stream_row, "sequential", False)
         and queue_exhausted(db, product.stream_id)
@@ -975,7 +984,7 @@ def close_auction(
         raise HTTPException(status_code=409, detail="This product is already closed")
     stream_row = db.get(Stream, product.stream_id)
     order = _close_product(db, product)
-    next_product = roll_next_auction_product(db, stream_row, product.queue_position)
+    next_product = ready_next_auction_product(db, stream_row, product.queue_position)
     db.commit()
     db.refresh(product)
     if order is not None:
@@ -985,10 +994,9 @@ def close_auction(
         db.refresh(next_product)
     _pop_ws_auction_state(product.stream_id, product.id)
     _publish_product_pair(product, next_product)
-    if next_product is not None:
-        _schedule_ws_countdown(next_product)
-    elif (
-        stream_row is not None
+    if (
+        next_product is None
+        and stream_row is not None
         and getattr(stream_row, "sequential", False)
         and queue_exhausted(db, product.stream_id)
     ):
@@ -1022,7 +1030,7 @@ def skip_product(
     product.auction_ends_at = None
     product.sudden_death = False
     next_product = (
-        roll_next_auction_product(db, stream_row, position) if was_live else None
+        ready_next_auction_product(db, stream_row, position) if was_live else None
     )
     db.commit()
     db.refresh(product)
@@ -1031,10 +1039,9 @@ def skip_product(
     if was_live:
         _pop_ws_auction_state(product.stream_id, product.id)
     _publish_product_pair(product, next_product)
-    if next_product is not None:
-        _schedule_ws_countdown(next_product)
-    elif (
-        was_live
+    if (
+        next_product is None
+        and was_live
         and stream_row is not None
         and getattr(stream_row, "sequential", False)
         and queue_exhausted(db, product.stream_id)
