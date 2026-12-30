@@ -305,7 +305,7 @@ class ProductOut(BaseModel):
     lot_total: int | None = None
     min_increment: Decimal | None = None
     auction_ends_at: datetime | None = None
-    duration_seconds: int = 30
+    duration_seconds: int = 10
     sudden_death: bool = False
     allow_pre_bids: bool = False
     accept_offers: bool = False

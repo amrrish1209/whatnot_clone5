@@ -81,7 +81,7 @@ class GenerateLots(BaseModel):
 # extends. Mirrored by app.ws (imported there) — keep in sync.
 ANTI_SNIPING_WINDOW_SECONDS = 10.0
 ANTI_SNIPING_EXTENSION_SECONDS = 5.0
-DEFAULT_DURATION_SECONDS = 30
+DEFAULT_DURATION_SECONDS = 10
 
 
 def get_product_or_404(db: Session, product_id: int) -> Product:
@@ -560,6 +560,7 @@ def generate_lots(
             "already": True,
             "lot_count": stream.lot_count or len(existing),
             "first_lot_number": existing[0].lot_number or 1,
+            "first_product_id": existing[0].id,
         }
     total_after = (stream.lot_count or len(existing)) + payload.count if payload.append else payload.count
     if total_after > 100:
@@ -608,6 +609,7 @@ def generate_lots(
         "already": False,
         "lot_count": total_after,
         "first_lot_number": first_number,
+        "first_product_id": created[0].id if created else None,
     }
 
 

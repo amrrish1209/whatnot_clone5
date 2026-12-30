@@ -271,7 +271,7 @@ class Product(Base):
     # (a per-start override from the room is persisted back here). Default
     # 30s matches the apps' previous fixed timer; old rows backfilled by
     # migration also get 30.
-    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
     sudden_death: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
     )

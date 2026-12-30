@@ -571,4 +571,4 @@ export function categoryMatches(
   return titles.some((t) => group.title.some((k) => t.includes(k)));
 }
 
-export const AUCTION_SECONDS = 30;
+export const AUCTION_SECONDS = 10;

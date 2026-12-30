@@ -258,8 +258,21 @@ def update_stream_status(
     if payload.status == StreamStatus.ENDED:
         stream.ended_at = stream.ended_at or now
         stream.viewer_count = 0
+    # Sequential go-live auto-starts Lot 1 (no seller tap needed): start
+    # the first queued auction lot with its server deadline in this txn.
+    started_next = None
+    if payload.status == StreamStatus.LIVE and not was_live and getattr(stream, "sequential", False):
+        from app.routers.auction import roll_next_auction_product
+
+        started_next = roll_next_auction_product(db, stream, -1)
     db.commit()
     db.refresh(stream)
+    if started_next is not None:
+        db.refresh(started_next)
+        from app.routers.auction import _publish_product_pair, _schedule_ws_countdown
+
+        _publish_product_pair(started_next, None)
+        _schedule_ws_countdown(started_next)
     _publish_settled(settled)
     feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})
     if payload.status == StreamStatus.LIVE and not was_live:

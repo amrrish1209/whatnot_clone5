@@ -114,7 +114,9 @@ export default function RoomScreen() {
   const [remaining, setRemaining] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [followingSeller, setFollowingSeller] = useState(false);
-  const [durationSel, setDurationSel] = useState(30);
+  // Starts unset (no chip selected) until the lot's SAVED duration loads
+  // — never flashes a wrong default like 30s then jumps to the real one.
+  const [durationSel, setDurationSel] = useState<number | null>(null);
   const [autoPinId, setAutoPinId] = useState<number | null>(null);
   const [newLotTitle, setNewLotTitle] = useState('');
   const [newLotPrice, setNewLotPrice] = useState('10');
@@ -171,6 +173,7 @@ export default function RoomScreen() {
       ...products.map((x) => x.lot_number || 0),
     );
   const showBigLot = !!lot?.lot_number && !lot.image_url;
+  const selSecs = durationSel ?? lot?.duration_seconds ?? 10;
   const lotLabel = (p: ProductRaw) =>
     p.lot_number ? `Lot ${p.lot_number} of ${lotTotalFor(p)} · ` : '';
   const nextLot =
@@ -890,8 +893,9 @@ export default function RoomScreen() {
     }
   };
 
-  const pinLot = (p: ProductRaw, seconds: number) => {
-    if (!sendWs({ type: 'pin_product', product_id: p.id, duration_seconds: lotDurations[p.id] || seconds })) {
+  const pinLot = (p: ProductRaw, seconds: number | null) => {
+    const secs = lotDurations[p.id] || seconds || p.duration_seconds || 10;
+    if (!sendWs({ type: 'pin_product', product_id: p.id, duration_seconds: secs })) {
       setNotice('Live connection closed — reconnecting…');
     }
   };
@@ -940,7 +944,7 @@ export default function RoomScreen() {
           append: true,
           title: titleIsGeneric ? undefined : cur?.title,
           starting_price: cur?.starting_price,
-          duration_seconds: durationSel,
+          duration_seconds: durationSel ?? 10,
         },
         token,
       });
@@ -1012,7 +1016,7 @@ export default function RoomScreen() {
           description: '',
           category: stream?.category || 'Collectibles',
           starting_price: String(Math.max(1, Number(newLotPrice) || 1)),
-          duration_seconds: durationSel,
+          duration_seconds: durationSel ?? 10,
           sudden_death: false,
           lot_number: nextLotNumber,
           lot_total: Math.max(stream?.planned_lot_count || 0, nextLotNumber),
@@ -1464,7 +1468,9 @@ export default function RoomScreen() {
                 onPress={() => lot && pinLot(lot, durationSel)}
               >
                 <Text style={styles.pinBtnText}>
-                  {lotIsLive ? `↻ Restart · ${durationSel}s` : `▶ Start · ${durationSel}s`}
+                  {lotIsLive
+                    ? `↻ Restart${lot.lot_number ? ` Lot ${lot.lot_number}` : ''} · ${selSecs}s`
+                    : `▶ Start${lot.lot_number ? ` Lot ${lot.lot_number}` : ''} · ${selSecs}s`}
                 </Text>
               </Pressable>
               <Pressable style={styles.endBtn} onPress={endShow}>

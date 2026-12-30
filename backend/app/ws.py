@@ -8,10 +8,10 @@ Client -> server
                                                              screen (showcase,
                                                              no timer)
   {"type": "start_auction", "product_id": 1,
-   "duration_seconds": 30, "sudden_death": false}          seller only: start
+   "duration_seconds": 10, "sudden_death": false}          seller only: start
                                                              the countdown
   {"type": "pin_product", "product_id": 1,
-   "duration_seconds": 30}                                 legacy: pin + start
+   "duration_seconds": 10}                                 legacy: pin + start
   {"type": "place_bid", "product_id": 1, "amount": "120"}  atomic bid (below)
   {"type": "buy_now", "product_id": 1}                     fixed-price purchase
   {"type": "ping"}
@@ -89,7 +89,7 @@ from app.security import user_from_token
 # pushes the deadline out by the extension. Sudden Death never extends.
 # (Constants live in app.routers.auction so REST bids share the same rule;
 # with no explicit per-start override the defaults are window=10s, +5s.)
-DEFAULT_AUCTION_DURATION_SECONDS = 30.0
+DEFAULT_AUCTION_DURATION_SECONDS = 10.0
 
 logger = logging.getLogger(__name__)
 

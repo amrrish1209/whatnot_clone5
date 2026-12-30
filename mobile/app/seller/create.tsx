@@ -36,7 +36,7 @@ export default function CreateListingScreen() {
   const [format, setFormat] = useState<ListingFormat>('auction');
   const [price, setPrice] = useState('10');
   const [quantity, setQuantity] = useState('1');
-  const [duration, setDuration] = useState(30);
+  const [duration, setDuration] = useState(10);
   const [sequential, setSequential] = useState(true);
   const [preBids, setPreBids] = useState(true);
   const [offers, setOffers] = useState(false);
@@ -62,7 +62,7 @@ export default function CreateListingScreen() {
       setFormat(l.format);
       setPrice(l.format === 'buy_now' ? l.fixedPrice : l.startingBid);
       setQuantity(String(l.quantity || 1));
-      setDuration(l.auctionDuration || 30);
+      setDuration(l.auctionDuration || 10);
       setSequential(l.sequentialLots !== false);
       setPreBids(!!l.allowPreBids);
       setOffers(!!l.acceptOffers);

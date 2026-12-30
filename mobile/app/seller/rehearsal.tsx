@@ -59,7 +59,7 @@ export default function RehearsalScreen() {
   );
 
   const lot = listings[lotIndex];
-  const duration = lot?.auctionDuration || 30;
+  const duration = lot?.auctionDuration || 10;
 
   const pushChat = (user: string, text: string, sys?: boolean) =>
     setChat((prev) => [...prev.slice(-60), { user, text, sys }]);
