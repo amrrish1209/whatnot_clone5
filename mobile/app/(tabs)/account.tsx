@@ -20,6 +20,8 @@ import PaymentMethods from '../../lib/PaymentMethods';
 import { BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness, type BuyerReadiness } from '../../lib/buyerSetup';
 import { C, OrderRaw, User, apiJson, clearSession, loadSession, saveSession } from '../../lib/api';
 import { consumePushSettingsPending, fetchPushDeviceCount, getPushPermissionInfo, markPushSettingsPending, openAppNotificationSettings, pushPermissionStatus, readPushWanted, registerPushToken, requestPushPermissionWithPrompt, sendTestPush, syncExpoPushToken, unregisterPushDevice, writePushWanted } from '../../lib/push';
+import { COUNTRIES } from '../../lib/countries';
+import { DropdownField } from '../../lib/DropdownField';
 import {
   FIREBASE_CONFIGURED,
   backendAccountExists,
@@ -735,8 +737,7 @@ export default function AccountScreen() {
       <Row k="controls" open={openKey === 'controls'} onToggle={() => setOpenKey(openKey === 'controls' ? null : 'controls')} icon="👤⚙️" title="Account Controls">
         <Text style={styles.label}>Full name</Text>
         <TextInput style={styles.input} value={fullName} onChangeText={setFullName} />
-        <Text style={styles.label}>Country</Text>
-        <TextInput style={styles.input} value={country} onChangeText={setCountry} />
+        <DropdownField label="Country" value={country} options={COUNTRIES} onChange={setCountry} placeholder="Select country" />
         <Text style={styles.label}>Email</Text>
         <TextInput style={[styles.input, styles.disabled]} value={user.email} editable={false} />
         <Pressable style={styles.primaryBtn} onPress={saveProfile}>
