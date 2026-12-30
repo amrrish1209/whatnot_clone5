@@ -108,12 +108,12 @@ export function comingLabel(stream: BuyerStreamLike, nowMs: number = Date.now())
     d.getFullYear() === tomorrow.getFullYear() &&
     d.getMonth() === tomorrow.getMonth() &&
     d.getDate() === tomorrow.getDate();
-  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
   const base = sameDay
     ? `Today ${time}`
     : isTomorrow
       ? `Tomorrow ${time}`
-      : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
+      : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${time}`;
   const rel = relativeSuffix(t - nowMs, isTomorrow);
   return rel ? `${base} • ${rel}` : base;
 }

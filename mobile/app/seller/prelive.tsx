@@ -88,14 +88,14 @@ export default function PreLiveScreen() {
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <Text style={styles.h}>Pre-live check</Text>
       <Text style={styles.muted}>
-        {show.title} Â· {show.category} Â· {show.visibility === 'public' ? 'Public' : 'Followers only'}
-        {show.combinedShipping ? ' Â· Combined shipping' : ''}
+        {show.title} · {show.category} · {show.visibility === 'public' ? 'Public' : 'Followers only'}
+        {show.combinedShipping ? ' · Combined shipping' : ''}
       </Text>
 
       <View style={styles.card}>
-        <Text style={styles.cardH}>ðŸ”´ LIVE when you start</Text>
+        <Text style={styles.cardH}>🔴 LIVE when you start</Text>
         <Text style={styles.muted}>
-          Your room opens as soon as the stream is live â€” listings are uploaded in the background and appear in the
+          Your room opens as soon as the stream is live — listings are uploaded in the background and appear in the
           queue as they land. Camera publishing from the Expo app arrives with the LiveKit stage (next stage); product
           photos/videos already play for viewers.
         </Text>
@@ -119,7 +119,7 @@ export default function PreLiveScreen() {
           </Text>
         ))}
         {show.listingIds.length === 0 ? (
-          <Text style={styles.warn}>âš ï¸ This show has no products yet â€” you can go live and add lots from the room.</Text>
+          <Text style={styles.warn}>⚠️ This show has no products yet — you can go live and add lots from the room.</Text>
         ) : null}
       </View>
 
@@ -128,13 +128,13 @@ export default function PreLiveScreen() {
         {starting ? (
           <ActivityIndicator color={C.text} />
         ) : (
-          <Text style={styles.btnText}>{confirm ? 'Confirm â€” Start Show ðŸ”´' : 'Start Show / Go Live'}</Text>
+          <Text style={styles.btnText}>{confirm ? 'Confirm — Start Show 🔴' : 'Start Show / Go Live'}</Text>
         )}
       </Pressable>
       <Pressable style={styles.ghostBtn} onPress={() => router.back()} disabled={starting}>
         <Text style={styles.ghostBtnText}>Back</Text>
       </Pressable>
-      <Text style={styles.muted}>Tip: followers who turned on notifications get a â€œSeller is LIVEâ€ push when you start.</Text>
+      <Text style={styles.muted}>Tip: followers who turned on notifications get a “Seller is LIVE” push when you start.</Text>
     </ScrollView>
   );
 }

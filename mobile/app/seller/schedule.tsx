@@ -95,7 +95,7 @@ export default function ScheduleShowScreen() {
     const s = await loadStore();
     setStore(s);
     // Arriving via "Add to Show" on the listing-success screen: keep
-    // going â€” that listing stays picked in the running order.
+    // going — that listing stays picked in the running order.
     if (preselectListingId && s.listings.some((l) => l.id === preselectListingId)) {
       setPicked((prev) => (prev.includes(preselectListingId) ? prev : [preselectListingId]));
     }
@@ -222,7 +222,7 @@ export default function ScheduleShowScreen() {
   };
 
   // Show cover: pick from the gallery and upload it (same media endpoint as
-  // listing photos). Optional â€” cards fall back to bundled category art.
+  // listing photos). Optional — cards fall back to bundled category art.
   const pickCover = async () => {
     setErr('');
     try {
@@ -307,7 +307,7 @@ export default function ScheduleShowScreen() {
             token,
           }).catch(() => {});
         }
-        setDoneMsg(`âœ“ "${existing.title}" updated.`);
+        setDoneMsg(`✓ "${existing.title}" updated.`);
         router.back();
         return;
       }
@@ -372,7 +372,7 @@ export default function ScheduleShowScreen() {
       setLotCountText('');
       setSeqTouched(false);
       setSequentialOn(false); // next new show defaults to manual again
-      setDoneMsg(`âœ“ "${show.title}" scheduled â€” find it in My shows below.`);
+      setDoneMsg(`✓ "${show.title}" scheduled — find it in My shows below.`);
       if (fromAddToShow) {
         // Continuous flow from Add to Show: straight to the live
         // (pre-live) page instead of dropping back down.
@@ -447,20 +447,20 @@ export default function ScheduleShowScreen() {
 
       <Text style={styles.label}>Date</Text>
       <Pressable style={styles.pickerField} onPress={() => openPicker('date')} accessibilityLabel={pickedDate ? `Date ${friendlyDateLabel(pickedDate)}. Tap to change.` : 'Select date'}>
-        <Text style={styles.pickerIcon}>ðŸ“…</Text>
+        <Text style={styles.pickerIcon}>📅</Text>
         <Text style={[styles.pickerText, !pickedDate && styles.pickerPlaceholder]} numberOfLines={1}>
           {pickedDate ? friendlyDateLabel(pickedDate) : 'Select date'}
         </Text>
-        <Text style={styles.pickerCaret}>â–¾</Text>
+        <Text style={styles.pickerCaret}>▾</Text>
       </Pressable>
 
       <Text style={styles.label}>Start time</Text>
       <Pressable style={styles.pickerField} onPress={() => openPicker('time')} accessibilityLabel={pickedTime ? `Start time ${friendlyTimeLabel(pickedTime)}. Tap to change.` : 'Select time'}>
-        <Text style={styles.pickerIcon}>ðŸ•</Text>
+        <Text style={styles.pickerIcon}>🕐</Text>
         <Text style={[styles.pickerText, !pickedTime && styles.pickerPlaceholder]} numberOfLines={1}>
           {pickedTime ? friendlyTimeLabel(pickedTime) : 'Select time'}
         </Text>
-        <Text style={styles.pickerCaret}>â–¾</Text>
+        <Text style={styles.pickerCaret}>▾</Text>
       </Pressable>
 
       <DropdownField
@@ -477,7 +477,7 @@ export default function ScheduleShowScreen() {
             <View style={{ flex: 1, paddingRight: 10 }}>
               <Text style={styles.seqTitle}>
                 {effSeqOn
-                  ? `Sequential ON${lotCountText ? ` Â· ${lotCountText} lot${lotCountText === '1' ? '' : 's'}` : ''}`
+                  ? `Sequential ON${lotCountText ? ` · ${lotCountText} lot${lotCountText === '1' ? '' : 's'}` : ''}`
                   : 'Manual mode'}
               </Text>
               <Text style={styles.seqSub}>
@@ -523,7 +523,7 @@ export default function ScheduleShowScreen() {
         <View>
           <Pressable style={styles.detailsToggle} onPress={() => setDetailsOpen((v) => !v)}>
             <Text style={styles.detailsToggleText}>Add details (optional)</Text>
-            <Text style={styles.detailsCaret}>{detailsOpen ? 'â–¾' : 'â–¸'}</Text>
+            <Text style={styles.detailsCaret}>{detailsOpen ? '▾' : '▸'}</Text>
           </Pressable>
           {detailsOpen ? (
             <View>
@@ -550,7 +550,7 @@ export default function ScheduleShowScreen() {
                 </View>
               </View>
               <Text style={styles.muted}>
-                Applied to every lot (Lot 1 to Lot {Number.isFinite(slotCount) ? slotCount : 'N'}). No photo or per-lot entry needed â€” explain each item live.
+                Applied to every lot (Lot 1 to Lot {Number.isFinite(slotCount) ? slotCount : 'N'}). No photo or per-lot entry needed — explain each item live.
               </Text>
             </View>
           ) : null}
@@ -561,7 +561,7 @@ export default function ScheduleShowScreen() {
         <>
       <Text style={styles.label}>Your listings (tap to include, in order)</Text>
       {listings.length === 0 ? (
-        <Text style={styles.muted}>No listings yet â€” create one first, then schedule it here or go live straight away.</Text>
+        <Text style={styles.muted}>No listings yet — create one first, then schedule it here or go live straight away.</Text>
       ) : (
         listings.map((l) => {
           const on = picked.includes(l.id);
@@ -571,8 +571,8 @@ export default function ScheduleShowScreen() {
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.pickTitle} numberOfLines={1}>{l.title}</Text>
                 <Text style={styles.muted}>
-                  {l.format === 'auction' ? 'ðŸ”¨ Auction' : l.format === 'buy_now' ? 'ðŸ›ï¸ Buy Now' : 'ðŸŽ Giveaway'} Â· Â£{listingPrice(l) || 0}
-                  {l.quantity > 1 ? ` Â· qty ${l.quantity}` : ''}
+                  {l.format === 'auction' ? '🔨 Auction' : l.format === 'buy_now' ? '🛍️ Buy Now' : '🎁 Giveaway'} · £{listingPrice(l) || 0}
+                  {l.quantity > 1 ? ` · qty ${l.quantity}` : ''}
                 </Text>
               </View>
             </Pressable>
@@ -601,11 +601,11 @@ export default function ScheduleShowScreen() {
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.showTitle} numberOfLines={1}>{s.title}</Text>
                 <Text style={styles.muted}>
-                  {fmtDate(s.scheduledAt || s.dateTime)} Â· {s.listingIds.length} listing{s.listingIds.length === 1 ? '' : 's'} Â· {s.visibility === 'public' ? 'Public' : 'Followers only'}
+                  {fmtDate(s.scheduledAt || s.dateTime)} · {s.listingIds.length} listing{s.listingIds.length === 1 ? '' : 's'} · {s.visibility === 'public' ? 'Public' : 'Followers only'}
                 </Text>
               </View>
               <Pressable onPress={() => void toggleBookmark(s.id)} hitSlop={8} accessibilityLabel="Bookmark show">
-                <Text style={{ fontSize: 18 }}>{(store?.bookmarks ?? []).includes(s.id) ? 'ðŸ”–' : 'â˜†'}</Text>
+                <Text style={{ fontSize: 18 }}>{(store?.bookmarks ?? []).includes(s.id) ? '🔖' : '☆'}</Text>
               </Pressable>
               <View style={[styles.bucketPill, bucket === 'live' && styles.bucketLive]}>
                 <Text style={styles.bucketText}>{bucket.toUpperCase()}</Text>
@@ -615,7 +615,7 @@ export default function ScheduleShowScreen() {
                   style={styles.goBtn}
                   onPress={() => router.push({ pathname: '/seller/rehearsal', params: { showId: s.id } } as Href)}
                 >
-                  <Text style={styles.goBtnText}>ðŸŽ­ Rehearse</Text>
+                  <Text style={styles.goBtnText}>🎭 Rehearse</Text>
                 </Pressable>
               ) : null}
               {bucket !== 'live' ? (
@@ -652,6 +652,7 @@ export default function ScheduleShowScreen() {
       {Platform.OS !== 'ios' && androidPicker === 'date' && (
         <DateTimePicker
           mode="date"
+          locale="en"
           value={pickedDate ?? new Date()}
           minimumDate={startOfToday()}
           onChange={onAndroidPickerChange('date')}
@@ -660,6 +661,7 @@ export default function ScheduleShowScreen() {
       {Platform.OS !== 'ios' && androidPicker === 'time' && (
         <DateTimePicker
           mode="time"
+          locale="en"
           value={
             pickedTime ??
             (() => {
@@ -677,6 +679,7 @@ export default function ScheduleShowScreen() {
           {iosSheet ? (
             <DateTimePicker
               mode={iosSheet}
+              locale="en"
               display="spinner"
               value={iosTemp}
               minimumDate={iosSheet === 'date' ? startOfToday() : undefined}

@@ -1240,7 +1240,7 @@ export default function RoomScreen() {
   const waitingHost = !lot || lot.status === 'queued';
   const sName = sellerNameOf(stream);
   const showStartLabel = stream.started_at
-    ? new Date(stream.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    ? new Date(stream.started_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
     : null;
   const topSupporters = (() => {
     const m = new Map<string, number>();
