@@ -84,12 +84,13 @@ export default function ScheduleShowScreen() {
   // starts). Turning it ON asks "How many lots?" (1-50) and the lineup
   // becomes Lot 1..N auto-roll slots. Turning OFF keeps filled lots.
   const [sequentialOn, setSequentialOn] = useState(false);
-  const [lotCount, setLotCount] = useState(1);
+  const [lotCount, setLotCount] = useState(10);
   const [lotSheetOpen, setLotSheetOpen] = useState(false);
-  const [lotDraft, setLotDraft] = useState(1);
-  const [fillSlotIdx, setFillSlotIdx] = useState<number | null>(null);
-  const [applyDuration, setApplyDuration] = useState('30');
-  const [applyBid, setApplyBid] = useState('10');
+  const [lotDraft, setLotDraft] = useState(10);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [commonTitle, setCommonTitle] = useState('');
+  const [commonStartBid, setCommonStartBid] = useState('10');
+  const [commonDuration, setCommonDuration] = useState('10');
 
   const refresh = useCallback(async () => {
     const s = await loadStore();
@@ -111,8 +112,11 @@ export default function ScheduleShowScreen() {
         setPicked(existing.listingIds || []);
         setSequentialOn(existing.sequential === true);
         setLotCount(
-          Math.min(50, Math.max(1, existing.plannedLotCount || (existing.listingIds || []).length || 1)),
+          Math.min(100, Math.max(1, existing.lotCount || existing.plannedLotCount || (existing.listingIds || []).length || 10)),
         );
+        setCommonTitle(existing.commonTitle || '');
+        setCommonStartBid(existing.commonStartBid || '10');
+        setCommonDuration(String(existing.commonDuration || 10));
         const tz = existing.timeZone || DEFAULT_SHOW_TIMEZONE;
         setTimeZone(tz);
         const instant = new Date(existing.scheduledAt || existing.dateTime);
@@ -134,23 +138,12 @@ export default function ScheduleShowScreen() {
   const togglePick = (id: string) =>
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
-  const slotCount = Math.min(50, Math.max(lotCount, picked.length, 1));
+  // Lots to run: generic numbered lots when Sequential is ON, otherwise
+  // the manual picked listings in order.
+  const slotCount = sequentialOn ? Math.min(100, Math.max(1, lotCount)) : picked.length;
 
   const applyLotCount = (n: number) => {
-    const clamped = Math.min(50, Math.max(1, Math.floor(n) || 1));
-    if (clamped < picked.length) {
-      // Never silently delete filled lots: trim empty tail slots only.
-      Alert.alert(
-        'Remove empty lots?',
-        `This show has ${picked.length} filled lots. Only empty slots from the end will be removed — filled lots are never deleted.`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Keep filled lots', onPress: () => setLotCount(picked.length) },
-        ],
-      );
-      return;
-    }
-    setLotCount(clamped);
+    setLotCount(Math.min(100, Math.max(1, Math.floor(n) || 1)));
   };
 
   const onSequentialToggle = (v: boolean) => {
@@ -165,40 +158,13 @@ export default function ScheduleShowScreen() {
       );
       return;
     }
-    // Turning ON is the moment we ask how many lots (1-50).
+    // Turning ON is the moment we ask how many lots (1-100).
     setSequentialOn(true);
-    setLotDraft(slotCount);
+    setLotDraft(lotCount);
     setLotSheetOpen(true);
   };
 
-  const movePicked = (idx: number, dir: -1 | 1) => {
-    const j = idx + dir;
-    if (j < 0 || j >= picked.length) return;
-    const next = [...picked];
-    [next[idx], next[j]] = [next[j], next[idx]];
-    setPicked(next);
-  };
 
-  const applyToAllLots = async () => {
-    if (!picked.length) return setErr('Pick at least one lot first.');
-    setErr('');
-    try {
-      const s = await loadStore();
-      const bid = String(Math.max(1, Number(applyBid) || 1));
-      const secs = Math.min(3600, Math.max(1, Number(applyDuration) || 30));
-      for (const l of s.listings) {
-        if (picked.includes(l.id)) {
-          l.auctionDuration = secs;
-          if (l.format === 'auction') l.startingBid = bid;
-        }
-      }
-      await saveStore(s);
-      setStore(s);
-      setDoneMsg(`✓ Applied ${secs}s and £${bid} starting bid to all ${picked.length} lots. Edit any single lot in List an item to override just that one.`);
-    } catch {
-      setErr('Could not apply to all lots — try again.');
-    }
-  };
 
   // --- native pickers ---------------------------------------------------
   // Android: dialog calendar / clock (Confirm/Cancel built in; past dates
@@ -307,6 +273,11 @@ export default function ScheduleShowScreen() {
         existing.combinedShipping = combined;
         existing.sequential = sequentialOn;
         existing.plannedLotCount = slotCount;
+        existing.lotCount = sequentialOn ? slotCount : undefined;
+        existing.genericLots = sequentialOn;
+        existing.commonTitle = sequentialOn ? commonTitle.trim() || undefined : undefined;
+        existing.commonStartBid = sequentialOn ? commonStartBid : undefined;
+        existing.commonDuration = sequentialOn ? Math.min(3600, Math.max(1, Number(commonDuration) || 10)) : undefined;
         existing.listingIds = picked;
         existing.updatedAt = now;
         for (const l of s.listings) {
@@ -319,7 +290,7 @@ export default function ScheduleShowScreen() {
         if (existing.streamId && token) {
           await apiJson(`/streams/${existing.streamId}`, {
             method: 'PATCH',
-            body: { title: title.trim(), category, cover_url: coverUrl || '', scheduled_at: utc.toISOString(), sequential: sequentialOn, planned_lot_count: slotCount },
+            body: { title: title.trim(), category, cover_url: coverUrl || '', scheduled_at: utc.toISOString(), sequential: sequentialOn, planned_lot_count: slotCount, lot_count: sequentialOn ? slotCount : undefined },
             token,
           }).catch(() => {});
         }
@@ -342,6 +313,7 @@ export default function ScheduleShowScreen() {
               cover_url: coverUrl || '',
               sequential: sequentialOn,
               planned_lot_count: slotCount,
+              lot_count: sequentialOn ? slotCount : undefined,
               scheduled_at: utc.toISOString(),
             },
             token,
@@ -365,6 +337,11 @@ export default function ScheduleShowScreen() {
         combinedShipping: combined,
         sequential: sequentialOn,
         plannedLotCount: slotCount,
+        lotCount: sequentialOn ? slotCount : undefined,
+        genericLots: sequentialOn || undefined,
+        commonTitle: sequentialOn ? commonTitle.trim() || undefined : undefined,
+        commonStartBid: sequentialOn ? commonStartBid : undefined,
+        commonDuration: sequentialOn ? Math.min(3600, Math.max(1, Number(commonDuration) || 10)) : undefined,
         listingIds: picked,
         status: 'scheduled',
         streamId: backendStreamId,
@@ -379,7 +356,7 @@ export default function ScheduleShowScreen() {
       setStore(s);
       setTitle('');
       setPicked([]);
-      setLotCount(1);
+      setLotCount(10);
       setSequentialOn(false); // next new show defaults to manual again
       setDoneMsg(`✓ "${show.title}" scheduled — find it in My shows below.`);
       if (fromAddToShow) {
@@ -518,74 +495,46 @@ export default function ScheduleShowScreen() {
         <Switch value={combined} onValueChange={setCombined} trackColor={{ true: C.text }} />
       </View>
 
-      <Text style={styles.label}>Lineup — Lot 1 to Lot {slotCount}</Text>
-      {Array.from({ length: slotCount }, (_, i) => {
-        const l = listings.find((x) => x.id === picked[i]);
-        const photo = l?.media.find((m) => m.kind === 'photo');
-        return (
-          <View key={i} style={[styles.slotRow, !l && styles.slotRowEmpty]}>
-            <View style={styles.slotThumb}>
-              {photo ? (
-                <Image source={{ uri: mediaSrc(photo.url) }} style={styles.slotThumbImg} resizeMode="cover" />
-              ) : (
-                <Text style={{ fontSize: 20 }}>
-                  {l ? (l.format === 'auction' ? '🔨' : l.format === 'buy_now' ? '🛍️' : '🎁') : '➕'}
-                </Text>
-              )}
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.pickTitle} numberOfLines={1}>
-                Lot {i + 1}{l ? ` · ${l.title}` : ' · Empty'}
+      {sequentialOn ? (
+        <View>
+          <Pressable style={styles.detailsToggle} onPress={() => setDetailsOpen((v) => !v)}>
+            <Text style={styles.detailsToggleText}>Add details (optional)</Text>
+            <Text style={styles.detailsCaret}>{detailsOpen ? '▾' : '▸'}</Text>
+          </Pressable>
+          {detailsOpen ? (
+            <View>
+              <Text style={styles.label}>Common title</Text>
+              <TextInput
+                style={styles.input}
+                value={commonTitle}
+                onChangeText={setCommonTitle}
+                placeholder="e.g. Pokemon cards"
+                placeholderTextColor={C.muted}
+              />
+              <View style={styles.applyRow}>
+                <View style={{ flex: 1 }}>
+                  <DropdownField
+                    label="Duration for all lots"
+                    value={commonDuration}
+                    options={['10', '15', '30', '60']}
+                    onChange={setCommonDuration}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.label}>Starting bid (£)</Text>
+                  <TextInput style={styles.input} keyboardType="numeric" value={commonStartBid} onChangeText={setCommonStartBid} />
+                </View>
+              </View>
+              <Text style={styles.muted}>
+                Applied to every lot (Lot 1 to Lot {slotCount}). No photo or per-lot entry needed — explain each item live.
               </Text>
-              <Text style={styles.muted} numberOfLines={1}>
-                {l
-                  ? `${l.format === 'auction' ? 'Auction' : l.format === 'buy_now' ? 'Buy Now' : 'Giveaway'} · £${listingPrice(l) || 0}${l.format === 'auction' ? ` · ${l.auctionDuration || 30}s` : ''}`
-                  : 'Add an item to fill this lot'}
-              </Text>
             </View>
-            {l ? (
-              <>
-                <Pressable style={styles.slotBtn} disabled={i === 0} onPress={() => movePicked(i, -1)} hitSlop={6} accessibilityLabel={`Move Lot ${i + 1} up`}>
-                  <Text style={[styles.slotBtnText, i === 0 && styles.slotBtnDisabled]}>↑</Text>
-                </Pressable>
-                <Pressable style={styles.slotBtn} disabled={i >= picked.length - 1} onPress={() => movePicked(i, 1)} hitSlop={6} accessibilityLabel={`Move Lot ${i + 1} down`}>
-                  <Text style={[styles.slotBtnText, i >= picked.length - 1 && styles.slotBtnDisabled]}>↓</Text>
-                </Pressable>
-                <Pressable style={styles.slotBtn} onPress={() => togglePick(l.id)} hitSlop={6} accessibilityLabel={`Remove Lot ${i + 1}`}>
-                  <Text style={styles.slotBtnText}>✕</Text>
-                </Pressable>
-              </>
-            ) : (
-              <Pressable style={styles.addItemBtn} onPress={() => setFillSlotIdx(i)}>
-                <Text style={styles.addItemBtnText}>＋ Add item</Text>
-              </Pressable>
-            )}
-          </View>
-        );
-      })}
-
-      <View style={styles.applyCard}>
-        <Text style={styles.applyTitle}>Apply to all lots</Text>
-        <View style={styles.applyRow}>
-          <View style={{ flex: 1 }}>
-            <DropdownField
-              label="Duration"
-              value={applyDuration}
-              options={['10', '15', '30', '60']}
-              onChange={setApplyDuration}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.label}>Starting bid (£)</Text>
-            <TextInput style={styles.input} keyboardType="numeric" value={applyBid} onChangeText={setApplyBid} />
-          </View>
+          ) : null}
         </View>
-        <Pressable style={styles.applyBtn} onPress={() => void applyToAllLots()}>
-          <Text style={styles.applyBtnText}>Apply to all {picked.length} lots</Text>
-        </Pressable>
-        <Text style={styles.muted}>Per-lot override: edit that listing in List an item.</Text>
-      </View>
+      ) : null}
 
+      {!sequentialOn ? (
+        <>
       <Text style={styles.label}>Your listings (tap to include, in order)</Text>
       {listings.length === 0 ? (
         <Text style={styles.muted}>No listings yet — create one first, then schedule it here or go live straight away.</Text>
@@ -606,6 +555,8 @@ export default function ScheduleShowScreen() {
           );
         })
       )}
+        </>
+      ) : null}
 
       {err ? <Text style={styles.error}>{err}</Text> : null}
       {doneMsg ? <Text style={styles.ok}>{doneMsg}</Text> : null}
@@ -721,7 +672,7 @@ export default function ScheduleShowScreen() {
         </View>
       </Modal>
 
-      {/* How many lots? — bottom sheet, quick chips + stepper + 1-50 grid */}
+      {/* How many lots? — bottom sheet, quick chips + stepper + 1-100 grid */}
       <Modal visible={lotSheetOpen} transparent animationType="slide" onRequestClose={() => setLotSheetOpen(false)}>
         <Pressable style={styles.fill} onPress={() => setLotSheetOpen(false)} accessibilityLabel="Close" />
         <View style={[styles.lotSheet, { paddingBottom: insets.bottom + 16 }]}>
@@ -733,7 +684,7 @@ export default function ScheduleShowScreen() {
             </Pressable>
           </View>
           <View style={styles.quickRow}>
-            {[5, 10, 20, 30, 50].map((n) => (
+            {[10, 20, 50, 100].map((n) => (
               <Pressable
                 key={n}
                 style={[styles.quickChip, lotDraft === n && styles.quickChipActive]}
@@ -748,13 +699,13 @@ export default function ScheduleShowScreen() {
               <Text style={styles.stepBtnText}>−</Text>
             </Pressable>
             <Text style={styles.stepValue}>{lotDraft}</Text>
-            <Pressable style={styles.stepBtn} onPress={() => setLotDraft((v) => Math.min(50, v + 1))} accessibilityLabel="One more lot">
+            <Pressable style={styles.stepBtn} onPress={() => setLotDraft((v) => Math.min(100, v + 1))} accessibilityLabel="One more lot">
               <Text style={styles.stepBtnText}>＋</Text>
             </Pressable>
           </View>
           <ScrollView style={styles.gridScroll} bounces={false} keyboardShouldPersistTaps="handled">
             <View style={styles.gridWrap}>
-              {Array.from({ length: 50 }, (_, i) => i + 1).map((n) => (
+              {Array.from({ length: 100 }, (_, i) => i + 1).map((n) => (
                 <Pressable
                   key={n}
                   style={[styles.gridNum, lotDraft === n && styles.gridNumActive]}
@@ -778,49 +729,6 @@ export default function ScheduleShowScreen() {
         </View>
       </Modal>
 
-      {/* Fill an empty lot slot from existing listings */}
-      <Modal visible={fillSlotIdx !== null} transparent animationType="slide" onRequestClose={() => setFillSlotIdx(null)}>
-        <Pressable style={styles.fill} onPress={() => setFillSlotIdx(null)} accessibilityLabel="Close" />
-        <View style={[styles.lotSheet, { paddingBottom: insets.bottom + 16 }]}>
-          <View style={styles.handle} />
-          <View style={styles.lotSheetHead}>
-            <Text style={styles.lotSheetTitle}>Add item to Lot {(fillSlotIdx ?? 0) + 1}</Text>
-            <Pressable style={styles.lotCloseBtn} onPress={() => setFillSlotIdx(null)} hitSlop={8} accessibilityLabel="Close">
-              <Text style={styles.lotCloseText}>✕</Text>
-            </Pressable>
-          </View>
-          <ScrollView style={styles.gridScroll} bounces={false} keyboardShouldPersistTaps="handled">
-            {listings.filter((l) => !picked.includes(l.id)).length === 0 ? (
-              <Text style={styles.muted}>No listings left to add — create one first.</Text>
-            ) : (
-              listings
-                .filter((l) => !picked.includes(l.id))
-                .map((l) => (
-                  <Pressable
-                    key={l.id}
-                    style={styles.fillRow}
-                    onPress={() => {
-                      setPicked((prev) => [...prev, l.id]);
-                      setFillSlotIdx(null);
-                    }}
-                  >
-                    <Text style={styles.fillRowText} numberOfLines={1}>{l.title}</Text>
-                    <Text style={styles.muted}>£{listingPrice(l) || 0}</Text>
-                  </Pressable>
-                ))
-            )}
-          </ScrollView>
-          <Pressable
-            style={styles.setLotsBtn}
-            onPress={() => {
-              setFillSlotIdx(null);
-              router.push('/seller/create' as Href);
-            }}
-          >
-            <Text style={styles.setLotsBtnText}>＋ Create a new listing</Text>
-          </Pressable>
-        </View>
-      </Modal>
     </ScrollView>
   );
 }
@@ -898,6 +806,12 @@ const styles = StyleSheet.create({
   },
   seqTitle: { color: C.text, fontSize: 16, fontWeight: '800' },
   seqSub: { color: C.muted, fontSize: 13, marginTop: 3 },
+  detailsToggle: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingVertical: 14, marginTop: 4,
+  },
+  detailsToggleText: { color: C.text, fontWeight: '800', fontSize: 15 },
+  detailsCaret: { color: C.muted, fontSize: 16, fontWeight: '800' },
   slotRow: {
     flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14,
     borderWidth: 1.5, borderColor: C.border, marginBottom: 8, backgroundColor: '#fff',

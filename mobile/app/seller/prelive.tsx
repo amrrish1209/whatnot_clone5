@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -47,8 +46,10 @@ export default function PreLiveScreen() {
     );
   }
 
-  const plannedLots = show?.plannedLotCount || listings.length;
+  const plannedLots = show?.lotCount || show?.plannedLotCount || listings.length;
   const filledLots = listings.length;
+  const isSequential = show?.sequential === true;
+  const isGeneric = isSequential && listings.length === 0;
 
   const proceed = async (planned: number) => {
     if (starting) return;
@@ -74,23 +75,12 @@ export default function PreLiveScreen() {
       return;
     }
     if (starting) return;
-    if (filledLots === 0) {
+    if (!isSequential && filledLots === 0) {
       setErr('Add at least one lot before going live.');
       return;
     }
-    if (plannedLots > filledLots) {
-      const empty = plannedLots - filledLots;
-      Alert.alert(
-        `${empty} lot${empty === 1 ? ' is' : 's are'} empty`,
-        'Fill the empty lots now, or remove the empty slots and go live with the filled lots?',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Fill now', onPress: () => router.back() },
-          { text: 'Remove empty & go live', onPress: () => void proceed(filledLots) },
-        ],
-      );
-      return;
-    }
+    // Sequential (generic or listing lots): the count alone is enough —
+    // no per-lot entry or empty-slot warning. Manual needs filled lots.
     void proceed(plannedLots);
   };
 
@@ -114,7 +104,13 @@ export default function PreLiveScreen() {
             ? 'Manual mode — you start each lot yourself.'
             : `Sequential ON — Lot 1${plannedLots > 1 ? ` to Lot ${plannedLots}` : ''} auto-start when the previous lot ends.`}
         </Text>
-        <Text style={styles.muted}>Products: {show.listingIds.length} in running order</Text>
+        {isGeneric ? (
+          <Text style={styles.muted}>
+            Lot 1 to Lot {plannedLots} — generic lots{show.commonTitle ? ` (“${show.commonTitle}”)` : ''}. You’ll explain each item live; no product entry needed.
+          </Text>
+        ) : (
+          <Text style={styles.muted}>Products: {show.listingIds.length} in running order</Text>
+        )}
         {listings.map((l, i) => (
           <Text key={l.id} style={styles.muted}>
             Lot {i + 1}. {l.format === 'auction' ? '🔨' : l.format === 'buy_now' ? '🛍️' : '🎁'} {l.title} — £{listingPrice(l) || 0}

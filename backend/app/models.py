@@ -182,6 +182,11 @@ class Stream(Base):
     # Planned number of lots in the show lineup (1-50), set from the
     # seller's "How many lots" picker. Null for instant/legacy shows.
     planned_lot_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Sequential-lots lineup size (1-100) when sequential is ON. Kept in
+    # sync with planned_lot_count (legacy alias column).
+    lot_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Lot number currently running (set when a lot starts); null in manual mode.
+    current_lot: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
@@ -413,6 +418,15 @@ class Order(Base):
         if self.seller is None:
             return ""
         return self.seller.full_name or self.seller.username
+
+    @hybrid_property
+    def product_title(self) -> str:
+        return self.product.title if self.product is not None else ""
+
+    @hybrid_property
+    def lot_number(self):
+        return self.product.lot_number if self.product is not None else None
+
     buyer: Mapped[User] = relationship("User", foreign_keys=[buyer_id], back_populates="purchases")
     seller: Mapped[User] = relationship("User", foreign_keys=[seller_id], back_populates="sales")
     bid: Mapped[Bid | None] = relationship(back_populates="order")

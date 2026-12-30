@@ -170,8 +170,10 @@ class StreamCreate(BaseModel):
     sequential: bool = False
     # Planned start (UTC ISO). Must be in the future when provided.
     scheduled_at: datetime | None = None
-    # Planned lots in the lineup (1-50).
-    planned_lot_count: int | None = Field(default=None, ge=1, le=50)
+    # Planned lots in the lineup (1-100). lot_count is the current name;
+    # planned_lot_count is the legacy alias (kept in sync server-side).
+    planned_lot_count: int | None = Field(default=None, ge=1, le=100)
+    lot_count: int | None = Field(default=None, ge=1, le=100)
 
 
 class StreamUpdate(BaseModel):
@@ -181,7 +183,8 @@ class StreamUpdate(BaseModel):
     category: str | None = Field(default=None, max_length=80)
     cover_url: str | None = Field(default=None, max_length=500)
     scheduled_at: datetime | None = None
-    planned_lot_count: int | None = Field(default=None, ge=1, le=50)
+    planned_lot_count: int | None = Field(default=None, ge=1, le=100)
+    lot_count: int | None = Field(default=None, ge=1, le=100)
     sequential: bool | None = None
 
 
@@ -222,6 +225,8 @@ class StreamOut(BaseModel):
     ended_at: datetime | None
     scheduled_at: datetime | None = None
     planned_lot_count: int | None = None
+    lot_count: int | None = None
+    current_lot: int | None = None
     last_seen_at: datetime | None = None
     created_at: datetime
 
@@ -357,6 +362,8 @@ class OrderOut(BaseModel):
     seller_username: str = ""
     seller_name: str = ""
     bid_id: int | None
+    product_title: str = ""
+    lot_number: int | None = None
     amount: Decimal
     status: OrderStatus
     payment_provider: str = ""
