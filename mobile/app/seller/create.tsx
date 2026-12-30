@@ -195,7 +195,10 @@ export default function CreateListingScreen() {
   };
 
   return (
-    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
+    <ScrollView
+      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}
+      keyboardShouldPersistTaps="handled"
+    >
       <Text style={styles.h}>{editId ? 'Edit listing' : 'Create listing'}</Text>
 
       <Text style={styles.label}>Photos</Text>
@@ -332,7 +335,7 @@ export default function CreateListingScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 16, backgroundColor: C.bg, flexGrow: 1, paddingBottom: 40 },
+  content: { padding: 16, backgroundColor: C.bg, paddingBottom: 24 },
   h: { color: C.text, fontSize: 22, fontWeight: '800', marginBottom: 8 },
   label: { color: C.text, fontWeight: '700', marginTop: 14, marginBottom: 6 },
   input: { backgroundColor: C.input, borderColor: C.border, borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: C.text },
