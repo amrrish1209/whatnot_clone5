@@ -1073,6 +1073,8 @@ async def stream_socket(
                         product.auction_ends_at = ends_at
                         product.duration_seconds = int(round(duration))
                         product.sudden_death = sudden_death
+                        if product.lot_number is not None:
+                            stream.current_lot = product.lot_number
                         db.commit()
                         db.refresh(product)
                         # (Re)start countdown: replace any previous timer.

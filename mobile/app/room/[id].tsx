@@ -163,7 +163,14 @@ export default function RoomScreen() {
   const lot = products[lotIndex] ?? products[0];
   // "Lot 3 of 20": denominator is the biggest planned/known lot total.
   const lotTotalFor = (p: ProductRaw) =>
-    Math.max(p.lot_total || 0, p.lot_number || 0, ...products.map((x) => x.lot_number || 0));
+    Math.max(
+      p.lot_total || 0,
+      p.lot_number || 0,
+      stream?.lot_count || 0,
+      stream?.planned_lot_count || 0,
+      ...products.map((x) => x.lot_number || 0),
+    );
+  const showBigLot = !!lot?.lot_number && !lot.image_url;
   const lotLabel = (p: ProductRaw) =>
     p.lot_number ? `Lot ${p.lot_number} of ${lotTotalFor(p)} · ` : '';
   const nextLot =
@@ -920,6 +927,31 @@ export default function RoomScreen() {
 
   // Skip the current item without selling it; rolls to the next item when
   // sequential roll is ON and this item was live.
+  // Append 10 more generic lots mid-live (numbering continues, total updates).
+  const appendLots = async () => {
+    if (!token || !stream?.sequential) return;
+    try {
+      const cur = lot;
+      const titleIsGeneric = !cur?.title || /^Lot \d+$/.test(cur.title.trim());
+      const r = await apiJson<{ lot_count: number }>(`/streams/${streamId}/lots`, {
+        method: 'POST',
+        body: {
+          count: 10,
+          append: true,
+          title: titleIsGeneric ? undefined : cur?.title,
+          starting_price: cur?.starting_price,
+          duration_seconds: durationSel,
+        },
+        token,
+      });
+      setStream((prev) => (prev ? { ...prev, lot_count: r.lot_count, planned_lot_count: r.lot_count } : prev));
+      setNotice(`10 lots added — now ${r.lot_count} lots.`);
+      await loadProductsOnly();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'Could not add lots.');
+    }
+  };
+
   const skipLot = async () => {
     if (!token || !lot) return;
     try {
@@ -1417,6 +1449,7 @@ export default function RoomScreen() {
             </Pressable>
             {lot ? (
               <Text style={styles.dockTitle} numberOfLines={1}>
+                {showBigLot ? <Text style={styles.bigLot}>Lot {lot.lot_number}</Text> : null}
                 {lotLabel(lot)}{lot.title} · {money(lot.current_price)}
               </Text>
             ) : null}
@@ -1448,6 +1481,11 @@ export default function RoomScreen() {
                 <Pressable style={styles.ghostBtnDark} onPress={() => void skipLot()}>
                   <Text style={styles.ghostBtnDarkText}>Skip item</Text>
                 </Pressable>
+                {stream?.sequential ? (
+                  <Pressable style={styles.ghostBtnDark} onPress={() => void appendLots()}>
+                    <Text style={styles.ghostBtnDarkText}>＋10 lots</Text>
+                  </Pressable>
+                ) : null}
               </View>
             ) : null}
             <View style={styles.customRow}>
@@ -1573,6 +1611,7 @@ export default function RoomScreen() {
               <>
                 <View style={styles.dockHead}>
                   <View style={{ flex: 1, minWidth: 0 }}>
+                    {showBigLot ? <Text style={styles.bigLot}>Lot {lot.lot_number}</Text> : null}
                     <Text style={styles.dockTitle} numberOfLines={1}>{lotLabel(lot)}{lot.title}</Text>
                     <Pressable
                       onPress={() => {
@@ -2019,6 +2058,7 @@ const styles = StyleSheet.create({
   quickHint: { color: C.muted, fontSize: 11, fontWeight: '600', marginLeft: 2 },
   dockHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
   nextLotLine: { color: C.muted, fontSize: 12, fontWeight: '600', marginTop: 2 },
+  bigLot: { color: C.text, fontSize: 26, fontWeight: '900', marginBottom: 2 },
   dockTitle: { color: C.text, fontWeight: '800', fontSize: 15 },
   dockBid: { color: C.text, fontWeight: '900', fontSize: 22, marginTop: 2 },
   dockTimer: { color: C.text, backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, fontWeight: '900', fontSize: 14, overflow: 'hidden' },

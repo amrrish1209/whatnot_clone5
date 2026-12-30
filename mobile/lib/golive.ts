@@ -23,11 +23,13 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   // manual. The seller can still pause/resume it in the room switch.
   const sequential = show.sequential === true;
   const plannedLotCount =
-    show.plannedLotCount && show.plannedLotCount >= 1
-      ? Math.min(50, Math.floor(show.plannedLotCount))
+    (show.lotCount || show.plannedLotCount) && (show.lotCount || show.plannedLotCount)! >= 1
+      ? Math.min(100, Math.floor(show.lotCount || show.plannedLotCount!))
       : show.listingIds.length > 0
-        ? Math.min(50, show.listingIds.length)
+        ? Math.min(100, show.listingIds.length)
         : undefined;
+  // Number-only generic lots: seller chose a count, no per-lot entry.
+  const genericMode = sequential && (show.genericLots === true || show.listingIds.length === 0);
   // Scheduled shows already have their backend stream (created at
   // schedule time so buyers see them as Coming): go live on THAT stream
   // (early starts included). Fresh shows create one now; scheduled_at is
@@ -37,7 +39,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   if (streamId) {
     await apiJson(`/streams/${streamId}`, {
       method: 'PATCH',
-      body: { sequential, planned_lot_count: plannedLotCount ?? null },
+      body: { sequential, planned_lot_count: plannedLotCount ?? null, lot_count: sequential ? plannedLotCount ?? null : undefined },
       token,
     }).catch(() => {});
     await apiJson(`/streams/${streamId}/status`, {
@@ -48,7 +50,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   } else {
     const stream = await apiJson<{ id: number }>('/streams', {
       method: 'POST',
-      body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '', sequential, planned_lot_count: plannedLotCount ?? null },
+      body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '', sequential, planned_lot_count: plannedLotCount ?? null, lot_count: sequential ? plannedLotCount ?? null : undefined },
       token,
     });
     streamId = stream.id;
@@ -67,6 +69,10 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   }
 
   void (async () => {
+    if (genericMode) {
+      await createGenericLots(token, streamId, show, plannedLotCount ?? 1);
+      return;
+    }
     const created: Record<string, { first: number; ids: number[] }> = {};
     const lotTotal = plannedLotCount ?? show.listingIds.length;
     for (let idx = 0; idx < show.listingIds.length; idx++) {
@@ -97,6 +103,64 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   })();
 
   return streamId;
+}
+
+/**
+ * Generic numbered lots (Lot 1..N) with optional common title/start bid/
+ * duration. Server endpoint creates them atomically and is idempotent
+ * (safe on retry); client-side minimal products are the fallback.
+ */
+async function createGenericLots(
+  token: string,
+  streamId: number,
+  show: ScheduledShow,
+  count: number,
+): Promise<void> {
+  const commonTitle = (show.commonTitle || '').trim() || undefined;
+  const startBid = show.commonStartBid ? String(Math.max(1, Number(show.commonStartBid) || 10)) : undefined;
+  const dur = show.commonDuration
+    ? Math.min(3600, Math.max(1, show.commonDuration))
+    : undefined;
+  try {
+    await apiJson(`/streams/${streamId}/lots`, {
+      method: 'POST',
+      body: {
+        count,
+        title: commonTitle,
+        starting_price: startBid,
+        duration_seconds: dur,
+        sudden_death: false,
+      },
+      token,
+    });
+    return;
+  } catch {
+    // fall through to client-side creation below
+  }
+  for (let i = 0; i < count; i += 8) {
+    const batch = Array.from({ length: Math.min(8, count - i) }, (_, k) => i + k + 1);
+    await Promise.all(
+      batch.map((n) =>
+        apiJson(`/streams/${streamId}/products`, {
+          method: 'POST',
+          token,
+          body: {
+            title: commonTitle || `Lot ${n}`,
+            description: '',
+            category: show.category || 'Collectibles',
+            condition: '',
+            starting_price: startBid || '10',
+            duration_seconds: dur || 30,
+            sudden_death: false,
+            lot_number: n,
+            lot_total: count,
+            listing_type: 'auction',
+            stock: 1,
+          },
+        }).catch(() => null),
+      ),
+    );
+  }
 }
 
 async function createOne(

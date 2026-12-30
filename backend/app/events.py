@@ -35,6 +35,8 @@ def stream_payload(stream) -> dict:
             stream.scheduled_at.isoformat() if getattr(stream, "scheduled_at", None) else None
         ),
         "planned_lot_count": getattr(stream, "planned_lot_count", None),
+        "lot_count": getattr(stream, "lot_count", None),
+        "current_lot": getattr(stream, "current_lot", None),
     }
 
 

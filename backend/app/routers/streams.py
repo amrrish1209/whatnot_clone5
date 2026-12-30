@@ -149,7 +149,12 @@ def create_stream(
         cover_url=payload.cover_url,
         sequential=bool(payload.sequential),
         scheduled_at=_validated_scheduled_at(payload.scheduled_at),
-        planned_lot_count=payload.planned_lot_count,
+        planned_lot_count=(
+            payload.lot_count if payload.lot_count is not None else payload.planned_lot_count
+        ),
+        lot_count=(
+            payload.lot_count if payload.lot_count is not None else payload.planned_lot_count
+        ),
     )
     db.add(stream)
     db.commit()
@@ -307,8 +312,10 @@ def update_stream(
         stream.category = data["category"]
     if data.get("cover_url") is not None:
         stream.cover_url = data["cover_url"]
-    if "planned_lot_count" in data:
-        stream.planned_lot_count = data["planned_lot_count"]
+    if "planned_lot_count" in data or "lot_count" in data:
+        resolved = data.get("lot_count") if data.get("lot_count") is not None else data.get("planned_lot_count")
+        stream.lot_count = resolved
+        stream.planned_lot_count = resolved
     if data.get("sequential") is not None:
         stream.sequential = bool(data["sequential"])
     db.commit()

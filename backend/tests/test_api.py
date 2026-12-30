@@ -2425,7 +2425,7 @@ def test_scheduled_at_validation_reminders_and_go_live_push(client, accounts, mo
 
 def test_planned_lot_count_validation_and_patch(client, accounts):
     stok, _ = accounts["seller"]
-    r = client.post("/streams", json={"title": "Too Many", "planned_lot_count": 51}, headers=auth(stok))
+    r = client.post("/streams", json={"title": "Too Many", "planned_lot_count": 101}, headers=auth(stok))
     assert r.status_code == 422
     r = client.post("/streams", json={"title": "Zero Lots", "planned_lot_count": 0}, headers=auth(stok))
     assert r.status_code == 422
@@ -2435,6 +2435,59 @@ def test_planned_lot_count_validation_and_patch(client, accounts):
     assert r.json()["planned_lot_count"] == 20 and r.json()["sequential"] is True
     r = client.patch(f"/streams/{r.json()['id']}", json={"planned_lot_count": 25}, headers=auth(stok))
     assert r.status_code == 200 and r.json()["planned_lot_count"] == 25
+
+
+def test_generic_lots_generate_roll_and_order_lot_number(client, accounts):
+    stok, _ = accounts["seller"]
+    btok, _buyer = accounts["buyer"]
+    stream = _seq_stream(client, stok, sequential=True)
+
+    # Sequential OFF stream cannot generate lots.
+    manual = client.post("/streams", json={"title": "Manual"}, headers=auth(stok)).json()
+    r = client.post(f"/streams/{manual['id']}/lots", json={"count": 3}, headers=auth(stok))
+    assert r.status_code == 409
+
+    # 101 lots rejected by schema validation.
+    r = client.post(f"/streams/{stream['id']}/lots", json={"count": 101}, headers=auth(stok))
+    assert r.status_code == 422
+
+    r = client.post(f"/streams/{stream['id']}/lots", json={
+        "count": 3, "title": "Pokemon cards", "starting_price": "100",
+        "duration_seconds": 1, "sudden_death": True}, headers=auth(stok))
+    assert r.status_code == 200, r.text
+    assert r.json()["created"] == 3 and r.json()["lot_count"] == 3 and r.json()["first_lot_number"] == 1
+
+    # Idempotent without append.
+    r = client.post(f"/streams/{stream['id']}/lots", json={"count": 3}, headers=auth(stok))
+    assert r.status_code == 200 and r.json()["created"] == 0 and r.json()["already"] is True
+
+    products = client.get(f"/streams/{stream['id']}/products").json()
+    assert [p["lot_number"] for p in products] == [1, 2, 3]
+    assert all(p["title"] == "Pokemon cards" and p["duration_seconds"] == 1 for p in products)
+
+    # Lot 1 runs, buyer wins it, lazy expiry rolls to Lot 2.
+    p1, p2 = products[0], products[1]
+    assert client.patch(f"/products/{p1['id']}/status", json={"status": "live"}, headers=auth(stok)).status_code == 200
+    assert client.post(f"/products/{p1['id']}/bids", json={"amount": "120"}, headers=auth(btok)).status_code == 201
+    time.sleep(1.3)
+    products = _products_by_id(client, stream["id"])
+    assert products[p1["id"]]["status"] == "sold"
+    assert products[p2["id"]]["status"] == "live"
+    live_stream = client.get(f"/streams/{stream['id']}").json()
+    assert live_stream["current_lot"] == 2 and live_stream["lot_count"] == 3
+
+    orders = [o for o in client.get("/orders", headers=auth(btok)).json() if o["product_id"] == p1["id"]]
+    assert len(orders) == 1
+    assert orders[0]["lot_number"] == 1
+    assert orders[0]["product_title"] == "Pokemon cards"
+    assert float(orders[0]["amount"]) == 120
+
+    # Append during live: numbering continues, total updates.
+    r = client.post(f"/streams/{stream['id']}/lots", json={"count": 2, "append": True}, headers=auth(stok))
+    assert r.status_code == 200, r.text
+    assert r.json()["created"] == 2 and r.json()["lot_count"] == 5 and r.json()["first_lot_number"] == 4
+    products = _products_by_id(client, stream["id"])
+    assert sorted(p["lot_number"] for p in products.values()) == [1, 2, 3, 4, 5]
 
 
 def test_streams_list_live_first_then_soonest(client, accounts):

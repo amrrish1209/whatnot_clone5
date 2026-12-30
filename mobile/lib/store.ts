@@ -67,6 +67,14 @@ export interface ScheduledShow {
   sequential?: boolean;
   /** Planned lots in the lineup (1-50) from the "How many lots" picker. */
   plannedLotCount?: number;
+  /** Number-only sequential lots (1-100): generic Lot 1..N records are
+   *  generated at go-live; no per-lot product entry required. */
+  lotCount?: number;
+  genericLots?: boolean;
+  /** Optional common details applied to every generic lot. */
+  commonTitle?: string;
+  commonStartBid?: string;
+  commonDuration?: number;
   listingIds: string[];
   status: 'draft' | 'scheduled' | 'live' | 'past';
   streamId?: number;

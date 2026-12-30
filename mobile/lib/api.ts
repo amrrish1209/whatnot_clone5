@@ -45,6 +45,8 @@ export type StreamRaw = {
   viewer_count: number;
   sequential?: boolean;
   planned_lot_count?: number | null;
+  lot_count?: number | null;
+  current_lot?: number | null;
   scheduled_at?: string | null;
   started_at?: string | null;
   last_seen_at?: string | null;
@@ -148,6 +150,8 @@ export type OrderRaw = {
   buyer_id: number;
   seller_id: number;
   amount: string;
+  product_title?: string;
+  lot_number?: number | null;
   status: string;
   payment_status?: string;
   payment_intent_id?: string | null;

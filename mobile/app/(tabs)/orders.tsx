@@ -115,7 +115,11 @@ export default function OrdersScreen() {
         visible.map((o) => (
           <View key={o.id} style={styles.card}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Product #{o.product_id}</Text>
+              <Text style={styles.title}>
+                {o.lot_number
+                  ? `Lot ${o.lot_number}${o.product_title && !/^Lot \d+$/.test(o.product_title.trim()) ? ` — ${o.product_title}` : ''}`
+                  : o.product_title || `Product #${o.product_id}`}
+              </Text>
               <Text style={styles.muted}>
                 {tab === 'bought' ? `from Seller #${o.seller_id}` : `to Buyer #${o.buyer_id}`} ·{' '}
                 {STATUS_LABEL[o.status] ?? o.status}

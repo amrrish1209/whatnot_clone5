@@ -7,7 +7,7 @@ from datetime import timezone as _timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -62,6 +62,18 @@ class CloseOut(BaseModel):
     order: OrderOut | None
     # Set when sequential roll immediately started the next queued item.
     next_product: ProductOut | None = None
+
+
+class GenerateLots(BaseModel):
+    """Create generic numbered lots (Lot 1..N) without per-lot product
+    entry. Optional common title/start bid/duration apply to every lot."""
+
+    count: int = Field(ge=1, le=100)
+    title: str | None = Field(default=None, max_length=300)
+    starting_price: Decimal | None = Field(default=None, gt=0)
+    duration_seconds: int | None = Field(default=None, ge=1, le=3600)
+    sudden_death: bool = False
+    append: bool = False
 
 
 # Anti-sniping (Standard mode): a bid landing with <= this many seconds
@@ -140,10 +152,15 @@ def product_duration_seconds(product: Product) -> int:
 
 def start_product_auction(db: Session, product: Product, now=None) -> Product:
     """Go live with a server deadline: auction_ends_at = now + the item's
-    own duration_seconds. Flush only — caller commits."""
+    own duration_seconds. Also stamps streams.current_lot for numbered
+    lots. Flush only — caller commits."""
     now = now or utcnow()
     product.status = ProductStatus.LIVE
     product.auction_ends_at = now + _timedelta(seconds=product_duration_seconds(product))
+    if product.lot_number is not None:
+        _stream = db.get(Stream, product.stream_id)
+        if _stream is not None:
+            _stream.current_lot = product.lot_number
     db.flush()
     return product
 
@@ -514,6 +531,84 @@ def create_product(
     feed_manager.publish({"type": "product_created", "product": product_payload(product)})
     feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
     return product
+
+
+@router.post("/streams/{stream_id}/lots")
+def generate_lots(
+    stream_id: int,
+    payload: GenerateLots,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Create generic numbered lots (Lot 1..N) for a sequential show —
+    no per-lot product entry needed. Idempotent unless append=true:
+    with existing products it returns them unchanged; append adds the
+    next numbered lots after the current queue and updates lot_count."""
+    stream = get_stream_or_404(db, stream_id)
+    if stream.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this stream")
+    if stream.status == StreamStatus.ENDED:
+        raise HTTPException(status_code=409, detail="This show has ended")
+    if not getattr(stream, "sequential", False):
+        raise HTTPException(status_code=409, detail="Turn Sequential on before generating lots")
+    existing = db.scalars(
+        select(Product).where(Product.stream_id == stream_id).order_by(Product.queue_position)
+    ).all()
+    if existing and not payload.append:
+        return {
+            "created": 0,
+            "already": True,
+            "lot_count": stream.lot_count or len(existing),
+            "first_lot_number": existing[0].lot_number or 1,
+        }
+    total_after = (stream.lot_count or len(existing)) + payload.count if payload.append else payload.count
+    if total_after > 100:
+        raise HTTPException(status_code=422, detail="A show can have at most 100 lots")
+    first_number = (max((p.lot_number or 0) for p in existing) + 1) if existing else 1
+    next_position = (max((p.queue_position for p in existing), default=-1) + 1)
+    common_title = (payload.title or "").strip()
+    created = []
+    for i in range(payload.count):
+        n = first_number + i
+        product = Product(
+            stream_id=stream_id,
+            seller_id=seller.id,
+            title=common_title or f"Lot {n}",
+            description="",
+            category=stream.category or "",
+            condition="",
+            image_url="",
+            video_url="",
+            starting_price=payload.starting_price or Decimal("10"),
+            buy_now_price=None,
+            current_price=payload.starting_price or Decimal("10"),
+            queue_position=next_position + i,
+            listing_type="auction",
+            stock=1,
+            lot_number=n,
+            lot_total=total_after,
+            duration_seconds=payload.duration_seconds or DEFAULT_DURATION_SECONDS,
+            sudden_death=bool(payload.sudden_death),
+        )
+        db.add(product)
+        created.append(product)
+    stream.lot_count = total_after
+    stream.planned_lot_count = total_after
+    db.commit()
+    for product in created:
+        db.refresh(product)
+        if stream.lot_count and product.lot_total != stream.lot_count:
+            product.lot_total = stream.lot_count
+    db.commit()
+    for product in created:
+        feed_manager.publish({"type": "product_created", "product": product_payload(product)})
+        feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
+    return {
+        "created": len(created),
+        "already": False,
+        "lot_count": total_after,
+        "first_lot_number": first_number,
+    }
 
 
 @router.post("/streams/{stream_id}/backfill-images")
