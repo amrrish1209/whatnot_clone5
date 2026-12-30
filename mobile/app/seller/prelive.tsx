@@ -188,7 +188,7 @@ export default function PreLiveScreen() {
 
   const titleMissing = !show.title.trim();
   const categoryMissing = !show.category.trim();
-  const seqCount = show.lotCount || show.plannedLotCount || 0;
+  const seqCount = show.lotCount || 0;
   const seqMissing = isSequential && !(seqCount >= 1 && seqCount <= 100);
   const goLiveReason = titleMissing
     ? 'Add a show title to go live'
