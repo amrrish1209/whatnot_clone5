@@ -211,14 +211,23 @@ def test_push(
         "ShopOn test notification 🔴",
         "Push is working — alerts for sellers you follow going live will arrive like this.",
         data={"type": "test"},
+        wait_receipts=True,
     )
     if result["dead"]:
         db.execute(delete(PushToken).where(PushToken.token.in_(result["dead"])))
         db.commit()
+    expo = result.get("expo") or {}
+    ticket = (expo.get("tickets") or [{}])[0]
+    receipt = (expo.get("receipts") or [{}])[0]
     return {
         "sent": result["sent"],
         "devices": len(tokens),
         "configured": result["configured"],
+        "ticket_id": ticket.get("ticket_id") or None,
+        "ticket_status": ticket.get("status") or None,
+        "ticket_error": ticket.get("error") or None,
+        "receipt_status": receipt.get("status") or None,
+        "receipt_error": receipt.get("error") or None,
     }
 
 

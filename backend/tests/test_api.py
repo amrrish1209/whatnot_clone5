@@ -600,7 +600,8 @@ def test_expo_push_tokens_routed_via_expo_service(monkeypatch):
     )
     assert calls and calls[0]["url"].endswith("/push/send")
     assert [m["to"] for m in calls[0]["json"]] == ["ExponentPushToken[abc]", "ExpoPushToken[def]"]
-    assert result == {"sent": 1, "dead": ["ExpoPushToken[def]"], "configured": True}
+    assert result["sent"] == 1 and result["dead"] == ["ExpoPushToken[def]"] and result["configured"] is True
+    assert result["expo"]["tickets"][1]["error"] == "DeviceNotRegistered"
 
 
 def test_expo_receipt_device_not_registered_is_pruned(monkeypatch):
@@ -639,6 +640,30 @@ def test_expo_receipt_device_not_registered_is_pruned(monkeypatch):
     assert calls[1]["json"] == {"ids": ["receipt-1"]}
 
 
+def test_expo_ticket_error_surfaced_in_diagnostics(monkeypatch):
+    import app.push as pushmod
+
+    class Resp:
+        status_code = 200
+        text = "{}"
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, json=None, headers=None, timeout=None, data=None):
+        return Resp({"data": [{"status": "error", "id": "t-err-1", "details": {"error": "InvalidCredentials"}}]})
+
+    monkeypatch.setattr(pushmod.httpx, "post", fake_post)
+    result = pushmod.send_push_to_tokens(["ExponentPushToken[abc]"], "T", "B", data={"type": "test"})
+    assert result["sent"] == 0 and result["dead"] == []
+    ticket = result["expo"]["tickets"][0]
+    assert ticket["status"] == "error" and ticket["error"] == "InvalidCredentials"
+    assert ticket["ticket_id"] == "t-err-1"
+
+
 def test_push_token_register_dedupes_to_latest_only(client):
     btok, _buyer = register(client, "dedupe.buyer@example.com", "dedupebuyer", "buyer")
     assert client.post("/push/tokens", json={"token": "install-1"}, headers=auth(btok)).status_code == 201
@@ -662,9 +687,15 @@ def test_push_test_endpoint_sends_to_current_user_only(client, monkeypatch):
 
     calls = []
 
-    def fake_send(tokens, title, body, link="", data=None):
-        calls.append({"tokens": list(tokens), "title": title, "body": body, "data": data})
-        return {"sent": len(tokens), "dead": [], "configured": True}
+    def fake_send(tokens, title, body, link="", data=None, wait_receipts=False):
+        calls.append({"tokens": list(tokens), "title": title, "body": body, "data": data, "wait_receipts": wait_receipts})
+        return {
+            "sent": len(tokens), "dead": [], "configured": True,
+            "expo": {
+                "tickets": [{"device": "Exponent…(len=22)", "status": "ok", "error": "", "ticket_id": "t-1"}],
+                "receipts": [{"ticket_id": "t-1", "status": "ok", "error": ""}],
+            },
+        }
 
     monkeypatch.setattr(pushmod, "send_push_to_tokens", fake_send)
 
@@ -673,13 +704,17 @@ def test_push_test_endpoint_sends_to_current_user_only(client, monkeypatch):
 
     r = client.post("/push/test", headers=auth(btok))
     assert r.status_code == 200, r.text
-    assert r.json() == {"sent": 1, "devices": 1, "configured": True}
+    body = r.json()
+    assert body["sent"] == 1 and body["devices"] == 1 and body["configured"] is True
+    assert body["ticket_id"] == "t-1" and body["ticket_status"] == "ok" and body["ticket_error"] is None
+    assert body["receipt_status"] == "ok" and body["receipt_error"] is None
     assert calls == [
         {
             "tokens": ["ExponentPushToken[mine]"],
             "title": "ShopOn test notification 🔴",
             "body": "Push is working — alerts for sellers you follow going live will arrive like this.",
             "data": {"type": "test"},
+            "wait_receipts": True,
         }
     ]
 
