@@ -1457,6 +1457,9 @@ export default function RoomScreen() {
                 {lotLabel(lot)}{lot.title} · {money(lot.current_price)}
               </Text>
             ) : null}
+            {stream?.sequential && lot?.lot_number && !lotIsLive ? (
+              <Text style={styles.nextLotLine}>Waiting for you to start this lot</Text>
+            ) : null}
             {sold && lot?.status === 'sold' ? (
               <Text style={styles.dockSold}>
                 🎉 Sold to {bids[0]?.user ?? 'the high bidder'} for {money(lot.current_price)}
@@ -1470,7 +1473,9 @@ export default function RoomScreen() {
                 <Text style={styles.pinBtnText}>
                   {lotIsLive
                     ? `↻ Restart${lot.lot_number ? ` Lot ${lot.lot_number}` : ''} · ${selSecs}s`
-                    : `▶ Start${lot.lot_number ? ` Lot ${lot.lot_number}` : ''} · ${selSecs}s`}
+                    : lot.lot_number
+                      ? `▶ Start Lot ${lot.lot_number} auction · ${selSecs}s`
+                      : `▶ Start · ${selSecs}s`}
                 </Text>
               </Pressable>
               <Pressable style={styles.endBtn} onPress={endShow}>
@@ -1644,6 +1649,9 @@ export default function RoomScreen() {
                   <Text style={styles.nextLotLine} numberOfLines={1}>
                     Next: {lotLabel(nextLot)}{nextLot.title}
                   </Text>
+                ) : null}
+                {!isOwner && !sold && !lotIsLive && stream?.sequential && lot?.lot_number ? (
+                  <Text style={styles.nextLotLine}>Seller will start this lot soon</Text>
                 ) : null}
                 {!sold && lot.listing_type === 'giveaway' ? (
                   enteredGiveaways.includes(String(lot.id)) ? (
