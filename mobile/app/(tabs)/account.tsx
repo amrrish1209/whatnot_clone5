@@ -230,13 +230,25 @@ export default function AccountScreen() {
     setPushTestBusy(true);
     setPushMsg('');
     try {
+      // Re-register the CURRENT device token first (freshness + dedupe),
+      // so the test always targets this phone's latest token.
+      await syncExpoPushToken(token).catch(() => false);
       const r = await sendTestPush(token);
       if (r.sent > 0) {
         setPushMsg(
           `Test sent to ${r.sent} device${r.sent === 1 ? '' : 's'} — close the app and check it arrives outside ShopOn.`,
         );
       } else if (r.devices > 0) {
-        setPushMsg('Your device is registered, but the test was not accepted — try turning notifications off and on again on this device.');
+        const code = r.receipt_error || r.ticket_error || '';
+        if (code === 'DeviceNotRegistered') {
+          setPushMsg('Your device registration is stale (DeviceNotRegistered). Turn notifications off and on again on this device, then tap Send test again.');
+        } else if (code === 'InvalidCredentials' || code === 'MismatchSenderId') {
+          setPushMsg(`Push was rejected (${code}). The FCM key in Expo/EAS needs fixing — see the setup steps shared with you.`);
+        } else if (code) {
+          setPushMsg(`Your device is registered, but the test was not accepted (${code}). Try turning notifications off and on again on this device.`);
+        } else {
+          setPushMsg('Your device is registered, but the test was not accepted — try turning notifications off and on again on this device.');
+        }
       } else {
         setPushMsg('No device is registered for push yet — tap “Turn on notifications” on this device first.');
       }

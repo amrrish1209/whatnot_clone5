@@ -58,6 +58,10 @@ export async function ensurePushChannel(): Promise<boolean> {
       sound: 'default',
       vibrationPattern: [0, 250, 250, 250],
       lightColor: '#FFE406',
+      // Show alert content on the lockscreen (new installs; Android keeps
+      // existing channel settings on upgrades).
+      // eslint-disable-next-line import/namespace -- runtime export exists; SDK types don't surface it to the namespace checker
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     });
     return true;
   } catch {
@@ -441,6 +445,11 @@ export interface PushTestResult {
   devices: number;
   configured: boolean;
   message?: string;
+  ticket_id?: string | null;
+  ticket_status?: string | null;
+  ticket_error?: string | null;
+  receipt_status?: string | null;
+  receipt_error?: string | null;
 }
 
 /** Ask the backend to push a test notification to this account's devices. */

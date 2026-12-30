@@ -119,18 +119,22 @@ def _prune_dead_tokens_db(dead_tokens) -> None:
 
 def _process_receipts(receipt_ids, ticket_by_id, receipts):
     """Log one line per receipt (short token fingerprint + status/error
-    code only). Returns (unresolved_ids, dead_tokens)."""
+    code only). Returns (unresolved_ids, dead_tokens, summaries) where
+    summaries are diagnostic dicts {ticket_id, status, error} (no tokens)."""
     unresolved: list[str] = []
     dead: list[str] = []
+    summaries: list[dict] = []
     for rid in receipt_ids:
         tok = ticket_by_id.get(rid, ("?", "?"))[0]
         rc = receipts.get(rid)
         if rc is None:
             unresolved.append(rid)
+            summaries.append({"ticket_id": rid, "status": "missing", "error": ""})
             logger.info("push receipt missing device=%s ticket=%s", _short(tok), rid[:18])
             continue
         rstatus = str(rc.get("status") or "")
         rerr = str((rc.get("details") or {}).get("error") or rc.get("message") or "")
+        summaries.append({"ticket_id": rid, "status": rstatus, "error": rerr})
         if rstatus == "ok":
             logger.info("push receipt ok device=%s ticket=%s", _short(tok), rid[:18])
         else:
@@ -143,7 +147,7 @@ def _process_receipts(receipt_ids, ticket_by_id, receipts):
                     dead.append(tok)
             else:
                 unresolved.append(rid)
-    return unresolved, dead
+    return unresolved, dead, summaries
 
 
 def _schedule_receipt_recheck(receipt_ids, ticket_by_id) -> None:
@@ -162,7 +166,7 @@ def _schedule_receipt_recheck(receipt_ids, ticket_by_id) -> None:
             if delay:
                 time.sleep(delay)
             receipts = _fetch_expo_receipts(ids)
-            _unresolved, dead = _process_receipts(ids, mapping, receipts)
+            _unresolved, dead, _summaries = _process_receipts(ids, mapping, receipts)
             if dead:
                 _prune_dead_tokens_db(dead)
         except Exception:
@@ -171,9 +175,12 @@ def _schedule_receipt_recheck(receipt_ids, ticket_by_id) -> None:
     threading.Thread(target=_run, daemon=True, name="expo-receipt-recheck").start()
 
 
-def _send_expo(tokens, title, body, data=None) -> tuple[int, list[str]]:
+def _send_expo(tokens, title, body, data=None, wait_receipts=False) -> tuple[int, list[str], dict]:
     """Send via Expo's push service. Logs ticket + receipt proof per device
-    (short token fingerprint + ticket/receipt status/error code only)."""
+    (short token fingerprint + ticket/receipt status/error code only) and
+    returns diagnostics {tickets:[...], receipts:[...]} for /push/test.
+    wait_receipts (test button only): briefly re-fetch unresolved receipts
+    so the caller gets a real receipt status instead of 'missing'."""
     payload = [
         {
             "to": t,
@@ -196,75 +203,97 @@ def _send_expo(tokens, title, body, data=None) -> tuple[int, list[str]]:
         if resp.status_code != 200:
             # Status only — never log response bodies (may echo tokens).
             logger.warning("Expo push send failed (%s)", resp.status_code)
-            return 0, []
+            return 0, [], {"tickets": [], "receipts": [], "http_status": resp.status_code}
         tickets = resp.json().get("data") or []
     except Exception:
         logger.warning("Expo push send error", exc_info=True)
-        return 0, []
+        return 0, [], {"tickets": [], "receipts": [], "http_status": 0}
     sent = 0
     dead: list[str] = []
     receipt_ids: list[str] = []
+    ticket_diags: list[dict] = []
+    receipt_diags: list[dict] = []
     ticket_by_id: dict[str, tuple[str, str]] = {}  # receipt_id -> (token, ticket status)
     for tok, ticket in zip(tokens, tickets):
         if not isinstance(ticket, dict):
             logger.warning("push ticket[%s]=malformed", _short(tok))
+            ticket_diags.append({"device": _short(tok), "status": "malformed", "error": "", "ticket_id": ""})
             continue
         status = str(ticket.get("status") or "")
         tid = str(ticket.get("id") or "")
         if status == "ok":
             sent += 1
+            ticket_diags.append({"device": _short(tok), "status": "ok", "error": "", "ticket_id": tid})
             if tid:
                 receipt_ids.append(tid)
                 ticket_by_id[tid] = (tok, status)
             logger.info("push ticket ok device=%s ticket=%s", _short(tok), tid[:18] or "-")
         else:
             err = str((ticket.get("details") or {}).get("error") or ticket.get("message") or "?")
+            ticket_diags.append({"device": _short(tok), "status": status or "error", "error": err, "ticket_id": tid})
             logger.warning("push ticket error device=%s status=%s error=%s", _short(tok), status or "-", err)
             if err == "DeviceNotRegistered":
                 dead.append(tok)
     if receipt_ids:
         receipts = _fetch_expo_receipts(receipt_ids)
-        unresolved, receipt_dead = _process_receipts(receipt_ids, ticket_by_id, receipts)
+        unresolved, receipt_dead, receipt_diags = _process_receipts(receipt_ids, ticket_by_id, receipts)
         for tok in receipt_dead:
             if tok not in dead:
                 dead.append(tok)
+        if unresolved and wait_receipts:
+            # Test-button path: receipts lag a few seconds; one short
+            # synchronous retry gives the seller a real receipt status.
+            time.sleep(4)
+            receipts2 = _fetch_expo_receipts(unresolved)
+            unresolved2, receipt_dead2, summaries2 = _process_receipts(unresolved, ticket_by_id, receipts2)
+            by_id = {s["ticket_id"]: s for s in receipt_diags}
+            by_id.update({s["ticket_id"]: s for s in summaries2})
+            receipt_diags = [by_id[r] for r in receipt_ids if r in by_id]
+            for tok in receipt_dead2:
+                if tok not in dead:
+                    dead.append(tok)
+            unresolved = unresolved2
         if unresolved:
             # Not ready yet (or a non-DeviceNotRegistered error): recheck
             # after a short delay instead of guessing the outcome.
             _schedule_receipt_recheck(unresolved, ticket_by_id)
-    return sent, dead
+    return sent, dead, {"tickets": ticket_diags, "receipts": receipt_diags}
 
 
-def send_push_to_tokens(tokens, title, body, link="", data=None) -> dict:
+def send_push_to_tokens(tokens, title, body, link="", data=None, wait_receipts=False) -> dict:
     """Send one notification to each device token.
 
     Expo tokens (ExponentPushToken...) go via Expo's push service (tickets +
     receipts logged, DeviceNotRegistered pruned by the caller via "dead").
     Other tokens go via FCM HTTP v1. Returns
-    {"sent": n, "dead": [...], "configured": bool}. Never raises.
+    {"sent": n, "dead": [...], "configured": bool, "expo": diagnostics}.
+    Never raises.
     """
     tokens = list(dict.fromkeys(t for t in tokens if t))
     if not tokens:
-        return {"sent": 0, "dead": [], "configured": settings.firebase_push_configured}
+        return {"sent": 0, "dead": [], "configured": settings.firebase_push_configured, "expo": {"tickets": [], "receipts": []}}
     expo_tokens = [t for t in tokens if _is_expo_token(t)]
     fcm_tokens = [t for t in tokens if not _is_expo_token(t)]
     sent = 0
     dead: list[str] = []
+    expo_diag: dict = {"tickets": [], "receipts": []}
     if expo_tokens:
-        e_sent, e_dead = _send_expo(expo_tokens, title, body, data=data)
+        e_sent, e_dead, expo_diag = _send_expo(
+            expo_tokens, title, body, data=data, wait_receipts=wait_receipts
+        )
         sent += e_sent
         dead += e_dead
     tokens = fcm_tokens
     if not tokens:
-        return {"sent": sent, "dead": dead, "configured": True}
+        return {"sent": sent, "dead": dead, "configured": True, "expo": expo_diag}
     if not settings.firebase_push_configured:
         logger.info("push skipped (FCM service account not configured) for %d tokens", len(tokens))
-        return {"sent": sent, "dead": dead, "configured": False}
+        return {"sent": sent, "dead": dead, "configured": False, "expo": expo_diag}
     try:
         access = _access_token()
     except Exception:
         logger.warning("FCM access token exchange failed", exc_info=True)
-        return {"sent": sent, "dead": dead, "configured": True}
+        return {"sent": sent, "dead": dead, "configured": True, "expo": expo_diag}
     project = settings.FIREBASE_PROJECT_ID.strip()
     url = f"https://fcm.googleapis.com/v1/projects/{project}/messages:send"
     headers = {"Authorization": f"Bearer {access}", "Content-Type": "application/json"}
@@ -300,7 +329,7 @@ def send_push_to_tokens(tokens, title, body, link="", data=None) -> dict:
                 logger.warning("push fcm failed device=%s status=%s", _short(dev), resp.status_code)
         except Exception:
             logger.warning("FCM send error", exc_info=True)
-    return {"sent": sent, "dead": dead, "configured": True}
+    return {"sent": sent, "dead": dead, "configured": True, "expo": expo_diag}
 
 
 def dedupe_user_push_tokens(db, user_id: int, keep_token: str) -> int:
