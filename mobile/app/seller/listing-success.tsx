@@ -1,10 +1,10 @@
 import { useCallback, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C } from '../../lib/api';
-import { Listing, listingPrice, loadStore } from '../../lib/store';
+import { Listing, ScheduledShow, listingPrice, loadStore, saveStore, uid } from '../../lib/store';
 
 export default function ListingSuccessScreen() {
   const insets = useSafeAreaInsets();
@@ -23,6 +23,63 @@ export default function ListingSuccessScreen() {
       void refresh();
     }, [refresh]),
   );
+
+  // Add to Show offers the two paths, both landing on Pre-live check:
+  // Go live now (no date/time asked) or Schedule a show (date/time in
+  // the Schedule form first). The listing's Sequential setting carries
+  // into the show: ON shows the count field in Schedule / Pre-live.
+  const onAddToShow = () => {
+    Alert.alert('Add to show', 'Go live now, or schedule this show for a date and time?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Schedule a show',
+        onPress: () =>
+          router.replace({
+            pathname: '/seller/schedule',
+            params: { preselectListingId: listingId, fromAddToShow: '1' },
+          } as Href),
+      },
+      { text: 'Go live now', onPress: () => void goLiveNow() },
+    ]);
+  };
+
+  const goLiveNow = async () => {
+    const s = await loadStore();
+    const l = s.listings.find((x) => x.id === listingId);
+    if (!l) {
+      Alert.alert('Listing not found', 'This listing may have been deleted. Create it again from List an item.');
+      return;
+    }
+    const nowDate = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const sequential = l.sequentialLots === true;
+    const show: ScheduledShow = {
+      id: uid('show'),
+      title: l.title || 'My live show',
+      description: '',
+      category: l.category || 'Collectibles',
+      dateTime: `${nowDate.getFullYear()}-${pad(nowDate.getMonth() + 1)}-${pad(nowDate.getDate())}T${pad(nowDate.getHours())}:${pad(nowDate.getMinutes())}`,
+      scheduledAt: nowDate.toISOString(),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata',
+      visibility: 'public',
+      combinedShipping: true,
+      sequential,
+      genericLots: sequential || undefined,
+      commonTitle: sequential ? l.title || undefined : undefined,
+      commonStartBid: sequential && l.format === 'auction' ? l.startingBid || undefined : undefined,
+      commonDuration: sequential && l.format === 'auction' ? l.auctionDuration || 10 : undefined,
+      listingIds: [l.id],
+      status: 'scheduled',
+      createdAt: nowDate.toISOString(),
+      updatedAt: nowDate.toISOString(),
+    };
+    s.shows = [show, ...s.shows];
+    for (const item of s.listings) {
+      if (item.id === l.id && !item.showIds.includes(show.id)) item.showIds = [...item.showIds, show.id];
+    }
+    await saveStore(s);
+    router.replace({ pathname: '/seller/prelive', params: { showId: show.id } } as Href);
+  };
 
   const formatLabel = listing?.format === 'buy_now' ? 'Buy It Now' : listing?.format === 'giveaway' ? 'Giveaway' : 'Auction';
   const priceLabel = listing?.format === 'giveaway' ? 'Free entry' : `£${listingPrice(listing ?? ({} as Listing)) || 0}`;
@@ -51,15 +108,7 @@ export default function ListingSuccessScreen() {
       <Pressable style={styles.btnOutline} onPress={() => router.replace('/sell' as Href)}>
         <Text style={styles.btnOutlineText}>Go to Inventory</Text>
       </Pressable>
-      <Pressable
-        style={styles.btnOutline}
-        onPress={() =>
-          router.replace({
-            pathname: '/seller/schedule',
-            params: { preselectListingId: listingId, fromAddToShow: '1' },
-          } as Href)
-        }
-      >
+      <Pressable style={styles.btnOutline} onPress={onAddToShow}>
         <Text style={styles.btnOutlineText}>Add to Show</Text>
       </Pressable>
 
