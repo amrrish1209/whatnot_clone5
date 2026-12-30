@@ -110,6 +110,19 @@ export default function RoomScreen() {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  // Seller-action toast (top-placed so it never covers Bid/Start/End Show
+  // buttons or the chat input): success/error feedback that auto-dismisses.
+  const [toast, setToast] = useState<{ id: number; text: string; tone: 'success' | 'error' } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((text: string, tone: 'success' | 'error' = 'success') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ id: Date.now(), text, tone });
+    toastTimerRef.current = setTimeout(() => setToast(null), tone === 'success' ? 3000 : 4000);
+  }, []);
+  const [addingLot, setAddingLot] = useState(false);
+  const [addSlow, setAddSlow] = useState(false);
+  const [showAddAnother, setShowAddAnother] = useState(false);
+  const lotTitleRef = useRef<any>(null);
   const [endsAtMs, setEndsAtMs] = useState<number | null>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -897,6 +910,9 @@ export default function RoomScreen() {
     const secs = lotDurations[p.id] || seconds || p.duration_seconds || 10;
     if (!sendWs({ type: 'pin_product', product_id: p.id, duration_seconds: secs })) {
       setNotice('Live connection closed — reconnecting…');
+      showToast('Live connection closed — reconnecting…', 'error');
+    } else {
+      showToast(p.lot_number ? `Lot ${p.lot_number} started` : 'Lot started');
     }
   };
 
@@ -907,9 +923,10 @@ export default function RoomScreen() {
     setStream((prev) => (prev ? { ...prev, sequential: v } : prev));
     try {
       await apiJson(`/streams/${streamId}/sequential`, { method: 'POST', body: { sequential: v }, token });
+      showToast(v ? 'Sequential on' : 'Sequential off');
     } catch {
       setStream((prev) => (prev ? { ...prev, sequential: !v } : prev));
-      setNotice('Could not change sequential roll — try again.');
+      showToast('Could not change sequential roll — try again.', 'error');
     }
   };
 
@@ -922,10 +939,10 @@ export default function RoomScreen() {
         method: 'POST',
         token,
       });
-      setNotice(r.next_product ? 'Item closed — next item is live.' : 'Item closed.');
+      showToast(r.next_product ? 'Lot closed — next lot is ready' : 'Lot closed');
       await loadProductsOnly();
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not close this item.');
+      showToast(e instanceof Error && e.message ? e.message : 'Could not close this item.', 'error');
     }
   };
 
@@ -949,10 +966,10 @@ export default function RoomScreen() {
         token,
       });
       setStream((prev) => (prev ? { ...prev, lot_count: r.lot_count, planned_lot_count: r.lot_count } : prev));
-      setNotice(`10 lots added — now ${r.lot_count} lots.`);
+      showToast(`10 lots added — now ${r.lot_count} lots.`);
       await loadProductsOnly();
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not add lots.');
+      showToast(e instanceof Error && e.message ? e.message : 'Could not add lots.', 'error');
     }
   };
 
@@ -963,10 +980,10 @@ export default function RoomScreen() {
         method: 'POST',
         token,
       });
-      setNotice(r.next_product ? 'Item skipped — next item is live.' : 'Item skipped.');
+      showToast(r.next_product ? 'Lot skipped — next lot is ready' : 'Lot skipped');
       await loadProductsOnly();
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not skip this item.');
+      showToast(e instanceof Error && e.message ? e.message : 'Could not skip this item.', 'error');
     }
   };
 
@@ -1004,7 +1021,12 @@ export default function RoomScreen() {
   };
 
   const addLot = async () => {
-    if (!token || !newLotTitle.trim()) return;
+    if (!token || !newLotTitle.trim() || addingLot) return;
+    const title = newLotTitle.trim();
+    setAddingLot(true);
+    setAddSlow(false);
+    setShowAddAnother(false);
+    const slowTimer = setTimeout(() => setAddSlow(true), 3000);
     try {
       // Appended after the current queue: next lot number in line, so
       // "Lot 20 of 25" style numbering stays correct mid-show.
@@ -1012,21 +1034,36 @@ export default function RoomScreen() {
       await apiJson(`/streams/${streamId}/products`, {
         method: 'POST',
         body: {
-          title: newLotTitle.trim(),
+          title,
           description: '',
           category: stream?.category || 'Collectibles',
           starting_price: String(Math.max(1, Number(newLotPrice) || 1)),
           duration_seconds: durationSel ?? 10,
           sudden_death: false,
           lot_number: nextLotNumber,
-          lot_total: Math.max(stream?.planned_lot_count || 0, nextLotNumber),
+          lot_total: Math.max(stream?.planned_lot_count || 0, stream?.lot_count || 0, nextLotNumber),
         },
         token,
       });
-      setNewLotTitle('');
+      // Refresh first so the new lot is visible in the lineup, then tell
+      // the seller it worked, and only then reset the form for the next.
       await loadProductsOnly();
+      clearTimeout(slowTimer);
+      showToast(`✓ Product added — ${title}`);
+      setNotice(`Product added — ${title}`);
+      setNewLotTitle('');
+      setNewLotPrice('10');
+      setShowAddAnother(true);
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not add lot');
+      clearTimeout(slowTimer);
+      const reason = e instanceof Error && e.message ? e.message : '';
+      const msg = reason ? `Could not add product. Try again. ${reason}` : 'Could not add product. Try again.';
+      showToast(msg, 'error');
+      setNotice(msg);
+      // Form content stays filled for retry (nothing silently disappears).
+    } finally {
+      setAddingLot(false);
+      setAddSlow(false);
     }
   };
 
@@ -1259,6 +1296,13 @@ export default function RoomScreen() {
 
   return (
     <View style={styles.flex}>
+      {toast ? (
+        <View style={[styles.toastWrap, { top: insets.top + 64 }]} pointerEvents="none">
+          <View style={[styles.toast, toast.tone === 'error' ? styles.toastError : styles.toastSuccess]}>
+            <Text style={styles.toastText} numberOfLines={2}>{toast.text}</Text>
+          </View>
+        </View>
+      ) : null}
       {/* Fullscreen stage */}
       <View style={styles.stageFill}>
         <LiveCamera
@@ -1501,11 +1545,13 @@ export default function RoomScreen() {
             ) : null}
             <View style={styles.customRow}>
               <TextInput
+                ref={lotTitleRef}
                 style={styles.dockInput}
                 value={newLotTitle}
                 onChangeText={setNewLotTitle}
                 placeholder="New lot title"
                 placeholderTextColor={C.muted}
+                editable={!addingLot}
               />
               <TextInput
                 style={[styles.dockInput, styles.dockInputSmall]}
@@ -1514,11 +1560,29 @@ export default function RoomScreen() {
                 onChangeText={setNewLotPrice}
                 placeholder="£"
                 placeholderTextColor={C.muted}
+                editable={!addingLot}
               />
-              <Pressable style={styles.ghostBtnDark} onPress={addLot}>
-                <Text style={styles.ghostBtnDarkText}>＋ Add</Text>
+              <Pressable
+                style={[styles.ghostBtnDark, addingLot && styles.bidBtnDisabled]}
+                onPress={addLot}
+                disabled={addingLot}
+              >
+                <Text style={styles.ghostBtnDarkText}>
+                  {addingLot ? (addSlow ? 'Adding... please wait' : 'Adding...') : '＋ Add'}
+                </Text>
               </Pressable>
             </View>
+            {showAddAnother ? (
+              <Pressable
+                style={styles.addAnotherBtn}
+                onPress={() => {
+                  setShowAddAnother(false);
+                  lotTitleRef.current?.focus();
+                }}
+              >
+                <Text style={styles.addAnotherText}>＋ Add another</Text>
+              </Pressable>
+            ) : null}
 
             <View style={styles.simRow}>
               <Text style={styles.simLabel}>🎭 Simulate viewers/bids (local test mode)</Text>
@@ -2052,6 +2116,13 @@ const styles = StyleSheet.create({
   shopThumbImg: { width: '100%', height: 38 },
   bottomOverlay: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: C.card, borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 16, gap: 8, shadowColor: '#282527', shadowOpacity: 0.14, shadowRadius: 24, shadowOffset: { width: 0, height: -8 }, elevation: 14 },
   noticeDark: { color: C.text, backgroundColor: C.yellow, borderRadius: 10, padding: 9, fontWeight: '700', overflow: 'hidden' },
+  toastWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center', zIndex: 50 },
+  toast: { borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, maxWidth: '88%' },
+  toastSuccess: { backgroundColor: '#15803D' },
+  toastError: { backgroundColor: '#D92D20' },
+  toastText: { color: '#fff', fontSize: 14, fontWeight: '700', textAlign: 'center' },
+  addAnotherBtn: { alignSelf: 'flex-start', paddingVertical: 8, paddingHorizontal: 4, marginTop: 2 },
+  addAnotherText: { color: C.yellow, fontWeight: '800', fontSize: 14 },
   miniChat: { gap: 2, maxWidth: '78%' },
   miniChatLine: { color: C.text, fontSize: 13, backgroundColor: C.input, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, overflow: 'hidden' },
   miniChatSys: { color: C.muted, fontStyle: 'italic' },
