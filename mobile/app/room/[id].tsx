@@ -902,28 +902,6 @@ export default function RoomScreen() {
     }
   };
 
-  // Batch lots (one listing split into #1, #2, #3 units) must roll
-  // automatically even if this stream was created without the sequential
-  // flag (older flows/quick-live): turn roll on once for such shows.
-  // The seller can still pause it anytime with the switch.
-  const autoSeqRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!isOwner || !stream || stream.sequential || !token) return;
-    if (autoSeqRef.current === stream.id) return;
-    if (!products.some((p) => (p.lot_total || 0) > 1)) return;
-    autoSeqRef.current = stream.id;
-    const sid = stream.id;
-    const tok = token;
-    void (async () => {
-      try {
-        await apiJson(`/streams/${sid}/sequential`, { method: 'POST', body: { sequential: true }, token: tok });
-        setStream((prev) => (prev && prev.id === sid ? { ...prev, sequential: true } : prev));
-      } catch {
-        autoSeqRef.current = null;
-      }
-    })();
-  }, [isOwner, stream, products, token]);
-
   // Manual close early: sells to the high bidder (or unsold) right away;
   // with sequential roll ON the next item starts on the server.
   const closeLotNow = async () => {

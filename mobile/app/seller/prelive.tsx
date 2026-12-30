@@ -110,7 +110,7 @@ export default function PreLiveScreen() {
           photos/videos already play for viewers.
         </Text>
         <Text style={styles.muted}>
-          {show.sequential === false
+          {show.sequential !== true
             ? 'Manual mode — you start each lot yourself.'
             : `Sequential ON — Lot 1${plannedLots > 1 ? ` to Lot ${plannedLots}` : ''} auto-start when the previous lot ends.`}
         </Text>

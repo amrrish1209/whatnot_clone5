@@ -173,7 +173,7 @@ export default function SellScreen() {
     try {
       const stream = await apiJson<StreamRaw>('/streams', {
         method: 'POST',
-        body: { title: title.trim() || 'My live show', category, sequential: true, planned_lot_count: 1 },
+        body: { title: title.trim() || 'My live show', category },
         token,
       });
       const prod = await apiJson<{ id: number }>(`/streams/${stream.id}/products`, {

@@ -80,9 +80,10 @@ export default function ScheduleShowScreen() {
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  // Sequential lots: ALWAYS ON by default for every new show. The seller
-  // picks how many lots (1-50); the lineup is Lot 1..N slots.
-  const [sequentialOn, setSequentialOn] = useState(true);
+  // Sequential lots are the seller's CHOICE: default OFF (manual lot
+  // starts). Turning it ON asks "How many lots?" (1-50) and the lineup
+  // becomes Lot 1..N auto-roll slots. Turning OFF keeps filled lots.
+  const [sequentialOn, setSequentialOn] = useState(false);
   const [lotCount, setLotCount] = useState(1);
   const [lotSheetOpen, setLotSheetOpen] = useState(false);
   const [lotDraft, setLotDraft] = useState(1);
@@ -108,7 +109,7 @@ export default function ScheduleShowScreen() {
         setVisibility(existing.visibility || 'public');
         setCombined(existing.combinedShipping !== false);
         setPicked(existing.listingIds || []);
-        setSequentialOn(existing.sequential !== false);
+        setSequentialOn(existing.sequential === true);
         setLotCount(
           Math.min(50, Math.max(1, existing.plannedLotCount || (existing.listingIds || []).length || 1)),
         );
@@ -164,7 +165,10 @@ export default function ScheduleShowScreen() {
       );
       return;
     }
+    // Turning ON is the moment we ask how many lots (1-50).
     setSequentialOn(true);
+    setLotDraft(slotCount);
+    setLotSheetOpen(true);
   };
 
   const movePicked = (idx: number, dir: -1 | 1) => {
@@ -376,7 +380,7 @@ export default function ScheduleShowScreen() {
       setTitle('');
       setPicked([]);
       setLotCount(1);
-      setSequentialOn(true);
+      setSequentialOn(false); // next new show defaults to manual again
       setDoneMsg(`✓ "${show.title}" scheduled — find it in My shows below.`);
       if (fromAddToShow) {
         // Continuous flow from Add to Show: straight to the live
@@ -481,6 +485,7 @@ export default function ScheduleShowScreen() {
         <Pressable
           style={{ flex: 1, paddingRight: 10 }}
           onPress={() => {
+            if (!sequentialOn) setSequentialOn(true);
             setLotDraft(slotCount);
             setLotSheetOpen(true);
           }}
@@ -492,7 +497,7 @@ export default function ScheduleShowScreen() {
           <Text style={styles.seqSub}>
             {sequentialOn
               ? 'Each lot starts itself when the previous one ends. Tap to change the count…'
-              : 'You start each lot yourself. Tap to change the count…'}
+              : 'You start each lot yourself. Turn on to auto-start lots…'}
           </Text>
         </Pressable>
         <Switch value={sequentialOn} onValueChange={onSequentialToggle} trackColor={{ true: C.text }} />
