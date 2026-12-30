@@ -27,6 +27,8 @@ import {
 } from '../../lib/api';
 import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 import { comingLabel, isBuyerVisibleStream } from '../../lib/buyerFeed';
+import { ShareOptionsSheet, sellerShareMessage } from '../../lib/share';
+import { Share2 } from 'lucide-react-native';
 
 export default function ShopScreen() {
   const insets = useSafeAreaInsets();
@@ -40,6 +42,7 @@ export default function ShopScreen() {
   const [loading, setLoading] = useState(true);
   const [following, setFollowing] = useState(false);
   const [notice, setNotice] = useState('');
+  const [shareOpen, setShareOpen] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [meId, setMeId] = useState<number | undefined>(undefined);
 
@@ -126,6 +129,7 @@ export default function ShopScreen() {
   const isSelf = meId !== undefined && meId === sellerId;
 
   return (
+    <>
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <View style={styles.head}>
         <View style={[styles.avatar, { backgroundColor: colorFor(sellerId) }]}>
@@ -142,6 +146,14 @@ export default function ShopScreen() {
             </Text>
           </Pressable>
         ) : null}
+        <Pressable
+          style={styles.shareBtn}
+          onPress={() => setShareOpen(true)}
+          accessibilityLabel={`Share ${name}`}
+          hitSlop={6}
+        >
+          <Share2 size={17} color={C.text} strokeWidth={2.2} />
+        </Pressable>
       </View>
 
       {notice ? <Text style={styles.notice}>{notice}</Text> : null}
@@ -219,10 +231,22 @@ export default function ShopScreen() {
         ))
       )}
     </ScrollView>
+    <ShareOptionsSheet
+      visible={shareOpen}
+      onClose={() => setShareOpen(false)}
+      message={sellerShareMessage(name, String(params.username || ''), sellerId)}
+      url={`shopon://shop/${sellerId}`}
+      onCopied={() => setNotice('Link copied')}
+    />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
+  shareBtn: {
+    width: 40, height: 40, borderRadius: 20, backgroundColor: C.yellow,
+    alignItems: 'center', justifyContent: 'center',
+  },
   center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
   content: { padding: 16, backgroundColor: C.bg, flexGrow: 1, paddingBottom: 40 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 8 },

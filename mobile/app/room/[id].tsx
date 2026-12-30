@@ -5,7 +5,6 @@ import {
   Modal,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Switch,
   Text,
@@ -46,6 +45,7 @@ import { loadStore } from '../../lib/store';
 import { categoryCover } from '../../lib/covers';
 import { BuyerReadiness, BuyerSetupSheet, fetchBuyerReadiness } from '../../lib/buyerSetup';
 import LiveCamera from '../../lib/LiveKitStage';
+import { ShareOptionsSheet, showShareMessage, showShareUrl, trackShare } from '../../lib/share';
 
 type ChatMsg = { user: string; text: string; sys?: boolean };
 type BidRow = { user: string; amount: string; userId?: number };
@@ -195,6 +195,7 @@ export default function RoomScreen() {
   const [addingLot, setAddingLot] = useState(false);
   const [addSlow, setAddSlow] = useState(false);
   const [showAddAnother, setShowAddAnother] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const lotTitleRef = useRef<any>(null);
   const [endsAtMs, setEndsAtMs] = useState<number | null>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
@@ -1167,17 +1168,7 @@ export default function RoomScreen() {
     }
   };
 
-  const shareShow = async () => {
-    try {
-      await Share.share({
-        message: `🔴 ${stream?.title || 'Live show'} on ShopOn — join the auction!`,
-        url: `shopon://room/${streamId}`,
-        title: stream?.title || 'Live show',
-      });
-    } catch {
-      // user dismissed the share sheet
-    }
-  };
+  const shareShow = () => setShareOpen(true);
 
   const boostRoom = () => {
     setBoosts((b) => b + 1);
@@ -1349,6 +1340,23 @@ export default function RoomScreen() {
         <Pressable style={styles.backBtn} onPress={() => router.back()}>
           <Text style={styles.backBtnText}>‹ Back</Text>
         </Pressable>
+        <Pressable style={[styles.backBtn, { marginTop: 12 }]} onPress={() => router.replace('/' as Href)}>
+          <Text style={styles.backBtnText}>Home</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  if (stream.status === 'ended' && !isOwner) {
+    return (
+      <View style={styles.center}>
+        <Text style={styles.emptyText}>This show has ended</Text>
+        <Text style={styles.loadingText}>{stream.title}</Text>
+        <Pressable style={styles.backBtn} onPress={() => router.push(`/shop/${stream.seller_id}` as Href)}>
+          <Text style={styles.backBtnText}>See their upcoming shows</Text>
+        </Pressable>
+        <Pressable style={[styles.backBtn, { marginTop: 12 }]} onPress={() => router.replace('/' as Href)}>
+          <Text style={styles.backBtnText}>Home</Text>
+        </Pressable>
       </View>
     );
   }
@@ -1403,6 +1411,14 @@ export default function RoomScreen() {
           </View>
         </View>
       ) : null}
+      <ShareOptionsSheet
+        visible={shareOpen}
+        onClose={() => setShareOpen(false)}
+        message={showShareMessage(stream)}
+        url={showShareUrl(stream)}
+        onShared={() => void trackShare('stream', streamId, token)}
+        onCopied={() => showToast('Link copied')}
+      />
       {/* Fullscreen stage */}
       <View style={styles.stageFill}>
         {isRecorded && recSrc ? (

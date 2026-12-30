@@ -4,7 +4,6 @@ import {
   Image,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   View,
@@ -36,6 +35,7 @@ import {
 } from '../../lib/api';
 import { categoryCover } from '../../lib/covers';
 import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
+import { ShareOptionsSheet, productShareMessage, trackShare } from '../../lib/share';
 
 /** Auto-playing product video slide (module-scope: stable component identity). */
 function ProductVideo({ source }: { source: string }) {
@@ -136,17 +136,9 @@ export default function ProductScreen() {
     }
   };
 
-  const share = async () => {
-    if (!product) return;
-    try {
-      await Share.share({
-        message: `${product.title} — ${money(product.current_price)} on ShopOn`,
-        url: `shopon://product/${product.id}`,
-        title: product.title,
-      });
-    } catch {
-      // user dismissed the share sheet
-    }
+  const [shareOpen, setShareOpen] = useState(false);
+  const share = () => {
+    if (product) setShareOpen(true);
   };
 
   const toggleFollow = async () => {
@@ -202,6 +194,9 @@ export default function ProductScreen() {
         {notice ? <Text style={styles.noticeInline}>{notice}</Text> : null}
         <Pressable style={styles.backBtn} onPress={() => router.back()}>
           <Text style={styles.backBtnText}>‹ Back</Text>
+        </Pressable>
+        <Pressable style={[styles.backBtn, { marginTop: 10 }]} onPress={() => router.replace('/' as Href)}>
+          <Text style={styles.backBtnText}>Home</Text>
         </Pressable>
       </View>
     );
@@ -267,6 +262,14 @@ export default function ProductScreen() {
 
   return (
     <View style={styles.flex}>
+      <ShareOptionsSheet
+        visible={shareOpen}
+        onClose={() => setShareOpen(false)}
+        message={productShareMessage(product)}
+        url={`shopon://product/${product.id}`}
+        onShared={() => void trackShare('product', product.id, token)}
+        onCopied={() => setNotice('Link copied')}
+      />
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {/* Media carousel (full-bleed top) */}
         <View style={styles.mediaWrap}>

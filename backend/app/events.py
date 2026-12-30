@@ -30,6 +30,7 @@ def stream_payload(stream) -> dict:
         ),
         "status": stream.status.value if hasattr(stream.status, "value") else str(stream.status),
         "viewer_count": stream.viewer_count,
+        "share_count": int(getattr(stream, "share_count", 0) or 0),
         "sequential": bool(getattr(stream, "sequential", False)),
         "scheduled_at": (
             stream.scheduled_at.isoformat() if getattr(stream, "scheduled_at", None) else None
@@ -67,6 +68,7 @@ def product_payload(product) -> dict:
         "current_price": str(product.current_price),
         "status": product.status.value if hasattr(product.status, "value") else str(product.status),
         "queue_position": product.queue_position,
+        "share_count": int(getattr(product, "share_count", 0) or 0),
         "listing_type": getattr(product, "listing_type", "auction") or "auction",
         "stock": getattr(product, "stock", 1),
         "lot_number": getattr(product, "lot_number", None),

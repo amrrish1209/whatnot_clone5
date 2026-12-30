@@ -192,6 +192,7 @@ class Stream(Base):
     video_paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     video_pause_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     video_total_paused_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    share_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Sequential-lots lineup size (1-100) when sequential is ON. Kept in
     # sync with planned_lot_count (legacy alias column).
     lot_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -258,6 +259,7 @@ class Product(Base):
         Enum(ProductStatus), nullable=False, default=ProductStatus.QUEUED, index=True
     )
     queue_position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    share_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Sequential live-auction workflow: "auction" items run timed auctions
     # (pin -> showcase -> start timer -> bids -> sold -> next item);
     # "buy_now" items are fixed-price purchases against `stock`, no timer.

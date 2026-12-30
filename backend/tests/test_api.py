@@ -2583,6 +2583,26 @@ def test_recorded_video_mode_validation_and_pause(client, accounts):
     assert r.status_code == 422
 
 
+def test_share_counters_increment(client, accounts):
+    stok, _ = accounts["seller"]
+    btok, _buyer = accounts["buyer"]
+    stream = _seq_stream(client, stok, sequential=False)
+    prod = _seq_product(client, stok, stream["id"], "Shareable", duration=10)
+    assert stream.get("share_count", 0) == 0 and prod.get("share_count", 0) == 0
+
+    assert client.post(f"/streams/{stream['id']}/share").status_code == 401
+    r = client.post(f"/streams/{stream['id']}/share", headers=auth(btok))
+    assert r.status_code == 200 and r.json()["share_count"] == 1
+    r = client.post(f"/streams/{stream['id']}/share", headers=auth(btok))
+    assert r.status_code == 200 and r.json()["share_count"] == 2
+    assert client.post("/streams/99999999/share", headers=auth(btok)).status_code == 404
+
+    r = client.post(f"/products/{prod['id']}/share", headers=auth(btok))
+    assert r.status_code == 200 and r.json()["share_count"] == 1
+    assert client.post("/products/99999999/share", headers=auth(btok)).status_code == 404
+    assert client.get(f"/products/{prod['id']}").json()["share_count"] == 1
+
+
 def test_streams_list_live_first_then_soonest(client, accounts):
     stok, _ = accounts["seller"]
     later = client.post("/streams", json={"title": "Later", "scheduled_at": _future_iso(days=2)},

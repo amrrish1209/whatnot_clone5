@@ -27,6 +27,7 @@ import {
   unfollowSeller,
 } from '../../lib/api';
 import { comingLabel, isBuyerVisibleStream, startsInLabel } from '../../lib/buyerFeed';
+import { ShareOptionsSheet, showShareMessage, showShareUrl, trackShare } from '../../lib/share';
 import { goLiveShow } from '../../lib/golive';
 import { loadStore } from '../../lib/store';
 
@@ -50,6 +51,7 @@ export default function ShowPreviewScreen() {
   const [token, setToken] = useState<string | null>(null);
   const [following, setFollowing] = useState(false);
   const [remind, setRemind] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [starting, setStarting] = useState(false);
 
@@ -169,6 +171,7 @@ export default function ShowPreviewScreen() {
   const sName = sellerNameOf(stream);
 
   return (
+    <>
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 40 }]}>
       <View style={[styles.cover, { backgroundColor: colorFor(stream.id) }]}>
         {stream.cover_url ? (
@@ -232,8 +235,16 @@ export default function ShowPreviewScreen() {
               {remind ? '🔔 Reminder on' : '🔕 Remind me'}
             </Text>
           </Pressable>
+          <Pressable style={styles.actionBtn} onPress={() => setShareOpen(true)}>
+            <Text style={styles.actionBtnText}>Share</Text>
+          </Pressable>
         </View>
       )}
+      {isOwner || isLive ? (
+        <Pressable style={[styles.actionBtn, { marginTop: 10 }]} onPress={() => setShareOpen(true)}>
+          <Text style={styles.actionBtnText}>Share</Text>
+        </Pressable>
+      ) : null}
 
       <Text style={styles.h2}>Lineup · {products.length} item{products.length === 1 ? '' : 's'}</Text>
       {products.length === 0 ? (
@@ -271,6 +282,15 @@ export default function ShowPreviewScreen() {
         </Text>
       ) : null}
     </ScrollView>
+    <ShareOptionsSheet
+      visible={shareOpen}
+      onClose={() => setShareOpen(false)}
+      message={showShareMessage(stream)}
+      url={showShareUrl(stream)}
+      onShared={() => void trackShare('stream', stream.id, token)}
+      onCopied={() => setNotice('Link copied')}
+    />
+    </>
   );
 }
 

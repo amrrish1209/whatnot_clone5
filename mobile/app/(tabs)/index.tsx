@@ -14,7 +14,7 @@ import {
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, CloudOff, Gift, MessageCircle, Search } from 'lucide-react-native';
+import { Bell, CloudOff, Gift, MessageCircle, Search, Share2 } from 'lucide-react-native';
 
 import { useLiveFeedRefresh } from '../../lib/feedLive';
 
@@ -23,6 +23,7 @@ import {
   CATEGORIES,
   Conversation,
   FeedRoom,
+  StreamRaw,
   apiJson,
   categoryMatches,
   colorFor,
@@ -38,6 +39,7 @@ import { categoryCover } from '../../lib/covers';
 import { TAB_BAR_BASE_HEIGHT } from './_layout';
 import { BuyerReadiness, BuyerSetupBanner, BuyerSetupSheet, fetchBuyerReadiness } from '../../lib/buyerSetup';
 import { comingLabel, isBuyerVisibleStream, sortBuyerRooms } from '../../lib/buyerFeed';
+import { ShareOptionsSheet, showShareMessage, showShareUrl, trackShare } from '../../lib/share';
 
 function fmtViewers(n: number): string {
   if (n >= 1000) {
@@ -59,6 +61,7 @@ export default function HomeScreen() {
   const [giftMsg, setGiftMsg] = useState('');
   const [readiness, setReadiness] = useState<BuyerReadiness>({ hasAddress: null, hasPayment: null });
   const [setupOpen, setSetupOpen] = useState(false);
+  const [shareStream, setShareStream] = useState<StreamRaw | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -300,6 +303,14 @@ export default function HomeScreen() {
               ) : (
                 <Image source={categoryCover(item.stream.category)} style={styles.coverImg} resizeMode="cover" />
               )}
+              <Pressable
+                style={styles.shareIconBtn}
+                onPress={() => setShareStream(item.stream)}
+                accessibilityLabel={`Share ${item.stream.title}`}
+                hitSlop={6}
+              >
+                <Share2 size={16} color="#fff" strokeWidth={2.2} />
+              </Pressable>
             </View>
             <Text style={styles.cardTitle} numberOfLines={2}>{item.stream.title}</Text>
             <Text style={styles.cardSub} numberOfLines={1}>
@@ -319,6 +330,16 @@ export default function HomeScreen() {
         }}
       />
     </FlatList>
+    {shareStream ? (
+      <ShareOptionsSheet
+        visible={!!shareStream}
+        onClose={() => setShareStream(null)}
+        message={showShareMessage(shareStream)}
+        url={showShareUrl(shareStream)}
+        onShared={() => void trackShare('stream', shareStream.id)}
+        onCopied={() => setGiftMsg('Link copied')}
+      />
+    ) : null}
     </>
   );
 }
@@ -381,6 +402,11 @@ const styles = StyleSheet.create({
     backgroundColor: C.live, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3,
   },
   livePillEnded: { backgroundColor: '#555555' },
+  shareIconBtn: {
+    position: 'absolute', top: 10, right: 10, zIndex: 3,
+    width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.45)',
+    alignItems: 'center', justifyContent: 'center',
+  },
   comingPill: {
     position: 'absolute', top: 10, left: 10, zIndex: 2,
     backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3,
