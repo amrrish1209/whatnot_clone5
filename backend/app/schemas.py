@@ -174,6 +174,10 @@ class StreamCreate(BaseModel):
     # planned_lot_count is the legacy alias (kept in sync server-side).
     planned_lot_count: int | None = Field(default=None, ge=1, le=100)
     lot_count: int | None = Field(default=None, ge=1, le=100)
+    video_mode: str = Field(default="camera", pattern="^(camera|recorded)$")
+    recorded_video_url: str | None = Field(default=None, max_length=500)
+    video_duration_seconds: int | None = Field(default=None, ge=1, le=1800)
+    video_thumbnail_url: str | None = Field(default=None, max_length=500)
 
 
 class StreamUpdate(BaseModel):
@@ -186,6 +190,14 @@ class StreamUpdate(BaseModel):
     planned_lot_count: int | None = Field(default=None, ge=1, le=100)
     lot_count: int | None = Field(default=None, ge=1, le=100)
     sequential: bool | None = None
+    video_mode: str | None = Field(default=None, pattern="^(camera|recorded)$")
+    recorded_video_url: str | None = Field(default=None, max_length=500)
+    video_duration_seconds: int | None = Field(default=None, ge=1, le=1800)
+    video_thumbnail_url: str | None = Field(default=None, max_length=500)
+
+
+class VideoPauseUpdate(BaseModel):
+    paused: bool
 
 
 class StreamSequentialUpdate(BaseModel):
@@ -227,6 +239,13 @@ class StreamOut(BaseModel):
     planned_lot_count: int | None = None
     lot_count: int | None = None
     current_lot: int | None = None
+    video_mode: str = "camera"
+    recorded_video_url: str = ""
+    video_duration_seconds: int | None = None
+    video_thumbnail_url: str = ""
+    video_paused: bool = False
+    video_pause_started_at: datetime | None = None
+    video_total_paused_seconds: float = 0.0
     last_seen_at: datetime | None = None
     created_at: datetime
 

@@ -180,11 +180,11 @@ export default function ShowPreviewScreen() {
         )}
         {isLive ? (
           <View style={styles.livePill}>
-            <Text style={styles.livePillText}>● LIVE</Text>
+            <Text style={styles.livePillText}>● LIVE{stream.video_mode === 'recorded' ? ' · Recorded' : ''}</Text>
           </View>
         ) : (
           <View style={styles.comingPill}>
-            <Text style={styles.comingPillText}>{comingLabel(stream, nowMs)}</Text>
+            <Text style={styles.comingPillText}>{comingLabel(stream, nowMs)}{stream.video_mode === 'recorded' ? ' · Recorded video' : ''}</Text>
           </View>
         )}
       </View>

@@ -22,6 +22,7 @@ import DateTimePicker, { type DateTimePickerEvent } from '@react-native-communit
 
 import { C, CATEGORIES, User, apiJson, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
 import { DropdownField } from '../../lib/DropdownField';
+import { RecordedVideoPicker, type RecordedVideoValue } from '../../lib/RecordedVideoPicker';
 import { comingLabel } from '../../lib/buyerFeed';
 import { categoryCover } from '../../lib/covers';
 import { goLiveShow } from '../../lib/golive';
@@ -38,7 +39,7 @@ import {
 } from '../../lib/scheduleTime';
 import { Listing, ScheduledShow, SellerStore, listingPrice, loadStore, saveStore } from '../../lib/store';
 
-type EditorRow = 'title' | 'category' | 'datetime' | 'sequential' | 'duration' | 'bid' | 'shipping';
+type EditorRow = 'title' | 'category' | 'datetime' | 'video' | 'sequential' | 'duration' | 'bid' | 'shipping';
 type PickerKind = 'date' | 'time';
 type PermState = 'granted' | 'denied' | 'unknown';
 
@@ -113,6 +114,8 @@ export default function PreLiveScreen() {
   const [tDuration, setTDuration] = useState(10);
   const [tBid, setTBid] = useState('');
   const [tCombined, setTCombined] = useState(true);
+  const [tVideoMode, setTVideoMode] = useState<'camera' | 'recorded'>('camera');
+  const [tRecVideo, setTRecVideo] = useState<RecordedVideoValue | null>(null);
   const [androidPicker, setAndroidPicker] = useState<PickerKind | null>(null);
   const [iosPick, setIosPick] = useState<PickerKind | null>(null);
   const [iosTemp, setIosTemp] = useState<Date>(() => new Date());
@@ -190,15 +193,18 @@ export default function PreLiveScreen() {
   const categoryMissing = !show.category.trim();
   const seqCount = show.lotCount || 0;
   const seqMissing = isSequential && !(seqCount >= 1 && seqCount <= 100);
+  const recordedMissing = show.videoMode === 'recorded' && !show.recordedVideoUrl;
   const goLiveReason = titleMissing
     ? 'Add a show title to go live'
     : categoryMissing
       ? 'Pick a category to go live'
       : seqMissing
         ? 'Enter 1 to 100 lots'
-        : !isSequential && filledLots === 0
-          ? 'Add at least one lot to go live'
-          : '';
+        : recordedMissing
+          ? 'Add a recorded video to go live'
+          : !isSequential && filledLots === 0
+            ? 'Add at least one lot to go live'
+            : '';
   const goLiveDisabled = !!goLiveReason || starting;
 
   const persistShow = async (
@@ -231,6 +237,9 @@ export default function PreLiveScreen() {
               sequential: next.sequential === true,
               planned_lot_count: next.plannedLotCount ?? undefined,
               lot_count: next.lotCount ?? undefined,
+              video_mode: next.videoMode || 'camera',
+              recorded_video_url: next.recordedVideoUrl || '',
+              video_duration_seconds: next.recordedVideoDuration ?? undefined,
             },
             token,
           }).catch(() => {});
@@ -263,6 +272,19 @@ export default function PreLiveScreen() {
     if (row === 'sequential') {
       setTSeqOn(show.sequential === true);
       setTLotCountText(String(show.lotCount || show.plannedLotCount || ''));
+    }
+    if (row === 'video') {
+      setTVideoMode(show.videoMode === 'recorded' ? 'recorded' : 'camera');
+      setTRecVideo(
+        show.recordedVideoUrl
+          ? {
+              url: show.recordedVideoUrl,
+              name: show.recordedVideoName || 'Recorded video',
+              size: show.recordedVideoSize ?? null,
+              duration: show.recordedVideoDuration ?? null,
+            }
+          : null,
+      );
     }
     if (row === 'duration') setTDuration(durationValue);
     if (row === 'bid') setTBid(bidValue);
@@ -306,6 +328,15 @@ export default function PreLiveScreen() {
       } else {
         await persistShow({ sequential: false });
       }
+    } else if (openRow === 'video') {
+      if (tVideoMode === 'recorded' && !tRecVideo?.url) return setErr('Add a recorded video first');
+      await persistShow({
+        videoMode: tVideoMode,
+        recordedVideoUrl: tVideoMode === 'recorded' ? tRecVideo?.url : undefined,
+        recordedVideoDuration: tVideoMode === 'recorded' ? tRecVideo?.duration ?? null : undefined,
+        recordedVideoName: tVideoMode === 'recorded' ? tRecVideo?.name : undefined,
+        recordedVideoSize: tVideoMode === 'recorded' ? tRecVideo?.size ?? null : undefined,
+      });
     } else if (openRow === 'duration') {
       await persistShow({ commonDuration: tDuration }, (s) => {
         for (const l of s.listings) if (show.listingIds.includes(l.id)) l.auctionDuration = tDuration;
@@ -432,6 +463,7 @@ export default function PreLiveScreen() {
         ? ''
         : `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} · ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
     }
+    if (row === 'video') return show.videoMode === 'recorded' ? 'Recorded video' : 'Live camera';
     if (row === 'sequential') return isSequential ? `ON · ${plannedLots} lots` : 'Off (manual)';
     if (row === 'duration') return `${durationValue}s`;
     if (row === 'bid') return bidValue ? `£${bidValue}` : 'Not set';
@@ -442,6 +474,7 @@ export default function PreLiveScreen() {
     if (row === 'title') return titleMissing;
     if (row === 'category') return categoryMissing;
     if (row === 'sequential') return seqMissing;
+    if (row === 'video') return recordedMissing;
     return false;
   };
 
@@ -472,8 +505,9 @@ export default function PreLiveScreen() {
                 <Image source={categoryCover(show.category)} style={styles.buyerCoverImg} resizeMode="cover" />
               )}
               <View style={styles.buyerPill}>
-                <Text style={styles.buyerPillText}>
+                <Text style={styles.buyerPillText} numberOfLines={1}>
                   {comingLabel({ scheduled_at: show.scheduledAt, started_at: show.dateTime, created_at: show.createdAt })}
+                  {show.videoMode === 'recorded' ? ' · Recorded video' : ''}
                 </Text>
               </View>
             </View>
@@ -556,6 +590,46 @@ export default function PreLiveScreen() {
                     options={SHOW_TIMEZONES}
                     onChange={setTTz}
                   />
+                  <EditorButtons onCancel={() => setOpenRow(null)} onSave={() => void saveEditor()} />
+                </View>
+              ) : null}
+
+              <DetailRow label="Show video" value={rowValue("video")} missing={rowMissing("video")} onPress={() => openEditor("video")} />
+              {openRow === 'video' ? (
+                <View style={styles.editor}>
+                  <Pressable
+                    style={[styles.modeCard, tVideoMode === 'camera' && styles.modeCardActive]}
+                    onPress={() => setTVideoMode('camera')}
+                    accessibilityState={{ selected: tVideoMode === 'camera' }}
+                  >
+                    <View style={[styles.radioCircle, tVideoMode === 'camera' && styles.radioCircleActive]}>
+                      {tVideoMode === 'camera' ? <View style={styles.radioDot} /> : null}
+                    </View>
+                    <Text style={styles.modeIcon}>🎥</Text>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.modeTitle}>Live camera</Text>
+                      <Text style={styles.modeSub}>Open your camera and sell live.</Text>
+                    </View>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.modeCard, tVideoMode === 'recorded' && styles.modeCardActive]}
+                    onPress={() => setTVideoMode('recorded')}
+                    accessibilityState={{ selected: tVideoMode === 'recorded' }}
+                  >
+                    <View style={[styles.radioCircle, tVideoMode === 'recorded' && styles.radioCircleActive]}>
+                      {tVideoMode === 'recorded' ? <View style={styles.radioDot} /> : null}
+                    </View>
+                    <Text style={styles.modeIcon}>🎬</Text>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.modeTitle}>Recorded video</Text>
+                      <Text style={styles.modeSub}>Play your recorded video while you sell. Camera stays off.</Text>
+                    </View>
+                  </Pressable>
+                  {tVideoMode === 'recorded' ? (
+                    <View style={{ marginTop: 4, marginBottom: 10 }}>
+                      <RecordedVideoPicker value={tRecVideo} onChange={setTRecVideo} />
+                    </View>
+                  ) : null}
                   <EditorButtons onCancel={() => setOpenRow(null)} onSave={() => void saveEditor()} />
                 </View>
               ) : null}
@@ -653,6 +727,14 @@ export default function PreLiveScreen() {
               ) : null}
             </View>
 
+            {show.videoMode === 'recorded' ? (
+              <View style={styles.card}>
+                <Text style={styles.cardH}>Recorded video</Text>
+                <Text style={styles.muted}>
+                  Camera stays off for recorded video. You control lots, bidding and chat from the live screen.
+                </Text>
+              </View>
+            ) : (
             <View style={styles.card}>
               <Text style={styles.cardH}>Camera & mic check</Text>
               <View style={styles.camThumb}>
@@ -686,6 +768,7 @@ export default function PreLiveScreen() {
                 <Text style={styles.testCamBtnText}>Test camera</Text>
               </Pressable>
             </View>
+            )}
 
             <View style={styles.card}>
               <Text style={styles.cardH}>Lineup</Text>
@@ -822,6 +905,21 @@ const styles = StyleSheet.create({
     borderRadius: 16, padding: 16, marginBottom: 14, gap: 4,
   },
   cardH: { color: C.text, fontSize: 16, fontWeight: '800', marginBottom: 8 },
+  modeCard: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 68,
+    paddingHorizontal: 16, paddingVertical: 12, marginBottom: 10,
+    backgroundColor: '#FFFFFF', borderWidth: 1.5, borderColor: '#E8E6E3', borderRadius: 16,
+  },
+  modeCardActive: { backgroundColor: '#FFF6BF', borderColor: C.yellow },
+  radioCircle: {
+    width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: '#D8D3CE',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  radioCircleActive: { borderColor: C.text },
+  radioDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: C.yellow },
+  modeIcon: { fontSize: 22 },
+  modeTitle: { color: C.text, fontSize: 16, fontWeight: '800' },
+  modeSub: { color: C.muted, fontSize: 13, marginTop: 3 },
   detailRow: {
     flexDirection: 'row', alignItems: 'center', gap: 10,
     minHeight: 52, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.border,
@@ -894,7 +992,7 @@ const styles = StyleSheet.create({
   buyerCover: { height: 180, borderRadius: 12, overflow: 'hidden', backgroundColor: C.input, marginBottom: 10 },
   buyerCoverImg: { width: '100%', height: '100%' },
   buyerPill: {
-    position: 'absolute', top: 10, left: 10, backgroundColor: 'rgba(255,255,255,0.92)',
+    position: 'absolute', top: 10, left: 10, maxWidth: '92%', backgroundColor: 'rgba(255,255,255,0.92)',
     borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4,
   },
   buyerPillText: { color: C.text, fontSize: 11, fontWeight: '800' },

@@ -17,6 +17,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -179,9 +180,18 @@ class Stream(Base):
     # Planned start (UTC) for scheduled shows. Null for instant shows and
     # legacy rows. Displayed in each viewer's own timezone by clients.
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # Planned number of lots in the show lineup (1-50), set from the
-    # seller's "How many lots" picker. Null for instant/legacy shows.
     planned_lot_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # How the show is presented live: "camera" (seller camera) or
+    # "recorded" (uploaded video plays for buyers, camera stays off).
+    video_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="camera")
+    recorded_video_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    video_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    video_thumbnail_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    # Recorded playback sync: pause accumulation so late joiners land at
+    # (now - started_at - total_paused - current_pause) % duration.
+    video_paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    video_pause_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    video_total_paused_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     # Sequential-lots lineup size (1-100) when sequential is ON. Kept in
     # sync with planned_lot_count (legacy alias column).
     lot_count: Mapped[int | None] = mapped_column(Integer, nullable=True)

@@ -37,6 +37,17 @@ def stream_payload(stream) -> dict:
         "planned_lot_count": getattr(stream, "planned_lot_count", None),
         "lot_count": getattr(stream, "lot_count", None),
         "current_lot": getattr(stream, "current_lot", None),
+        "video_mode": getattr(stream, "video_mode", "camera") or "camera",
+        "recorded_video_url": getattr(stream, "recorded_video_url", "") or "",
+        "video_duration_seconds": getattr(stream, "video_duration_seconds", None),
+        "video_thumbnail_url": getattr(stream, "video_thumbnail_url", "") or "",
+        "video_paused": bool(getattr(stream, "video_paused", False)),
+        "video_pause_started_at": (
+            stream.video_pause_started_at.isoformat()
+            if getattr(stream, "video_pause_started_at", None)
+            else None
+        ),
+        "video_total_paused_seconds": float(getattr(stream, "video_total_paused_seconds", 0.0) or 0.0),
     }
 
 

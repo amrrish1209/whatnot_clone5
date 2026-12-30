@@ -168,7 +168,7 @@ export default function ShopScreen() {
                 <Text style={styles.thumbEmoji}>{emojiFor(s.category)}</Text>
                 {live ? (
                   <View style={styles.pill}>
-                    <Text style={styles.pillText}>● LIVE</Text>
+                    <Text style={styles.pillText}>● LIVE{s.video_mode === 'recorded' ? ' · Recorded' : ''}</Text>
                   </View>
                 ) : coming ? (
                   <View style={styles.comingPill}>

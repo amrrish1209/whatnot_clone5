@@ -234,7 +234,7 @@ export default function CategoriesScreen() {
                       <Image source={categoryCover(stream.category)} style={styles.thumbImg} resizeMode="cover" />
                     )}
                     <View style={styles.livePill}>
-                      <Text style={styles.livePillText}>● LIVE · {stream.viewer_count || 0}</Text>
+                      <Text style={styles.livePillText}>● LIVE{stream.video_mode === 'recorded' ? ' · Recorded' : ''} · {stream.viewer_count || 0}</Text>
                     </View>
                   </View>
                   <Text style={styles.roomTitle} numberOfLines={1}>{stream.title}</Text>
@@ -296,7 +296,7 @@ export default function CategoriesScreen() {
                   )}
                   {live ? (
                     <View style={styles.livePill}>
-                      <Text style={styles.livePillText}>● LIVE</Text>
+                      <Text style={styles.livePillText}>● LIVE{stream.video_mode === 'recorded' ? ' · Recorded' : ''}</Text>
                     </View>
                   ) : (
                     <View style={styles.comingPill}>

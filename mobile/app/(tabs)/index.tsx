@@ -283,7 +283,9 @@ export default function HomeScreen() {
               {isLive ? (
                 <View style={styles.livePill}>
                   <Text style={styles.livePillText}>
-                    {`Live • ${fmtViewers(item.stream.viewer_count || 0)}`}
+                    {item.stream.video_mode === 'recorded'
+                      ? `Live • Recorded • ${fmtViewers(item.stream.viewer_count || 0)}`
+                      : `Live • ${fmtViewers(item.stream.viewer_count || 0)}`}
                   </Text>
                 </View>
               ) : (

@@ -9,7 +9,7 @@ from app.database import get_db
 from app.events import feed_manager, stream_payload
 from app.models import Bid, Order, Product, ProductStatus, Role, Stream, StreamStatus, User, utcnow
 from app.push import notify_followers_live
-from app.schemas import StreamCreate, StreamOut, StreamSequentialUpdate, StreamStatusUpdate, StreamUpdate
+from app.schemas import StreamCreate, StreamOut, StreamSequentialUpdate, StreamStatusUpdate, StreamUpdate, VideoPauseUpdate
 from app.security import require_role
 
 router = APIRouter(prefix="/streams", tags=["streams"])
@@ -145,6 +145,8 @@ def create_stream(
     _count = payload.lot_count if payload.lot_count is not None else payload.planned_lot_count
     if payload.sequential and not _count:
         raise HTTPException(status_code=422, detail="Enter 1 to 100 lots")
+    if payload.video_mode == "recorded" and not (payload.recorded_video_url or "").strip():
+        raise HTTPException(status_code=422, detail="Add a recorded video first")
     stream = Stream(
         seller_id=seller.id,
         title=payload.title,
@@ -154,6 +156,10 @@ def create_stream(
         scheduled_at=_validated_scheduled_at(payload.scheduled_at),
         planned_lot_count=_count,
         lot_count=_count,
+        video_mode=payload.video_mode or "camera",
+        recorded_video_url=payload.recorded_video_url or "",
+        video_duration_seconds=payload.video_duration_seconds,
+        video_thumbnail_url=payload.video_thumbnail_url or "",
     )
     db.add(stream)
     db.commit()
@@ -280,6 +286,36 @@ def update_stream_status(
     return stream
 
 
+@router.post("/{stream_id}/video-pause", response_model=StreamOut)
+def set_video_paused(
+    stream_id: int,
+    payload: VideoPauseUpdate,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Pause/resume recorded playback (owner only, recorded shows only).
+    Paused time accumulates so late joiners sync to the same position."""
+    stream = get_stream_or_404(db, stream_id)
+    if stream.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this stream")
+    if (stream.video_mode or "camera") != "recorded":
+        raise HTTPException(status_code=409, detail="Video pause is for recorded shows")
+    now = utcnow()
+    if payload.paused and not stream.video_paused:
+        stream.video_paused = True
+        stream.video_pause_started_at = now
+    elif not payload.paused and stream.video_paused:
+        if stream.video_pause_started_at is not None:
+            delta = (now - _aware(stream.video_pause_started_at)).total_seconds()
+            stream.video_total_paused_seconds = float(stream.video_total_paused_seconds or 0.0) + max(0.0, delta)
+        stream.video_paused = False
+        stream.video_pause_started_at = None
+    db.commit()
+    db.refresh(stream)
+    feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})
+    return stream
+
+
 @router.post("/{stream_id}/sequential", response_model=StreamOut)
 def set_stream_sequential(
     stream_id: int,
@@ -331,6 +367,16 @@ def update_stream(
         stream.sequential = bool(data["sequential"])
     if stream.sequential and not stream.lot_count:
         raise HTTPException(status_code=422, detail="Enter 1 to 100 lots")
+    if data.get("video_mode") is not None:
+        stream.video_mode = data["video_mode"]
+    if data.get("recorded_video_url") is not None:
+        stream.recorded_video_url = data["recorded_video_url"]
+    if "video_duration_seconds" in data:
+        stream.video_duration_seconds = data["video_duration_seconds"]
+    if data.get("video_thumbnail_url") is not None:
+        stream.video_thumbnail_url = data["video_thumbnail_url"]
+    if stream.video_mode == "recorded" and not (stream.recorded_video_url or "").strip():
+        raise HTTPException(status_code=422, detail="Add a recorded video first")
     db.commit()
     db.refresh(stream)
     feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})
