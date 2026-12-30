@@ -25,6 +25,14 @@ from app.ws import BidRejected, place_bid_atomic
 
 @pytest.fixture(scope="module")
 def client():
+    # The expiry sweeper runs on its own sessions every 2s; on this
+    # fixture's single shared SQLite connection that can collide with a
+    # concurrent request's transaction. Keep it off here (production
+    # Postgres pools connections and is unaffected); the dedicated
+    # sweeper test enables it explicitly.
+    from app.config import settings as _settings
+
+    _settings.EXPIRY_SWEEPER_ENABLED = False
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -962,4 +970,35 @@ def test_sequential_roll_auto_starts_next_items(client, accounts):
     assert {o["product_id"] for o in orders} == {p1, p2}
     amounts = {o["product_id"]: float(o["amount"]) for o in orders}
     assert amounts[p1] == 120 and amounts[p2] == 130
+
+
+def test_expiry_sweeper_settles_and_rolls_without_any_socket(client, accounts, monkeypatch):
+    """Safety net: an auction started over REST (no WS countdown task,
+    nobody in the room) still auto-closes at its deadline and rolls to
+    the next queued item via the background expiry sweeper."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "EXPIRY_SWEEPER_ENABLED", True)
+    seller_tok, _seller = accounts["seller"]
+    s = client.post("/streams", json={"title": "Sweeper Room", "category": "Sneakers", "sequential": True},
+                    headers=auth(seller_tok))
+    assert s.status_code == 201, s.text
+    stream = s.json()
+    assert client.patch(f"/streams/{stream['id']}/status", json={"status": "live"},
+                        headers=auth(seller_tok)).status_code == 200
+    p1 = client.post(f"/streams/{stream['id']}/products", json={
+        "title": "Sweep 1", "category": "Sneakers", "starting_price": "100",
+        "duration_seconds": 1, "sudden_death": True, "queue_position": 0}, headers=auth(seller_tok)).json()
+    p2 = client.post(f"/streams/{stream['id']}/products", json={
+        "title": "Sweep 2", "category": "Sneakers", "starting_price": "100",
+        "duration_seconds": 30, "queue_position": 1}, headers=auth(seller_tok)).json()
+    # Touch a room socket once so the sweeper is running, then leave.
+    with ws(client, stream["id"], seller_tok) as sconn:
+        recv(sconn)
+    r = client.patch(f"/products/{p1['id']}/status", json={"status": "live"}, headers=auth(seller_tok))
+    assert r.status_code == 200 and r.json()["auction_ends_at"] is not None
+    time.sleep(3.2)  # past the 1s deadline + a sweeper cycle; no reads yet
+    products = {p["id"]: p for p in client.get(f"/streams/{stream['id']}/products").json()}
+    assert products[p1["id"]]["status"] == "unsold"
+    assert products[p2["id"]]["status"] == "live"  # rolled without any seller tap
 
