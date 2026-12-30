@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   Keyboard,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 
 import { AddressBookEntry, apiJson, loadSession } from '../../lib/api';
+import { DropdownField } from '../../lib/DropdownField';
 import { PlaceResult, searchPlaces } from '../../lib/addressSearch';
 import { COUNTRIES, countryName } from '../../lib/countries';
 
@@ -90,72 +90,6 @@ function CheckRow({
   );
 }
 
-function CountryPicker({
-  visible,
-  selected,
-  bottomInset,
-  onSelect,
-  onClose,
-}: {
-  visible: boolean;
-  selected: string;
-  bottomInset: number;
-  onSelect: (c: string) => void;
-  onClose: () => void;
-}) {
-  const [q, setQ] = useState('');
-  useEffect(() => {
-    if (visible) setQ('');
-  }, [visible]);
-  const needle = q.trim().toLowerCase();
-  const list = needle ? COUNTRIES.filter((c) => c.toLowerCase().includes(needle)) : COUNTRIES;
-  return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.modalBackdrop}>
-        <View style={[styles.modalSheet, { paddingBottom: bottomInset + 12 }]}>
-          <View style={styles.modalHead}>
-            <Text style={styles.modalTitle}>Country</Text>
-            <Pressable onPress={onClose} hitSlop={12}>
-              <Text style={styles.modalClose}>✕</Text>
-            </Pressable>
-          </View>
-          <View style={styles.modalSearchPill}>
-            <MagIcon />
-            <TextInput
-              style={styles.modalSearchInput}
-              value={q}
-              onChangeText={setQ}
-              placeholder="Search country"
-              placeholderTextColor={D.placeholder}
-              autoCorrect={false}
-              autoCapitalize="words"
-            />
-          </View>
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="none"
-            style={{ flexGrow: 0 }}
-          >
-            {list.map((c) => (
-              <Pressable
-                key={c}
-                style={styles.modalItem}
-                onPress={() => {
-                  onSelect(c);
-                  onClose();
-                }}
-              >
-                <Text style={[styles.modalItemText, c === selected && styles.modalItemTextOn]}>{c}</Text>
-                {c === selected ? <Text style={styles.modalCheck}>✓</Text> : null}
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
 export default function EditAddressScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -172,7 +106,6 @@ export default function EditAddressScreen() {
   const [results, setResults] = useState<PlaceResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchErr, setSearchErr] = useState('');
-  const [countryOpen, setCountryOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -449,15 +382,15 @@ export default function EditAddressScreen() {
               <>
                 <Text style={styles.manualLabel}>Or enter manually</Text>
 
-                <Pressable
-                  style={styles.fieldBoxRow}
-                  onPress={() => setCountryOpen(true)}
-                >
-                  <Text style={[styles.fieldText, !form.country && styles.fieldPlaceholder]}>
-                    {form.country || 'Country'}
-                  </Text>
-                  <Text style={styles.chevron}>⌄</Text>
-                </Pressable>
+                <View style={{ marginBottom: 8 }}>
+                  <DropdownField
+                    label="Country"
+                    value={form.country}
+                    options={COUNTRIES}
+                    onChange={(c) => patch('country', c)}
+                    placeholder="Select country"
+                  />
+                </View>
 
                 <TextInput
                   style={styles.input}
@@ -552,13 +485,6 @@ export default function EditAddressScreen() {
         </>
       )}
 
-      <CountryPicker
-        visible={countryOpen}
-        selected={form.country}
-        bottomInset={insets.bottom}
-        onSelect={(c) => patch('country', c)}
-        onClose={() => setCountryOpen(false)}
-      />
     </View>
   );
 }
@@ -631,21 +557,6 @@ const styles = StyleSheet.create({
     marginTop: 14,
     marginBottom: 14,
   },
-  fieldBoxRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: D.fieldBg,
-    borderWidth: 1.2,
-    borderColor: D.border,
-    borderRadius: 12,
-    height: 56,
-    paddingHorizontal: 16,
-    marginBottom: 14,
-  },
-  fieldText: { color: D.text, fontSize: 15 },
-  fieldPlaceholder: { color: D.placeholder },
-  chevron: { color: '#e5e5e5', fontSize: 22, lineHeight: 24, marginTop: -6 },
   input: {
     backgroundColor: D.fieldBg,
     borderWidth: 1.2,
@@ -700,45 +611,4 @@ const styles = StyleSheet.create({
   cancelText: { color: '#ffffff', fontSize: 16, fontWeight: '800' },
   saveBtn: { backgroundColor: D.saveBg },
   saveText: { color: D.saveText, fontSize: 16, fontWeight: '800' },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
-  modalSheet: {
-    backgroundColor: '#1a1a1a',
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    paddingHorizontal: 18,
-    paddingTop: 14,
-    maxHeight: '86%',
-  },
-  modalHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  modalTitle: { color: D.text, fontSize: 18, fontWeight: '800' },
-  modalClose: { color: '#cfcfcf', fontSize: 18, fontWeight: '700', padding: 4 },
-  modalSearchPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderWidth: 1.2,
-    borderColor: '#3a3a3a',
-    borderRadius: 14,
-    height: 48,
-    paddingHorizontal: 14,
-    marginBottom: 10,
-    backgroundColor: '#141414',
-  },
-  modalSearchInput: { flex: 1, color: D.text, fontSize: 15, paddingVertical: 0 },
-  modalItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 13,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#2c2c2c',
-  },
-  modalItemText: { color: '#dcdcdc', fontSize: 15 },
-  modalItemTextOn: { color: '#ffffff', fontWeight: '800' },
-  modalCheck: { color: '#d4c22e', fontSize: 16, fontWeight: '900' },
 });

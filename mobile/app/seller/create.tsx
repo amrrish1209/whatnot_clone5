@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { C, CATEGORIES, apiJson, loadSession, mediaSrc, uploadMediaImage } from '../../lib/api';
 import { DropdownField } from '../../lib/DropdownField';
-import { Listing, ListingFormat, MediaItem, ShippingProfile, loadStore, saveStore, uid } from '../../lib/store';
+import { Listing, ListingFormat, MediaItem, ShippingProfile, loadStore, saveStore, subcategoriesFor, uid } from '../../lib/store';
 
 const CONDITIONS = ['New', 'Used — like new', 'Used — good', 'As described'];
 const DURATIONS = [10, 15, 30, 60];
@@ -31,6 +31,7 @@ export default function CreateListingScreen() {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('Collectibles');
+  const [subcategory, setSubcategory] = useState('');
   const [condition, setCondition] = useState('Used — like new');
   const [format, setFormat] = useState<ListingFormat>('auction');
   const [price, setPrice] = useState('10');
@@ -56,6 +57,7 @@ export default function CreateListingScreen() {
       setTitle(l.title);
       setDescription(l.description || '');
       setCategory(l.category || 'Collectibles');
+      setSubcategory(l.subcategory || '');
       setCondition(l.condition || 'Used — like new');
       setFormat(l.format);
       setPrice(l.format === 'buy_now' ? l.fixedPrice : l.startingBid);
@@ -128,6 +130,7 @@ export default function CreateListingScreen() {
         title: title.trim(),
         description: description.trim(),
         category,
+        subcategory: subcategory || undefined,
         condition,
         format,
         startingBid: format === 'buy_now' ? '' : price || '10',
@@ -214,7 +217,25 @@ export default function CreateListingScreen() {
         label="Category"
         value={category}
         options={CATEGORIES.filter((c) => c !== 'All')}
-        onChange={setCategory}
+        onChange={(c) => {
+          setCategory(c);
+          setSubcategory(''); // dependent field resets on category change
+        }}
+        placeholder="Select category"
+      />
+
+      <DropdownField
+        label="Subcategory"
+        value={subcategory}
+        options={subcategoriesFor(category)}
+        onChange={setSubcategory}
+        placeholder="Select subcategory"
+        disabled={subcategoriesFor(category).length === 0}
+        disabledHint={
+          CATEGORIES.includes(category)
+            ? 'No subcategories for this category'
+            : 'Select category first'
+        }
       />
 
       <DropdownField

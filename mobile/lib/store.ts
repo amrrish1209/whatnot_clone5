@@ -20,6 +20,7 @@ export interface Listing {
   title: string;
   description: string;
   category: string;
+  subcategory?: string;
   condition: string;
   format: ListingFormat;
   startingBid: string;
@@ -83,6 +84,19 @@ export function uid(prefix: string): string {
 
 export function effectiveQty(l: Listing): number {
   return Math.max(1, Math.floor(l.quantity) || 1);
+}
+
+/** Subcategory options per category (mirrors the web app's taxonomy). */
+export function subcategoriesFor(category: string): string[] {
+  const c = (category || '').toLowerCase();
+  if (c.includes('sneak') || c.includes('shoe')) return ['Lifestyle', 'Running', 'Basketball', 'Skate', 'Boots', 'Sandals'];
+  if (c.includes('watch')) return ['Modern Watches', 'Luxury Watches', 'Vintage Watches', 'Smartwatches'];
+  if (c.includes('trading card') || c.includes('tcg')) return ['Pokémon', 'Sports Cards', 'Magic: The Gathering', 'Yu-Gi-Oh!', 'Entertainment Cards'];
+  if (c.includes('sport')) return ['Baseball', 'Basketball', 'Football', 'Soccer', 'Hockey'];
+  if (c.includes('fashion')) return ["Men's", "Women's", 'Unisex', 'Kids'];
+  if (c.includes('electronic')) return ['Audio', 'Phones', 'Computers', 'Cameras', 'Gaming'];
+  if (c.includes('home')) return ['Decor', 'Kitchen', 'Garden', 'Lighting'];
+  return [];
 }
 
 export function isSequentialListing(l: Listing): boolean {
