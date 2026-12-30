@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     # ready on the immediate fetch (receipts lag delivery). 0 disables the
     # delayed recheck. Never log tokens — receipts log short prefixes only.
     PUSH_RECEIPT_DELAY_SECONDS: int = 60
+    # Background auction-expiry sweeper (settles + rolls due auctions even
+    # with no countdown task). Always on in production; the websocket test
+    # fixture disables it (single shared SQLite connection there) and the
+    # dedicated sweeper test re-enables it explicitly.
+    EXPIRY_SWEEPER_ENABLED: bool = True
     # Public origin used to build notification tap-through links.
     # TODO: set to the real ShopOn domain when one exists (e.g. https://shopon.app).
     FRONTEND_URL: str = "https://shopon.app"

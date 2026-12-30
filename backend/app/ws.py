@@ -66,6 +66,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy import select, update
 
 from app.address import has_valid_shipping_address
+from app.config import settings
 from app.notifications import add_notification
 from app.database import get_session_factory
 from app.events import feed_manager, product_payload
@@ -522,6 +523,55 @@ def schedule_auction_countdown(stream_id: int, product_id: int, ends_at, sudden_
         return False
 
 
+_sweeper_task: asyncio.Task | None = None
+
+
+async def _expiry_sweeper(session_factory) -> None:
+    """Safety net behind the per-auction countdown tasks: every 2s, settle
+    any LIVE auction past its deadline (sold/unsold + sequential roll) and
+    broadcast. Guarantees auto-close + roll even when no countdown task
+    exists (REST-started auctions, relay-started auctions, seller app
+    backgrounded, process state lost). Idempotent with _countdown: both
+    settle under the per-stream lock and the loser sees a closed product."""
+    while True:
+        try:
+            await asyncio.sleep(2)
+            db = session_factory()
+            try:
+                now = datetime.now(timezone.utc)
+                rows = db.scalars(
+                    select(Product)
+                    .where(
+                        Product.status == ProductStatus.LIVE,
+                        Product.auction_ends_at.is_not(None),
+                        Product.auction_ends_at <= now,
+                    )
+                    .order_by(Product.auction_ends_at)
+                    .limit(50)
+                ).all()
+                due = [(p.stream_id, p.id) for p in rows]
+            finally:
+                db.close()
+            for stream_id, pid in due:
+                async with _stream_lock(stream_id):
+                    payload = _settle_product(session_factory, pid)
+                await _broadcast_settlement(stream_id, payload, session_factory)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            logger.warning("expiry sweeper error", exc_info=True)
+            try:
+                await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                return
+
+
+def _ensure_sweeper(session_factory) -> None:
+    global _sweeper_task
+    if _sweeper_task is None and settings.EXPIRY_SWEEPER_ENABLED:
+        _sweeper_task = asyncio.create_task(_expiry_sweeper(session_factory))
+
+
 async def _countdown(stream_id: int, product_id: int, session_factory) -> None:
     """Wait until the (possibly extended) deadline, then settle + broadcast."""
     try:
@@ -632,6 +682,7 @@ async def _giveaway_countdown(stream_id: int, product_id: int, session_factory) 
 async def feed_socket(websocket: WebSocket):
     """Public home-feed channel: stream/product changes are pushed here
     so open home pages refresh without a manual reload."""
+    _ensure_sweeper(get_session_factory())
     await feed_manager.connect(websocket)
     try:
         await websocket.send_json({"type": "feed_connected"})
@@ -733,6 +784,7 @@ async def stream_socket(
         return
 
     await manager.connect(stream_id, websocket, user.id)
+    _ensure_sweeper(session_factory)
     # Lazy expiry on join: settle anything past its deadline while the room
     # was empty (rolling sequentially), then resync from DB state below.
     try:
