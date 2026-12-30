@@ -37,7 +37,7 @@ export default function CreateListingScreen() {
   const [price, setPrice] = useState('10');
   const [quantity, setQuantity] = useState('1');
   const [duration, setDuration] = useState(10);
-  const [sequential, setSequential] = useState(true);
+  const [sequential, setSequential] = useState(false); // seller choice, OFF by default
   const [preBids, setPreBids] = useState(true);
   const [offers, setOffers] = useState(false);
   const [suddenDeath, setSuddenDeath] = useState(false);
@@ -63,7 +63,7 @@ export default function CreateListingScreen() {
       setPrice(l.format === 'buy_now' ? l.fixedPrice : l.startingBid);
       setQuantity(String(l.quantity || 1));
       setDuration(l.auctionDuration || 10);
-      setSequential(l.sequentialLots !== false);
+      setSequential(l.sequentialLots === true);
       setPreBids(!!l.allowPreBids);
       setOffers(!!l.acceptOffers);
       setSuddenDeath(!!l.suddenDeath);
@@ -275,9 +275,14 @@ export default function CreateListingScreen() {
       {format === 'auction' ? (
         <>
           <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>Sequential lots (sell one by one as #1, #2…)</Text>
+            <Text style={styles.switchLabel}>Sequential lots</Text>
             <Switch value={sequential} onValueChange={setSequential} trackColor={{ true: C.text }} />
           </View>
+          <Text style={styles.helper}>
+            {sequential
+              ? 'Lots will auto-start one after another. Set how many in Schedule a show.'
+              : 'Manual: you start each lot yourself.'}
+          </Text>
           <Text style={styles.label}>Auction length</Text>
           <View style={styles.chips}>
             {DURATIONS.map((s) => (
@@ -339,6 +344,7 @@ const styles = StyleSheet.create({
   chipTextActive: { color: '#fff' },
   switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
   switchLabel: { color: C.text, fontWeight: '600', flex: 1, paddingRight: 12 },
+  helper: { color: C.muted, fontSize: 13, marginTop: -4, marginBottom: 4 },
   mediaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
   thumb: { width: 72, height: 72, borderRadius: 12, backgroundColor: C.input },
   addPhoto: { width: 72, height: 72, borderRadius: 12, borderWidth: 1.5, borderColor: C.border, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', backgroundColor: '#fafafa' },

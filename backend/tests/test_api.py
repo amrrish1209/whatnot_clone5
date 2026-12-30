@@ -2516,6 +2516,25 @@ def test_go_live_auto_starts_lot1_only_when_sequential(client, accounts):
     assert client.get(f"/products/{p['id']}").json()["status"] == "queued"
 
 
+def test_sequential_requires_valid_lot_count(client, accounts):
+    stok, _ = accounts["seller"]
+    # Sequential ON without a count (and out-of-range handled by schema).
+    r = client.post("/streams", json={"title": "No Count", "sequential": True}, headers=auth(stok))
+    assert r.status_code == 422 and "1 to 100" in r.json()["detail"]
+    r = client.post("/streams", json={"title": "Hundred", "sequential": True, "lot_count": 100},
+                    headers=auth(stok))
+    assert r.status_code == 201 and r.json()["lot_count"] == 100
+    # Manual by default: no count needed.
+    r = client.post("/streams", json={"title": "Manual Show"}, headers=auth(stok))
+    assert r.status_code == 201 and r.json()["sequential"] is False
+    manual_id = r.json()["id"]
+    # Turning sequential ON via PATCH without a count is rejected too.
+    r = client.patch(f"/streams/{manual_id}", json={"sequential": True}, headers=auth(stok))
+    assert r.status_code == 422 and "1 to 100" in r.json()["detail"]
+    r = client.patch(f"/streams/{manual_id}", json={"sequential": True, "lot_count": 3}, headers=auth(stok))
+    assert r.status_code == 200 and r.json()["lot_count"] == 3
+
+
 def test_streams_list_live_first_then_soonest(client, accounts):
     stok, _ = accounts["seller"]
     later = client.post("/streams", json={"title": "Later", "scheduled_at": _future_iso(days=2)},
