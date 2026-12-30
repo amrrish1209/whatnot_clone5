@@ -62,8 +62,8 @@ export interface ScheduledShow {
   scheduledAt?: string;
   /** IANA zone the seller picked the wall time in (default Asia/Kolkata). */
   timeZone?: string;
-  /** Sequential roll for the show. Default ON; undefined on legacy shows
-   *  means ON (lots auto-start) unless explicitly set false. */
+  /** Sequential roll for the show. Seller choice, default OFF (manual);
+   *  only an explicit true enables auto-starting lots. */
   sequential?: boolean;
   /** Planned lots in the lineup (1-50) from the "How many lots" picker. */
   plannedLotCount?: number;

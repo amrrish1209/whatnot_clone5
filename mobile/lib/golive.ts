@@ -17,11 +17,11 @@ import {
  */
 export async function goLiveShow(token: string, show: ScheduledShow): Promise<number> {
   const store = await loadStore();
-  // Sequential roll is ALWAYS ON by default for shows: Lot 1 closes ->
-  // Lot 2 starts itself, and so on. Only an explicit seller OFF (manual
-  // mode chosen in setup / paused in the room) disables it. Legacy shows
-  // without the flag therefore also roll.
-  const sequential = show.sequential !== false;
+  // Sequential roll is the seller's CHOICE (default OFF/manual): lots
+  // auto-start only when the seller explicitly turned Sequential ON in
+  // setup (show.sequential === true). Legacy shows without the flag stay
+  // manual. The seller can still pause/resume it in the room switch.
+  const sequential = show.sequential === true;
   const plannedLotCount =
     show.plannedLotCount && show.plannedLotCount >= 1
       ? Math.min(50, Math.floor(show.plannedLotCount))
@@ -74,8 +74,9 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
       const listing = store.listings.find((l) => l.id === lid);
       if (!listing || listing.productId) continue;
       // Lineup position -> lot number saved on the product (Lot 3 of 20),
-      // without touching the item's title.
-      const slotLot = lotTotal > 1 ? { n: idx + 1, total: lotTotal } : undefined;
+      // without touching the item's title. Only stamped in sequential
+      // mode (manual shows keep plain titles/numbering as before).
+      const slotLot = sequential && lotTotal > 1 ? { n: idx + 1, total: lotTotal } : undefined;
       const units = await createUnits(token, listing, streamId, slotLot);
       if (units.length) created[listing.id] = { first: units[0].id, ids: units.map((u) => u.id) };
     }
