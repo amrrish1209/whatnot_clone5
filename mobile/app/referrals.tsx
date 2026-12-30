@@ -188,7 +188,7 @@ export default function ReferralsScreen() {
             data.referrals.map((r, i) => (
               <View key={`${r.username}-${i}`} style={styles.histRow}>
                 <Text style={styles.histName}>@{r.username}</Text>
-                <Text style={styles.histDate}>{r.created_at ? new Date(r.created_at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) : ''}</Text>
+                <Text style={styles.histDate}>{r.created_at ? new Date(r.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}</Text>
                 <Text style={[styles.histBadge, r.rewarded ? styles.histBadgeOk : styles.histBadgePending]}>
                   {r.rewarded ? `Rewarded ₹${data.credit_per_referral}` : 'Pending first purchase'}
                 </Text>
