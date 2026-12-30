@@ -12,7 +12,7 @@ import {
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, CloudOff, Gift, MessageCircle, Search } from 'lucide-react-native';
+import { Bell, CloudOff, Gift, MessageCircle, Search, Share2 } from 'lucide-react-native';
 
 import { useLiveFeedRefresh } from '../../lib/feedLive';
 
@@ -21,6 +21,7 @@ import {
   CATEGORIES,
   Conversation,
   FeedRoom,
+  StreamRaw,
   apiJson,
   categoryMatches,
   colorFor,
@@ -34,6 +35,7 @@ import {
 import { categoryCover } from '../../lib/covers';
 import { TAB_BAR_BASE_HEIGHT } from './_layout';
 import { comingLabel, isBuyerVisibleStream, sortBuyerRooms } from '../../lib/buyerFeed';
+import { ShareOptionsSheet, showShareMessage, showShareUrl, trackShare } from '../../lib/share';
 
 export default function CategoriesScreen() {
   const router = useRouter();
@@ -46,6 +48,7 @@ export default function CategoriesScreen() {
   const [unread, setUnread] = useState(0);
   const [giftMsg, setGiftMsg] = useState('');
   const [loadError, setLoadError] = useState(false);
+  const [shareStream, setShareStream] = useState<StreamRaw | null>(null);
 
   const load = useCallback(async () => {
     setLoadError(false);
@@ -142,6 +145,7 @@ export default function CategoriesScreen() {
   }
 
   return (
+    <>
     <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 16, paddingBottom: TAB_BAR_BASE_HEIGHT + insets.bottom + 40 }]} keyboardShouldPersistTaps="handled" keyboardDismissMode="none">
       {/* Same top row as Home: search + chat/bell/gift, no page title. */}
       <View style={styles.searchRow}>
@@ -236,6 +240,14 @@ export default function CategoriesScreen() {
                     <View style={styles.livePill}>
                       <Text style={styles.livePillText}>● LIVE{stream.video_mode === 'recorded' ? ' · Recorded' : ''} · {stream.viewer_count || 0}</Text>
                     </View>
+                    <Pressable
+                      style={styles.shareIconBtn}
+                      onPress={() => setShareStream(stream)}
+                      accessibilityLabel={`Share ${stream.title}`}
+                      hitSlop={6}
+                    >
+                      <Share2 size={15} color="#fff" strokeWidth={2.2} />
+                    </Pressable>
                   </View>
                   <Text style={styles.roomTitle} numberOfLines={1}>{stream.title}</Text>
                   <Text style={styles.roomSub} numberOfLines={1}>{sellerNameOf(stream)}</Text>
@@ -303,6 +315,14 @@ export default function CategoriesScreen() {
                       <Text style={styles.comingPillText}>{comingLabel(stream)}</Text>
                     </View>
                   )}
+                  <Pressable
+                    style={styles.shareIconBtn}
+                    onPress={() => setShareStream(stream)}
+                    accessibilityLabel={`Share ${stream.title}`}
+                    hitSlop={6}
+                  >
+                    <Share2 size={15} color="#fff" strokeWidth={2.2} />
+                  </Pressable>
                 </View>
                 <Text style={styles.roomTitle} numberOfLines={1}>{stream.title}</Text>
                 <Text style={styles.roomSub} numberOfLines={1}>
@@ -314,10 +334,26 @@ export default function CategoriesScreen() {
         </View>
       )}
     </ScrollView>
+    {shareStream ? (
+      <ShareOptionsSheet
+        visible={!!shareStream}
+        onClose={() => setShareStream(null)}
+        message={showShareMessage(shareStream)}
+        url={showShareUrl(shareStream)}
+        onShared={() => void trackShare('stream', shareStream.id)}
+        onCopied={() => setGiftMsg('Link copied')}
+      />
+    ) : null}
+    </>
   );
 }
 
 const styles = StyleSheet.create({
+  shareIconBtn: {
+    position: 'absolute', top: 8, right: 8, zIndex: 3,
+    width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.45)',
+    alignItems: 'center', justifyContent: 'center',
+  },
   center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
   content: { padding: 16, backgroundColor: C.bg, flexGrow: 1 },
   h: { color: C.text, fontSize: 22, fontWeight: '800', marginBottom: 12 },

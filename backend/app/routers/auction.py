@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -966,6 +966,22 @@ def list_bids(product_id: int, db: Session = Depends(get_db)):
         )
         for b, uname in rows
     ]
+
+
+@router.post("/products/{product_id}/share")
+def share_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Count a product share/link-copy (best-effort; never blocks sharing)."""
+    product = get_product_or_404(db, product_id)
+    db.execute(
+        update(Product).where(Product.id == product.id).values(share_count=Product.share_count + 1)
+    )
+    db.commit()
+    db.refresh(product)
+    return {"share_count": product.share_count}
 
 
 @router.post("/products/{product_id}/close", response_model=CloseOut)

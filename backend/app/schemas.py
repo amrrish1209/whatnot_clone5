@@ -239,6 +239,7 @@ class StreamOut(BaseModel):
     planned_lot_count: int | None = None
     lot_count: int | None = None
     current_lot: int | None = None
+    share_count: int = 0
     video_mode: str = "camera"
     recorded_video_url: str = ""
     video_duration_seconds: int | None = None
@@ -325,6 +326,7 @@ class ProductOut(BaseModel):
     min_increment: Decimal | None = None
     auction_ends_at: datetime | None = None
     duration_seconds: int = 10
+    share_count: int = 0
     sudden_death: bool = False
     allow_pre_bids: bool = False
     accept_offers: bool = False

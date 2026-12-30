@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
-from sqlalchemy import case, select
+from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session as _Session
 from sqlalchemy.orm import Session
 
@@ -10,7 +10,7 @@ from app.events import feed_manager, stream_payload
 from app.models import Bid, Order, Product, ProductStatus, Role, Stream, StreamStatus, User, utcnow
 from app.push import notify_followers_live
 from app.schemas import StreamCreate, StreamOut, StreamSequentialUpdate, StreamStatusUpdate, StreamUpdate, VideoPauseUpdate
-from app.security import require_role
+from app.security import get_current_user, require_role
 
 router = APIRouter(prefix="/streams", tags=["streams"])
 
@@ -314,6 +314,22 @@ def set_video_paused(
     db.refresh(stream)
     feed_manager.publish({"type": "stream_updated", "stream": stream_payload(stream)})
     return stream
+
+
+@router.post("/{stream_id}/share")
+def share_stream(
+    stream_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Count a show share/link-copy (best-effort tracking; never blocks sharing)."""
+    stream = get_stream_or_404(db, stream_id)
+    db.execute(
+        update(Stream).where(Stream.id == stream.id).values(share_count=Stream.share_count + 1)
+    )
+    db.commit()
+    db.refresh(stream)
+    return {"share_count": stream.share_count}
 
 
 @router.post("/{stream_id}/sequential", response_model=StreamOut)
