@@ -161,6 +161,17 @@ export default function RoomScreen() {
   const isScreenFocused = useIsFocused();
 
   const lot = products[lotIndex] ?? products[0];
+  // "Lot 3 of 20": denominator is the biggest planned/known lot total.
+  const lotTotalFor = (p: ProductRaw) =>
+    Math.max(p.lot_total || 0, p.lot_number || 0, ...products.map((x) => x.lot_number || 0));
+  const lotLabel = (p: ProductRaw) =>
+    p.lot_number ? `Lot ${p.lot_number} of ${lotTotalFor(p)} · ` : '';
+  const nextLot =
+    lotIndex >= 0
+      ? products
+          .slice(lotIndex + 1)
+          .find((p) => p.status === 'queued' || p.status === 'pinned')
+      : undefined;
   const isOwner = !!user && !!stream && user.role === 'seller' && stream.seller_id === user.id;
 
   // Auction length set on the listing (Create listing → Auction length)
@@ -981,6 +992,9 @@ export default function RoomScreen() {
   const addLot = async () => {
     if (!token || !newLotTitle.trim()) return;
     try {
+      // Appended after the current queue: next lot number in line, so
+      // "Lot 20 of 25" style numbering stays correct mid-show.
+      const nextLotNumber = Math.max(0, ...products.map((p) => p.lot_number || 0)) + 1;
       await apiJson(`/streams/${streamId}/products`, {
         method: 'POST',
         body: {
@@ -990,6 +1004,8 @@ export default function RoomScreen() {
           starting_price: String(Math.max(1, Number(newLotPrice) || 1)),
           duration_seconds: durationSel,
           sudden_death: false,
+          lot_number: nextLotNumber,
+          lot_total: Math.max(stream?.planned_lot_count || 0, nextLotNumber),
         },
         token,
       });
@@ -1423,7 +1439,7 @@ export default function RoomScreen() {
             </Pressable>
             {lot ? (
               <Text style={styles.dockTitle} numberOfLines={1}>
-                {lot.lot_number ? `#${lot.lot_number} · ` : ''}{lot.title} · {money(lot.current_price)}
+                {lotLabel(lot)}{lot.title} · {money(lot.current_price)}
               </Text>
             ) : null}
             {sold && lot?.status === 'sold' ? (
@@ -1579,7 +1595,7 @@ export default function RoomScreen() {
               <>
                 <View style={styles.dockHead}>
                   <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.dockTitle} numberOfLines={1}>{lot.lot_number ? `#${lot.lot_number} · ` : ''}{lot.title}</Text>
+                    <Text style={styles.dockTitle} numberOfLines={1}>{lotLabel(lot)}{lot.title}</Text>
                     <Pressable
                       onPress={() => {
                         setBidsTitle('Bid history');
@@ -1601,6 +1617,11 @@ export default function RoomScreen() {
                     {sold ? (lot.status === 'sold' ? 'SOLD' : 'ENDED') : remaining !== null ? fmtTime(Math.ceil(remaining)) : lot.status.toUpperCase()}
                   </Text>
                 </View>
+                {!sold && nextLot ? (
+                  <Text style={styles.nextLotLine} numberOfLines={1}>
+                    Next: {lotLabel(nextLot)}{nextLot.title}
+                  </Text>
+                ) : null}
                 {!sold && lot.listing_type === 'giveaway' ? (
                   enteredGiveaways.includes(String(lot.id)) ? (
                     <Text style={styles.dockSold}>🎁 Entered ✓ — good luck!</Text>
@@ -1875,7 +1896,7 @@ export default function RoomScreen() {
                   <Text style={{ fontSize: 22 }}>{emojiFor(p.category, p.title)}</Text>
                 </View>
                 <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.lotRowTitle} numberOfLines={1}>{p.lot_number ? `#${p.lot_number} · ` : ''}{p.title}</Text>
+                  <Text style={styles.lotRowTitle} numberOfLines={1}>{lotLabel(p)}{p.title}</Text>
                   <Text style={styles.sellerSub}>
                     {p.status.toUpperCase()} · {money(p.current_price)}
                     {p.buy_now_price ? ` · Buy ${money(p.buy_now_price)}` : ''}
@@ -2019,6 +2040,7 @@ const styles = StyleSheet.create({
   quickChipText: { color: C.text, fontWeight: '800', fontSize: 12 },
   quickHint: { color: C.muted, fontSize: 11, fontWeight: '600', marginLeft: 2 },
   dockHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
+  nextLotLine: { color: C.muted, fontSize: 12, fontWeight: '600', marginTop: 2 },
   dockTitle: { color: C.text, fontWeight: '800', fontSize: 15 },
   dockBid: { color: C.text, fontWeight: '900', fontSize: 22, marginTop: 2 },
   dockTimer: { color: C.text, backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, fontWeight: '900', fontSize: 14, overflow: 'hidden' },

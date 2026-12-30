@@ -179,6 +179,9 @@ class Stream(Base):
     # Planned start (UTC) for scheduled shows. Null for instant shows and
     # legacy rows. Displayed in each viewer's own timezone by clients.
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Planned number of lots in the show lineup (1-50), set from the
+    # seller's "How many lots" picker. Null for instant/legacy shows.
+    planned_lot_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

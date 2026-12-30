@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -46,11 +47,10 @@ export default function PreLiveScreen() {
     );
   }
 
-  const start = async () => {
-    if (!confirm) {
-      setConfirm(true);
-      return;
-    }
+  const plannedLots = show?.plannedLotCount || listings.length;
+  const filledLots = listings.length;
+
+  const proceed = async (planned: number) => {
     if (starting) return;
     setStarting(true);
     setErr('');
@@ -60,12 +60,38 @@ export default function PreLiveScreen() {
         router.push('/account' as Href);
         return;
       }
-      const streamId = await goLiveShow(token, show);
+      const streamId = await goLiveShow(token, { ...show!, plannedLotCount: planned });
       router.replace(`/room/${streamId}` as Href);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not go live â€” backend unreachable.');
+      setErr(e instanceof Error ? e.message : 'Could not go live — backend unreachable.');
       setStarting(false);
     }
+  };
+
+  const start = () => {
+    if (!confirm) {
+      setConfirm(true);
+      return;
+    }
+    if (starting) return;
+    if (filledLots === 0) {
+      setErr('Add at least one lot before going live.');
+      return;
+    }
+    if (plannedLots > filledLots) {
+      const empty = plannedLots - filledLots;
+      Alert.alert(
+        `${empty} lot${empty === 1 ? ' is' : 's are'} empty`,
+        'Fill the empty lots now, or remove the empty slots and go live with the filled lots?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Fill now', onPress: () => router.back() },
+          { text: 'Remove empty & go live', onPress: () => void proceed(filledLots) },
+        ],
+      );
+      return;
+    }
+    void proceed(plannedLots);
   };
 
   return (
@@ -83,11 +109,17 @@ export default function PreLiveScreen() {
           queue as they land. Camera publishing from the Expo app arrives with the LiveKit stage (next stage); product
           photos/videos already play for viewers.
         </Text>
+        <Text style={styles.muted}>
+          {show.sequential === false
+            ? 'Manual mode — you start each lot yourself.'
+            : `Sequential ON — Lot 1${plannedLots > 1 ? ` to Lot ${plannedLots}` : ''} auto-start when the previous lot ends.`}
+        </Text>
         <Text style={styles.muted}>Products: {show.listingIds.length} in running order</Text>
         {listings.map((l, i) => (
           <Text key={l.id} style={styles.muted}>
-            {i + 1}. {l.format === 'auction' ? 'ðŸ”¨' : l.format === 'buy_now' ? 'ðŸ›ï¸' : 'ðŸŽ'} {l.title} â€” Â£{listingPrice(l) || 0}
-            {l.quantity > 1 ? ` Â· qty ${l.quantity}` : ''}
+            Lot {i + 1}. {l.format === 'auction' ? '🔨' : l.format === 'buy_now' ? '🛍️' : '🎁'} {l.title} — £{listingPrice(l) || 0}
+            {l.format === 'auction' ? ` · ${l.auctionDuration || 30}s` : ''}
+            {l.quantity > 1 ? ` · qty ${l.quantity}` : ''}
           </Text>
         ))}
         {show.listingIds.length === 0 ? (
