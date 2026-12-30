@@ -2423,6 +2423,20 @@ def test_scheduled_at_validation_reminders_and_go_live_push(client, accounts, mo
     assert r.status_code == 409
 
 
+def test_planned_lot_count_validation_and_patch(client, accounts):
+    stok, _ = accounts["seller"]
+    r = client.post("/streams", json={"title": "Too Many", "planned_lot_count": 51}, headers=auth(stok))
+    assert r.status_code == 422
+    r = client.post("/streams", json={"title": "Zero Lots", "planned_lot_count": 0}, headers=auth(stok))
+    assert r.status_code == 422
+    r = client.post("/streams", json={"title": "Twenty", "sequential": True, "planned_lot_count": 20},
+                    headers=auth(stok))
+    assert r.status_code == 201, r.text
+    assert r.json()["planned_lot_count"] == 20 and r.json()["sequential"] is True
+    r = client.patch(f"/streams/{r.json()['id']}", json={"planned_lot_count": 25}, headers=auth(stok))
+    assert r.status_code == 200 and r.json()["planned_lot_count"] == 25
+
+
 def test_streams_list_live_first_then_soonest(client, accounts):
     stok, _ = accounts["seller"]
     later = client.post("/streams", json={"title": "Later", "scheduled_at": _future_iso(days=2)},

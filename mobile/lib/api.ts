@@ -44,6 +44,7 @@ export type StreamRaw = {
   status: string;
   viewer_count: number;
   sequential?: boolean;
+  planned_lot_count?: number | null;
   scheduled_at?: string | null;
   started_at?: string | null;
   last_seen_at?: string | null;

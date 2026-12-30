@@ -170,6 +170,8 @@ class StreamCreate(BaseModel):
     sequential: bool = False
     # Planned start (UTC ISO). Must be in the future when provided.
     scheduled_at: datetime | None = None
+    # Planned lots in the lineup (1-50).
+    planned_lot_count: int | None = Field(default=None, ge=1, le=50)
 
 
 class StreamUpdate(BaseModel):
@@ -179,6 +181,8 @@ class StreamUpdate(BaseModel):
     category: str | None = Field(default=None, max_length=80)
     cover_url: str | None = Field(default=None, max_length=500)
     scheduled_at: datetime | None = None
+    planned_lot_count: int | None = Field(default=None, ge=1, le=50)
+    sequential: bool | None = None
 
 
 class StreamSequentialUpdate(BaseModel):
@@ -217,6 +221,7 @@ class StreamOut(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     scheduled_at: datetime | None = None
+    planned_lot_count: int | None = None
     last_seen_at: datetime | None = None
     created_at: datetime
 

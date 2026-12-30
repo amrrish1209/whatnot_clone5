@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Modal,
   Platform,
@@ -79,6 +80,15 @@ export default function ScheduleShowScreen() {
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  // Sequential lots: ALWAYS ON by default for every new show. The seller
+  // picks how many lots (1-50); the lineup is Lot 1..N slots.
+  const [sequentialOn, setSequentialOn] = useState(true);
+  const [lotCount, setLotCount] = useState(1);
+  const [lotSheetOpen, setLotSheetOpen] = useState(false);
+  const [lotDraft, setLotDraft] = useState(1);
+  const [fillSlotIdx, setFillSlotIdx] = useState<number | null>(null);
+  const [applyDuration, setApplyDuration] = useState('30');
+  const [applyBid, setApplyBid] = useState('10');
 
   const refresh = useCallback(async () => {
     const s = await loadStore();
@@ -98,6 +108,10 @@ export default function ScheduleShowScreen() {
         setVisibility(existing.visibility || 'public');
         setCombined(existing.combinedShipping !== false);
         setPicked(existing.listingIds || []);
+        setSequentialOn(existing.sequential !== false);
+        setLotCount(
+          Math.min(50, Math.max(1, existing.plannedLotCount || (existing.listingIds || []).length || 1)),
+        );
         const tz = existing.timeZone || DEFAULT_SHOW_TIMEZONE;
         setTimeZone(tz);
         const instant = new Date(existing.scheduledAt || existing.dateTime);
@@ -118,6 +132,69 @@ export default function ScheduleShowScreen() {
 
   const togglePick = (id: string) =>
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  const slotCount = Math.min(50, Math.max(lotCount, picked.length, 1));
+
+  const applyLotCount = (n: number) => {
+    const clamped = Math.min(50, Math.max(1, Math.floor(n) || 1));
+    if (clamped < picked.length) {
+      // Never silently delete filled lots: trim empty tail slots only.
+      Alert.alert(
+        'Remove empty lots?',
+        `This show has ${picked.length} filled lots. Only empty slots from the end will be removed — filled lots are never deleted.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Keep filled lots', onPress: () => setLotCount(picked.length) },
+        ],
+      );
+      return;
+    }
+    setLotCount(clamped);
+  };
+
+  const onSequentialToggle = (v: boolean) => {
+    if (!v) {
+      Alert.alert(
+        'Turn off sequential lots?',
+        'Lots will not auto-start. You must start each lot manually.',
+        [
+          { text: 'Keep sequential on', style: 'cancel' },
+          { text: 'Turn off', style: 'destructive', onPress: () => setSequentialOn(false) },
+        ],
+      );
+      return;
+    }
+    setSequentialOn(true);
+  };
+
+  const movePicked = (idx: number, dir: -1 | 1) => {
+    const j = idx + dir;
+    if (j < 0 || j >= picked.length) return;
+    const next = [...picked];
+    [next[idx], next[j]] = [next[j], next[idx]];
+    setPicked(next);
+  };
+
+  const applyToAllLots = async () => {
+    if (!picked.length) return setErr('Pick at least one lot first.');
+    setErr('');
+    try {
+      const s = await loadStore();
+      const bid = String(Math.max(1, Number(applyBid) || 1));
+      const secs = Math.min(3600, Math.max(1, Number(applyDuration) || 30));
+      for (const l of s.listings) {
+        if (picked.includes(l.id)) {
+          l.auctionDuration = secs;
+          if (l.format === 'auction') l.startingBid = bid;
+        }
+      }
+      await saveStore(s);
+      setStore(s);
+      setDoneMsg(`✓ Applied ${secs}s and £${bid} starting bid to all ${picked.length} lots. Edit any single lot in List an item to override just that one.`);
+    } catch {
+      setErr('Could not apply to all lots — try again.');
+    }
+  };
 
   // --- native pickers ---------------------------------------------------
   // Android: dialog calendar / clock (Confirm/Cancel built in; past dates
@@ -224,6 +301,8 @@ export default function ScheduleShowScreen() {
         existing.coverUrl = coverUrl || undefined;
         existing.visibility = visibility;
         existing.combinedShipping = combined;
+        existing.sequential = sequentialOn;
+        existing.plannedLotCount = slotCount;
         existing.listingIds = picked;
         existing.updatedAt = now;
         for (const l of s.listings) {
@@ -236,7 +315,7 @@ export default function ScheduleShowScreen() {
         if (existing.streamId && token) {
           await apiJson(`/streams/${existing.streamId}`, {
             method: 'PATCH',
-            body: { title: title.trim(), category, cover_url: coverUrl || '', scheduled_at: utc.toISOString() },
+            body: { title: title.trim(), category, cover_url: coverUrl || '', scheduled_at: utc.toISOString(), sequential: sequentialOn, planned_lot_count: slotCount },
             token,
           }).catch(() => {});
         }
@@ -251,17 +330,14 @@ export default function ScheduleShowScreen() {
       let backendStreamId: number | undefined;
       if (token) {
         try {
-          const sequential = picked.some((lid) => {
-            const l = s.listings.find((x) => x.id === lid);
-            return !!l && l.format === 'auction' && l.sequentialLots !== false;
-          });
           const st = await apiJson<{ id: number }>('/streams', {
             method: 'POST',
             body: {
               title: title.trim(),
               category,
               cover_url: coverUrl || '',
-              sequential,
+              sequential: sequentialOn,
+              planned_lot_count: slotCount,
               scheduled_at: utc.toISOString(),
             },
             token,
@@ -283,6 +359,8 @@ export default function ScheduleShowScreen() {
         coverUrl: coverUrl || undefined,
         visibility,
         combinedShipping: combined,
+        sequential: sequentialOn,
+        plannedLotCount: slotCount,
         listingIds: picked,
         status: 'scheduled',
         streamId: backendStreamId,
@@ -297,6 +375,8 @@ export default function ScheduleShowScreen() {
       setStore(s);
       setTitle('');
       setPicked([]);
+      setLotCount(1);
+      setSequentialOn(true);
       setDoneMsg(`✓ "${show.title}" scheduled — find it in My shows below.`);
       if (fromAddToShow) {
         // Continuous flow from Add to Show: straight to the live
@@ -396,6 +476,28 @@ export default function ScheduleShowScreen() {
         onChange={setTimeZone}
       />
 
+      <Text style={styles.label}>Sequential lots</Text>
+      <View style={styles.seqCard}>
+        <Pressable
+          style={{ flex: 1, paddingRight: 10 }}
+          onPress={() => {
+            setLotDraft(slotCount);
+            setLotSheetOpen(true);
+          }}
+          accessibilityLabel={`Sequential ${sequentialOn ? 'on' : 'off'}, ${slotCount} lots. Tap to choose how many lots.`}
+        >
+          <Text style={styles.seqTitle}>
+            {sequentialOn ? `Sequential ON · ${slotCount} lot${slotCount === 1 ? '' : 's'}` : 'Manual mode'}
+          </Text>
+          <Text style={styles.seqSub}>
+            {sequentialOn
+              ? 'Each lot starts itself when the previous one ends. Tap to change the count…'
+              : 'You start each lot yourself. Tap to change the count…'}
+          </Text>
+        </Pressable>
+        <Switch value={sequentialOn} onValueChange={onSequentialToggle} trackColor={{ true: C.text }} />
+      </View>
+
       <Text style={styles.label}>Visibility</Text>
       <View style={styles.chips}>
         <Pressable onPress={() => setVisibility('public')} style={[styles.chip, visibility === 'public' && styles.chipActive]}>
@@ -411,7 +513,75 @@ export default function ScheduleShowScreen() {
         <Switch value={combined} onValueChange={setCombined} trackColor={{ true: C.text }} />
       </View>
 
-      <Text style={styles.label}>Listings in this show (tap to include, in order)</Text>
+      <Text style={styles.label}>Lineup — Lot 1 to Lot {slotCount}</Text>
+      {Array.from({ length: slotCount }, (_, i) => {
+        const l = listings.find((x) => x.id === picked[i]);
+        const photo = l?.media.find((m) => m.kind === 'photo');
+        return (
+          <View key={i} style={[styles.slotRow, !l && styles.slotRowEmpty]}>
+            <View style={styles.slotThumb}>
+              {photo ? (
+                <Image source={{ uri: mediaSrc(photo.url) }} style={styles.slotThumbImg} resizeMode="cover" />
+              ) : (
+                <Text style={{ fontSize: 20 }}>
+                  {l ? (l.format === 'auction' ? '🔨' : l.format === 'buy_now' ? '🛍️' : '🎁') : '➕'}
+                </Text>
+              )}
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.pickTitle} numberOfLines={1}>
+                Lot {i + 1}{l ? ` · ${l.title}` : ' · Empty'}
+              </Text>
+              <Text style={styles.muted} numberOfLines={1}>
+                {l
+                  ? `${l.format === 'auction' ? 'Auction' : l.format === 'buy_now' ? 'Buy Now' : 'Giveaway'} · £${listingPrice(l) || 0}${l.format === 'auction' ? ` · ${l.auctionDuration || 30}s` : ''}`
+                  : 'Add an item to fill this lot'}
+              </Text>
+            </View>
+            {l ? (
+              <>
+                <Pressable style={styles.slotBtn} disabled={i === 0} onPress={() => movePicked(i, -1)} hitSlop={6} accessibilityLabel={`Move Lot ${i + 1} up`}>
+                  <Text style={[styles.slotBtnText, i === 0 && styles.slotBtnDisabled]}>↑</Text>
+                </Pressable>
+                <Pressable style={styles.slotBtn} disabled={i >= picked.length - 1} onPress={() => movePicked(i, 1)} hitSlop={6} accessibilityLabel={`Move Lot ${i + 1} down`}>
+                  <Text style={[styles.slotBtnText, i >= picked.length - 1 && styles.slotBtnDisabled]}>↓</Text>
+                </Pressable>
+                <Pressable style={styles.slotBtn} onPress={() => togglePick(l.id)} hitSlop={6} accessibilityLabel={`Remove Lot ${i + 1}`}>
+                  <Text style={styles.slotBtnText}>✕</Text>
+                </Pressable>
+              </>
+            ) : (
+              <Pressable style={styles.addItemBtn} onPress={() => setFillSlotIdx(i)}>
+                <Text style={styles.addItemBtnText}>＋ Add item</Text>
+              </Pressable>
+            )}
+          </View>
+        );
+      })}
+
+      <View style={styles.applyCard}>
+        <Text style={styles.applyTitle}>Apply to all lots</Text>
+        <View style={styles.applyRow}>
+          <View style={{ flex: 1 }}>
+            <DropdownField
+              label="Duration"
+              value={applyDuration}
+              options={['10', '15', '30', '60']}
+              onChange={setApplyDuration}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.label}>Starting bid (£)</Text>
+            <TextInput style={styles.input} keyboardType="numeric" value={applyBid} onChangeText={setApplyBid} />
+          </View>
+        </View>
+        <Pressable style={styles.applyBtn} onPress={() => void applyToAllLots()}>
+          <Text style={styles.applyBtnText}>Apply to all {picked.length} lots</Text>
+        </Pressable>
+        <Text style={styles.muted}>Per-lot override: edit that listing in List an item.</Text>
+      </View>
+
+      <Text style={styles.label}>Your listings (tap to include, in order)</Text>
       {listings.length === 0 ? (
         <Text style={styles.muted}>No listings yet — create one first, then schedule it here or go live straight away.</Text>
       ) : (
@@ -545,6 +715,107 @@ export default function ScheduleShowScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* How many lots? — bottom sheet, quick chips + stepper + 1-50 grid */}
+      <Modal visible={lotSheetOpen} transparent animationType="slide" onRequestClose={() => setLotSheetOpen(false)}>
+        <Pressable style={styles.fill} onPress={() => setLotSheetOpen(false)} accessibilityLabel="Close" />
+        <View style={[styles.lotSheet, { paddingBottom: insets.bottom + 16 }]}>
+          <View style={styles.handle} />
+          <View style={styles.lotSheetHead}>
+            <Text style={styles.lotSheetTitle}>How many lots are you going to sell?</Text>
+            <Pressable style={styles.lotCloseBtn} onPress={() => setLotSheetOpen(false)} hitSlop={8} accessibilityLabel="Close">
+              <Text style={styles.lotCloseText}>✕</Text>
+            </Pressable>
+          </View>
+          <View style={styles.quickRow}>
+            {[5, 10, 20, 30, 50].map((n) => (
+              <Pressable
+                key={n}
+                style={[styles.quickChip, lotDraft === n && styles.quickChipActive]}
+                onPress={() => setLotDraft(n)}
+              >
+                <Text style={[styles.quickChipText, lotDraft === n && styles.quickChipTextActive]}>{n}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.stepperRow}>
+            <Pressable style={styles.stepBtn} onPress={() => setLotDraft((v) => Math.max(1, v - 1))} accessibilityLabel="One fewer lot">
+              <Text style={styles.stepBtnText}>−</Text>
+            </Pressable>
+            <Text style={styles.stepValue}>{lotDraft}</Text>
+            <Pressable style={styles.stepBtn} onPress={() => setLotDraft((v) => Math.min(50, v + 1))} accessibilityLabel="One more lot">
+              <Text style={styles.stepBtnText}>＋</Text>
+            </Pressable>
+          </View>
+          <ScrollView style={styles.gridScroll} bounces={false} keyboardShouldPersistTaps="handled">
+            <View style={styles.gridWrap}>
+              {Array.from({ length: 50 }, (_, i) => i + 1).map((n) => (
+                <Pressable
+                  key={n}
+                  style={[styles.gridNum, lotDraft === n && styles.gridNumActive]}
+                  onPress={() => setLotDraft(n)}
+                >
+                  <Text style={[styles.gridNumText, lotDraft === n && styles.gridNumTextActive]}>{n}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </ScrollView>
+          <Pressable
+            style={styles.setLotsBtn}
+            onPress={() => {
+              const n = lotDraft;
+              setLotSheetOpen(false);
+              applyLotCount(n);
+            }}
+          >
+            <Text style={styles.setLotsBtnText}>Set {lotDraft} lots</Text>
+          </Pressable>
+        </View>
+      </Modal>
+
+      {/* Fill an empty lot slot from existing listings */}
+      <Modal visible={fillSlotIdx !== null} transparent animationType="slide" onRequestClose={() => setFillSlotIdx(null)}>
+        <Pressable style={styles.fill} onPress={() => setFillSlotIdx(null)} accessibilityLabel="Close" />
+        <View style={[styles.lotSheet, { paddingBottom: insets.bottom + 16 }]}>
+          <View style={styles.handle} />
+          <View style={styles.lotSheetHead}>
+            <Text style={styles.lotSheetTitle}>Add item to Lot {(fillSlotIdx ?? 0) + 1}</Text>
+            <Pressable style={styles.lotCloseBtn} onPress={() => setFillSlotIdx(null)} hitSlop={8} accessibilityLabel="Close">
+              <Text style={styles.lotCloseText}>✕</Text>
+            </Pressable>
+          </View>
+          <ScrollView style={styles.gridScroll} bounces={false} keyboardShouldPersistTaps="handled">
+            {listings.filter((l) => !picked.includes(l.id)).length === 0 ? (
+              <Text style={styles.muted}>No listings left to add — create one first.</Text>
+            ) : (
+              listings
+                .filter((l) => !picked.includes(l.id))
+                .map((l) => (
+                  <Pressable
+                    key={l.id}
+                    style={styles.fillRow}
+                    onPress={() => {
+                      setPicked((prev) => [...prev, l.id]);
+                      setFillSlotIdx(null);
+                    }}
+                  >
+                    <Text style={styles.fillRowText} numberOfLines={1}>{l.title}</Text>
+                    <Text style={styles.muted}>£{listingPrice(l) || 0}</Text>
+                  </Pressable>
+                ))
+            )}
+          </ScrollView>
+          <Pressable
+            style={styles.setLotsBtn}
+            onPress={() => {
+              setFillSlotIdx(null);
+              router.push('/seller/create' as Href);
+            }}
+          >
+            <Text style={styles.setLotsBtnText}>＋ Create a new listing</Text>
+          </Pressable>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -616,4 +887,65 @@ const styles = StyleSheet.create({
   pickerCancelText: { color: C.text, fontWeight: '700', fontSize: 15 },
   pickerDone: { flex: 1, backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
   pickerDoneText: { color: C.onYellow, fontWeight: '800', fontSize: 15 },
+  seqCard: {
+    flexDirection: 'row', alignItems: 'center', backgroundColor: C.input,
+    borderWidth: 1.5, borderColor: C.border, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12,
+  },
+  seqTitle: { color: C.text, fontSize: 16, fontWeight: '800' },
+  seqSub: { color: C.muted, fontSize: 13, marginTop: 3 },
+  slotRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14,
+    borderWidth: 1.5, borderColor: C.border, marginBottom: 8, backgroundColor: '#fff',
+  },
+  slotRowEmpty: { borderStyle: 'dashed', backgroundColor: C.input },
+  slotThumb: {
+    width: 44, height: 44, borderRadius: 10, backgroundColor: C.input,
+    alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+  },
+  slotThumbImg: { width: '100%', height: '100%' },
+  slotBtn: { width: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
+  slotBtnText: { color: C.text, fontSize: 17, fontWeight: '800' },
+  slotBtnDisabled: { color: C.border },
+  addItemBtn: { backgroundColor: C.text, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9 },
+  addItemBtnText: { color: '#fff', fontWeight: '800', fontSize: 13 },
+  applyCard: { borderWidth: 1.5, borderColor: C.border, borderRadius: 16, padding: 14, marginTop: 6, marginBottom: 8, backgroundColor: '#fffbe6' },
+  applyTitle: { color: C.text, fontWeight: '800', fontSize: 15 },
+  applyRow: { flexDirection: 'row', gap: 12 },
+  applyBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 12, alignItems: 'center', marginTop: 10, marginBottom: 8 },
+  applyBtnText: { color: C.onYellow, fontWeight: '800', fontSize: 15 },
+  lotSheet: {
+    backgroundColor: C.card, borderTopLeftRadius: 24, borderTopRightRadius: 24,
+    paddingHorizontal: 20, paddingTop: 12, maxHeight: '80%',
+  },
+  handle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: '#D8D3CE', marginBottom: 12 },
+  lotSheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
+  lotSheetTitle: { color: C.text, fontSize: 18, fontWeight: '800', flex: 1, paddingRight: 12 },
+  lotCloseBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: C.input, alignItems: 'center', justifyContent: 'center' },
+  lotCloseText: { color: C.text, fontSize: 15, fontWeight: '800' },
+  quickRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginBottom: 14 },
+  quickChip: { backgroundColor: C.input, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 10 },
+  quickChipActive: { backgroundColor: C.text },
+  quickChipText: { color: C.text, fontWeight: '800', fontSize: 15 },
+  quickChipTextActive: { color: '#fff' },
+  stepperRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 22, marginBottom: 14 },
+  stepBtn: { width: 52, height: 52, borderRadius: 26, backgroundColor: C.input, alignItems: 'center', justifyContent: 'center' },
+  stepBtnText: { color: C.text, fontSize: 24, fontWeight: '800' },
+  stepValue: { color: C.text, fontSize: 34, fontWeight: '900', minWidth: 64, textAlign: 'center' },
+  gridScroll: { flexGrow: 0, marginBottom: 14 },
+  gridWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  gridNum: {
+    width: 52, height: 52, borderRadius: 14, backgroundColor: C.input,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  gridNumActive: { backgroundColor: C.yellow },
+  gridNumText: { color: C.text, fontWeight: '800', fontSize: 16 },
+  gridNumTextActive: { color: C.onYellow },
+  setLotsBtn: { backgroundColor: C.yellow, borderRadius: 999, paddingVertical: 15, alignItems: 'center' },
+  setLotsBtnText: { color: C.onYellow, fontWeight: '900', fontSize: 16 },
+  fillRow: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+    minHeight: 52, paddingVertical: 12, paddingHorizontal: 12, borderRadius: 12,
+    borderBottomWidth: 1, borderBottomColor: C.border, marginBottom: 6, backgroundColor: '#fff',
+  },
+  fillRowText: { color: C.text, fontSize: 15, fontWeight: '600', flex: 1 },
 });

@@ -17,12 +17,17 @@ import {
  */
 export async function goLiveShow(token: string, show: ScheduledShow): Promise<number> {
   const store = await loadStore();
-  // Sequential roll for the show: on when any auction listing in it is set
-  // to sequential lots. The seller can pause/resume it in the room switch.
-  const sequential = show.listingIds.some((lid) => {
-    const l = store.listings.find((x) => x.id === lid);
-    return !!l && l.format === 'auction' && l.sequentialLots !== false;
-  });
+  // Sequential roll is ALWAYS ON by default for shows: Lot 1 closes ->
+  // Lot 2 starts itself, and so on. Only an explicit seller OFF (manual
+  // mode chosen in setup / paused in the room) disables it. Legacy shows
+  // without the flag therefore also roll.
+  const sequential = show.sequential !== false;
+  const plannedLotCount =
+    show.plannedLotCount && show.plannedLotCount >= 1
+      ? Math.min(50, Math.floor(show.plannedLotCount))
+      : show.listingIds.length > 0
+        ? Math.min(50, show.listingIds.length)
+        : undefined;
   // Scheduled shows already have their backend stream (created at
   // schedule time so buyers see them as Coming): go live on THAT stream
   // (early starts included). Fresh shows create one now; scheduled_at is
@@ -30,9 +35,9 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   // must never block the seller going live late).
   let streamId = show.streamId;
   if (streamId) {
-    await apiJson(`/streams/${streamId}/sequential`, {
-      method: 'POST',
-      body: { sequential },
+    await apiJson(`/streams/${streamId}`, {
+      method: 'PATCH',
+      body: { sequential, planned_lot_count: plannedLotCount ?? null },
       token,
     }).catch(() => {});
     await apiJson(`/streams/${streamId}/status`, {
@@ -43,7 +48,7 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
   } else {
     const stream = await apiJson<{ id: number }>('/streams', {
       method: 'POST',
-      body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '', sequential },
+      body: { title: show.title || 'My Live Show', category: show.category || 'Collectibles', cover_url: show.coverUrl || '', sequential, planned_lot_count: plannedLotCount ?? null },
       token,
     });
     streamId = stream.id;
@@ -63,10 +68,15 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
 
   void (async () => {
     const created: Record<string, { first: number; ids: number[] }> = {};
-    for (const lid of show.listingIds) {
+    const lotTotal = plannedLotCount ?? show.listingIds.length;
+    for (let idx = 0; idx < show.listingIds.length; idx++) {
+      const lid = show.listingIds[idx];
       const listing = store.listings.find((l) => l.id === lid);
       if (!listing || listing.productId) continue;
-      const units = await createUnits(token, listing, streamId);
+      // Lineup position -> lot number saved on the product (Lot 3 of 20),
+      // without touching the item's title.
+      const slotLot = lotTotal > 1 ? { n: idx + 1, total: lotTotal } : undefined;
+      const units = await createUnits(token, listing, streamId, slotLot);
       if (units.length) created[listing.id] = { first: units[0].id, ids: units.map((u) => u.id) };
     }
     if (Object.keys(created).length) {
@@ -92,7 +102,7 @@ async function createOne(
   token: string,
   listing: Listing,
   streamId: number,
-  lot?: { n: number; total: number },
+  lot?: { n: number; total: number; suffix?: boolean },
 ): Promise<{ id: number } | null> {
   const firstPhoto = listing.media.find((m) => m.kind === 'photo');
   const firstVideo = listing.media.find((m) => m.kind === 'video');
@@ -105,7 +115,10 @@ async function createOne(
       method: 'POST',
       token,
       body: {
-        title: lot ? `${listing.title || 'Untitled'} #${lot.n}` : listing.title || 'Untitled',
+        title:
+          lot && lot.suffix !== false
+            ? `${listing.title || 'Untitled'} #${lot.n}`
+            : listing.title || 'Untitled',
         description: listing.description || 'Listed from Seller Hub.',
         category: listing.category || 'Collectibles',
         condition: listing.condition || 'As described',
@@ -139,9 +152,15 @@ async function createUnits(
   token: string,
   listing: Listing,
   streamId: number,
+  slotLot?: { n: number; total: number },
 ): Promise<{ id: number }[]> {
   if (!isSequentialListing(listing)) {
-    const p = await createOne(token, listing, streamId);
+    const p = await createOne(
+      token,
+      listing,
+      streamId,
+      slotLot ? { ...slotLot, suffix: false } : undefined,
+    );
     return p ? [p] : [];
   }
   const total = Math.min(100, effectiveQty(listing));
