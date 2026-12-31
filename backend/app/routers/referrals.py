@@ -54,9 +54,12 @@ def my_referrals(
     current_user: User = Depends(get_current_user),
 ):
     code = ensure_referral_code(db, current_user)
-    # ShopOn-branded invite (web link + app deep link). Keep the legacy
-    # FRONTEND_URL link in the payload for older clients/fallbacks.
-    public_base = (settings.SHOPON_PUBLIC_URL or settings.FRONTEND_URL).rstrip("/")
+    # ShopOn-branded invite (web link + app deep link). The https link
+    # uses the real public host (landing pages + assetlinks live there);
+    # keep the legacy FRONTEND_URL link for older clients/fallbacks.
+    from app.routers.landing import public_base_url
+
+    public_base = public_base_url()
     legacy_base = settings.FRONTEND_URL.rstrip("/")
     invite_url = f"{public_base}/invite/{code}"
     legacy_invite_url = f"{legacy_base}/invite/{code}" if legacy_base != public_base else None

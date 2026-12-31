@@ -40,12 +40,13 @@ class Settings(BaseSettings):
     # fixture disables it (single shared SQLite connection there) and the
     # dedicated sweeper test re-enables it explicitly.
     EXPIRY_SWEEPER_ENABLED: bool = True
-    # Public origin used to build notification tap-through links.
-    # TODO: set to the real ShopOn domain when one exists (e.g. https://shopon.app).
-    FRONTEND_URL: str = "https://shopon.app"
-    # Base for referral invite links shown to users (ShopOn branding).
-    # TODO: point at the real ShopOn domain when one exists.
-    SHOPON_PUBLIC_URL: str = "https://shopon.app"
+    # Public origin used to build share/notification links. This is the
+    # backend's own public host (it serves assetlinks.json + landing
+    # pages); set SHOPON_PUBLIC_URL to a custom domain when one exists
+    # and serve the same well-known/landing routes from it.
+    FRONTEND_URL: str = "https://whatnot-clone5.onrender.com"
+    # Base for referral invite + share links shown to users.
+    SHOPON_PUBLIC_URL: str = "https://whatnot-clone5.onrender.com"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 43200
 

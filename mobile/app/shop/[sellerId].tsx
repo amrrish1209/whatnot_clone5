@@ -27,7 +27,7 @@ import {
 } from '../../lib/api';
 import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 import { comingLabel, isBuyerVisibleStream } from '../../lib/buyerFeed';
-import { ShareOptionsSheet, sellerShareMessage } from '../../lib/share';
+import { ShareOptionsSheet, sellerShareMessage, shopShareUrl } from '../../lib/share';
 import { Share2 } from 'lucide-react-native';
 
 export default function ShopScreen() {
@@ -235,7 +235,7 @@ export default function ShopScreen() {
       visible={shareOpen}
       onClose={() => setShareOpen(false)}
       message={sellerShareMessage(name, String(params.username || ''), sellerId)}
-      url={`shopon://shop/${sellerId}`}
+      url={shopShareUrl(sellerId)}
       onCopied={() => setNotice('Link copied')}
     />
     </>
