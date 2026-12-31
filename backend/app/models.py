@@ -125,7 +125,10 @@ class User(Base):
         back_populates="seller", cascade="all, delete-orphan"
     )
     products: Mapped[list["Product"]] = relationship(
-        back_populates="seller", cascade="all, delete-orphan"
+        back_populates="seller",
+        cascade="all, delete-orphan",
+        # Explicit FK: Product also links users via giveaway_winner_user_id.
+        foreign_keys="Product.seller_id",
     )
     bids: Mapped[list["Bid"]] = relationship(
         back_populates="bidder", cascade="all, delete-orphan"
@@ -301,13 +304,35 @@ class Product(Base):
     flash_ends_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Giveaway (listing_type == "giveaway"): entry window saved at listing
+    # time, plus the persisted draw state machine
+    # idle -> running -> drawn | cancelled. The winner/draw time are
+    # recorded here so a draw can never happen twice and the result
+    # survives restarts/reconnects (the $0 Order is the fulfilment record).
+    giveaway_duration_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=60, server_default="60"
+    )
+    giveaway_state: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="idle", server_default="idle", index=True
+    )
+    giveaway_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    giveaway_winner_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    giveaway_drawn_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
 
     stream: Mapped[Stream] = relationship(back_populates="products")
-    seller: Mapped[User] = relationship(back_populates="products")
+    seller: Mapped[User] = relationship(
+        back_populates="products", foreign_keys=[seller_id]
+    )
     bids: Mapped[list["Bid"]] = relationship(
         back_populates="product", cascade="all, delete-orphan",
         order_by="Bid.amount.desc()",
@@ -336,6 +361,24 @@ class Product(Base):
         back_populates="product",
         cascade="all, delete-orphan",
     )
+    giveaway_winner: Mapped["User | None"] = relationship(
+        "User", foreign_keys=[giveaway_winner_user_id]
+    )
+
+    @hybrid_property
+    def giveaway_entrants_count(self) -> int:
+        try:
+            return len(self.giveaway_entries or [])
+        except Exception:
+            return 0
+
+    @hybrid_property
+    def giveaway_winner_username(self) -> str | None:
+        try:
+            winner = self.giveaway_winner
+        except Exception:
+            return None
+        return winner.username if winner is not None else None
 
 
 class Bid(Base):

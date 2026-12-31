@@ -261,7 +261,9 @@ class ProductCreate(BaseModel):
     condition: str = Field(default="", max_length=80)
     image_url: str = Field(default="", max_length=500)
     video_url: str = Field(default="", max_length=1000)
-    starting_price: Decimal = Field(gt=0)
+    # ge=0 (not gt) so giveaways can be created at exactly £0; the router
+    # rejects a £0 starting price for auction/buy_now listings.
+    starting_price: Decimal = Field(ge=0)
     buy_now_price: Decimal | None = Field(default=None, gt=0)
     queue_position: int | None = Field(default=None, ge=0)
     # "auction" = timed auction item; "buy_now" = fixed-price item bought
@@ -274,6 +276,8 @@ class ProductCreate(BaseModel):
     # Per-item auction length (seconds). Null/absent = default 30. When the
     # item goes live the backend sets auction_ends_at = now + this value.
     duration_seconds: int | None = Field(default=None, ge=1, le=3600)
+    # Giveaway entry window (seconds) saved at listing time; null = 60.
+    giveaway_duration_seconds: int | None = Field(default=None, ge=5, le=3600)
     sudden_death: bool = False
     allow_pre_bids: bool = False
     accept_offers: bool = False
@@ -292,6 +296,7 @@ class ProductPatch(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=300)
     starting_price: Decimal | None = Field(default=None, gt=0)
     duration_seconds: int | None = Field(default=None, ge=1, le=3600)
+    giveaway_duration_seconds: int | None = Field(default=None, ge=5, le=3600)
     sudden_death: bool | None = None
 
 
@@ -333,7 +338,46 @@ class ProductOut(BaseModel):
     flash_sale: bool = False
     flash_price: Decimal | None = None
     flash_ends_at: datetime | None = None
+    giveaway_duration_seconds: int = 60
+    giveaway_state: str = "idle"
+    giveaway_ends_at: datetime | None = None
+    giveaway_winner_user_id: int | None = None
+    giveaway_winner_username: str | None = None
+    giveaway_drawn_at: datetime | None = None
+    giveaway_entrants_count: int = 0
     created_at: datetime
+
+
+class GiveawayEnterOut(BaseModel):
+    entered: bool = True
+    product_id: int
+    entrants_count: int
+    state: str
+    ends_at: datetime | None = None
+
+
+class GiveawayStateOut(BaseModel):
+    product_id: int
+    state: str
+    entrants_count: int
+    entered_by_me: bool
+    ends_at: datetime | None = None
+    duration_seconds: int = 60
+    winner_user_id: int | None = None
+    winner_username: str | None = None
+    drawn_at: datetime | None = None
+
+
+class GiveawayEntryOut(BaseModel):
+    user_id: int
+    username: str | None = None
+    created_at: datetime
+
+
+class GiveawayEntriesOut(BaseModel):
+    product_id: int
+    count: int
+    entries: list[GiveawayEntryOut]
 
 
 class OfferOut(BaseModel):
@@ -406,6 +450,15 @@ class OrderOut(BaseModel):
                 return None
             return parsed if isinstance(parsed, dict) else None
         return v
+
+
+class GiveawayDrawOut(BaseModel):
+    product: ProductOut
+    order: OrderOut | None = None
+    winner_user_id: int | None = None
+    winner_username: str | None = None
+    entrants_count: int = 0
+    drawn_at: datetime | None = None
 
 
 class NotificationOut(BaseModel):

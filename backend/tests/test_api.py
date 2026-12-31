@@ -2275,6 +2275,134 @@ def test_product_duration_saved_defaulted_and_patchable(client, accounts):
     assert fetched["duration_seconds"] == 15
 
 
+def _giveaway_product(client, accounts, duration=60):
+    stok, _ = accounts["seller"]
+    stream = _seq_stream(client, stok, sequential=False)
+    r = client.post(
+        f"/streams/{stream['id']}/products",
+        json={
+            "title": "Free Cap",
+            "category": "Hats",
+            "starting_price": "0",
+            "listing_type": "giveaway",
+            "giveaway_duration_seconds": duration,
+            "stock": 1,
+        },
+        headers=auth(stok),
+    )
+    assert r.status_code == 201, r.text
+    p = r.json()
+    assert float(p["starting_price"]) == 0 and float(p["current_price"]) == 0
+    assert p["giveaway_duration_seconds"] == duration
+    assert p["giveaway_state"] == "idle"
+    return stream, p
+
+
+def test_giveaway_enter_duplicate_seller_and_draw(client, accounts):
+    stok, _seller = accounts["seller"]
+    btok, buyer = accounts["buyer"]
+    b2tok, buyer2 = accounts["buyer2"]
+    _stream, p = _giveaway_product(client, accounts)
+    pid = p["id"]
+
+    # Cannot enter before the seller starts; buyers cannot start it.
+    r = client.post(f"/products/{pid}/giveaway/enter", headers=auth(btok))
+    assert r.status_code == 409
+    assert client.post(f"/products/{pid}/giveaway/start", headers=auth(btok)).status_code == 403
+
+    r = client.post(f"/products/{pid}/giveaway/start", headers=auth(stok))
+    assert r.status_code == 200, r.text
+    assert r.json()["giveaway_state"] == "running" and r.json()["giveaway_ends_at"]
+
+    # Seller cannot enter their own giveaway.
+    r = client.post(f"/products/{pid}/giveaway/enter", headers=auth(stok))
+    assert r.status_code == 403
+
+    # Zero entries cannot draw.
+    r = client.post(f"/products/{pid}/giveaway/draw", headers=auth(stok))
+    assert r.status_code == 400
+
+    r = client.post(f"/products/{pid}/giveaway/enter", headers=auth(btok))
+    assert r.status_code == 200, r.text
+    assert r.json()["entered"] is True and r.json()["entrants_count"] == 1
+    r = client.post(f"/products/{pid}/giveaway/enter", headers=auth(b2tok))
+    assert r.status_code == 200 and r.json()["entrants_count"] == 2
+
+    # Duplicate blocked.
+    r = client.post(f"/products/{pid}/giveaway/enter", headers=auth(btok))
+    assert r.status_code == 409 and r.json()["detail"] == "Already entered"
+
+    state = client.get(f"/products/{pid}/giveaway", headers=auth(btok)).json()
+    assert state["state"] == "running" and state["entered_by_me"] is True
+    assert state["entrants_count"] == 2
+
+    entries = client.get(f"/products/{pid}/giveaway/entries", headers=auth(stok))
+    assert entries.status_code == 200, entries.text
+    assert entries.json()["count"] == 2
+    assert {e["username"] for e in entries.json()["entries"]} == {buyer["username"], buyer2["username"]}
+    assert client.get(f"/products/{pid}/giveaway/entries", headers=auth(btok)).status_code == 403
+
+    # Buyer cannot draw; seller draws exactly one winner.
+    assert client.post(f"/products/{pid}/giveaway/draw", headers=auth(btok)).status_code == 403
+    r = client.post(f"/products/{pid}/giveaway/draw", headers=auth(stok))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["winner_user_id"] in (buyer["id"], buyer2["id"])
+    assert body["product"]["giveaway_state"] == "drawn"
+    assert body["product"]["giveaway_winner_user_id"] == body["winner_user_id"]
+    assert body["product"]["giveaway_drawn_at"]
+    order = body["order"]
+    assert order is not None and float(order["amount"]) == 0 and order["status"] == "paid"
+    assert order["buyer_id"] == body["winner_user_id"]
+
+    # Cannot draw twice; cannot enter after close.
+    assert client.post(f"/products/{pid}/giveaway/draw", headers=auth(stok)).status_code == 409
+    assert client.post(f"/products/{pid}/giveaway/enter", headers=auth(btok)).status_code == 409
+
+    # Winner has the free order + in-app notification; the loser has neither order.
+    winner_tok = btok if body["winner_user_id"] == buyer["id"] else b2tok
+    loser_tok = b2tok if body["winner_user_id"] == buyer["id"] else btok
+    winner_orders = [o for o in client.get("/orders", headers=auth(winner_tok)).json() if o["product_id"] == pid]
+    assert len(winner_orders) == 1 and float(winner_orders[0]["amount"]) == 0
+    loser_orders = [o for o in client.get("/orders", headers=auth(loser_tok)).json() if o["product_id"] == pid]
+    assert loser_orders == []
+    notifs = client.get("/notifications", headers=auth(winner_tok)).json()
+    assert any(n["type"] == "giveaway_won" for n in notifs)
+
+
+def test_giveaway_enter_after_cancel_and_end_show_cancels(client, accounts):
+    stok, _ = accounts["seller"]
+    btok, _buyer = accounts["buyer"]
+    b2tok, _buyer2 = accounts["buyer2"]
+    stream, p = _giveaway_product(client, accounts)
+    pid = p["id"]
+
+    assert client.post(f"/products/{pid}/giveaway/start", headers=auth(stok)).status_code == 200
+    assert client.post(f"/products/{pid}/giveaway/enter", headers=auth(btok)).status_code == 200
+
+    r = client.post(f"/products/{pid}/giveaway/cancel", headers=auth(stok))
+    assert r.status_code == 200 and r.json()["giveaway_state"] == "cancelled"
+
+    # Enter after cancel/close is blocked.
+    assert client.post(f"/products/{pid}/giveaway/enter", headers=auth(b2tok)).status_code == 409
+
+    # Seller can restart after a cancel (entries are kept), then End Show
+    # before any draw cancels cleanly: no winner, no order.
+    assert client.post(f"/products/{pid}/giveaway/start", headers=auth(stok)).status_code == 200
+    r = client.post(f"/products/{pid}/giveaway/enter", headers=auth(b2tok))
+    assert r.status_code == 200 and r.json()["entrants_count"] == 2
+
+    r = client.patch(f"/streams/{stream['id']}/status", json={"status": "ended"}, headers=auth(stok))
+    assert r.status_code == 200, r.text
+    fetched = client.get(f"/products/{pid}").json()
+    assert fetched["giveaway_state"] == "cancelled"
+    assert fetched["giveaway_winner_user_id"] is None
+    assert client.post(f"/products/{pid}/giveaway/draw", headers=auth(stok)).status_code == 409
+    for tok in (btok, b2tok):
+        orders = [o for o in client.get("/orders", headers=auth(tok)).json() if o["product_id"] == pid]
+        assert orders == []
+
+
 def test_rest_sequential_roll_on_lazy_expiry_and_bid_after_end(client, accounts):
     stok, _ = accounts["seller"]
     btok, _buyer = accounts["buyer"]

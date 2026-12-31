@@ -46,6 +46,13 @@ import { categoryCover } from '../../lib/covers';
 import { BuyerReadiness, BuyerSetupSheet, fetchBuyerReadiness } from '../../lib/buyerSetup';
 import LiveCamera from '../../lib/LiveKitStage';
 import { ShareOptionsSheet, showShareMessage, showShareUrl, trackShare } from '../../lib/share';
+import {
+  cancelGiveaway as cancelGiveawayApi,
+  drawGiveaway as drawGiveawayApi,
+  enterGiveaway as enterGiveawayApi,
+  fetchGiveawayState,
+  startGiveaway as startGiveawayApi,
+} from '../../lib/giveaway';
 
 type ChatMsg = { user: string; text: string; sys?: boolean };
 type BidRow = { user: string; amount: string; userId?: number };
@@ -235,7 +242,18 @@ export default function RoomScreen() {
   const [offerAmt, setOfferAmt] = useState('');
   const [offers, setOffers] = useState<OfferRaw[]>([]);
   const [enteredGiveaways, setEnteredGiveaways] = useState<string[]>([]);
-  const [giveawayRunning, setGiveawayRunning] = useState<number | null>(null);
+  // Live giveaway mirror (WS broadcasts + REST responses) layered over
+  // the persisted fields on the lot itself (giveaway_state/ends_at/count).
+  const [gwInfo, setGwInfo] = useState<
+    Record<number, { state: string; endsAt: string | null; count: number }>
+  >({});
+  const [gwWinBanner, setGwWinBanner] = useState<{
+    productId: number;
+    winnerId: number | null;
+    winnerName: string | null;
+  } | null>(null);
+  const [gwBusy, setGwBusy] = useState(false);
+  const gwSyncRef = useRef('');
 
   const wsRef = useRef<WebSocket | null>(null);
   const userRef = useRef<User | null>(null);
@@ -478,6 +496,32 @@ export default function RoomScreen() {
     };
   }, [streamId, token, loadProductsOnly]);
 
+  // Sync my entered state + live count for the current giveaway lot.
+  useEffect(() => {
+    if (!token || !lot || lot.listing_type !== 'giveaway') return;
+    const key = `${lot.id}:${lot.giveaway_state || 'idle'}`;
+    if (gwSyncRef.current === key) return;
+    gwSyncRef.current = key;
+    let cancelled = false;
+    fetchGiveawayState(token, lot.id)
+      .then((st) => {
+        if (cancelled) return;
+        setGwInfo((prev) => ({
+          ...prev,
+          [lot.id]: { state: st.state, endsAt: st.ends_at ?? prev[lot.id]?.endsAt ?? null, count: st.entrants_count },
+        }));
+        if (st.entered_by_me) {
+          setEnteredGiveaways((prev) => (prev.includes(String(lot.id)) ? prev : [...prev, String(lot.id)]));
+        }
+      })
+      .catch(() => {
+        // next poll retries
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, lot?.id, lot?.listing_type, lot?.giveaway_state]);
+
   // Always-on clock for flash-sale countdowns.
   useEffect(() => {
     const iv = setInterval(() => setNowTick(Date.now()), 500);
@@ -524,6 +568,12 @@ export default function RoomScreen() {
     return () => clearTimeout(t);
   }, [winBanner]);
 
+  useEffect(() => {
+    if (!gwWinBanner) return;
+    const t = setTimeout(() => setGwWinBanner(null), 9000);
+    return () => clearTimeout(t);
+  }, [gwWinBanner]);
+
   // Countdown ticker driven by server remaining_seconds values.
   useEffect(() => {
     if (endsAtMs === null) return;
@@ -552,6 +602,63 @@ export default function RoomScreen() {
     [],
   );
 
+  // Giveaway broadcasts (both transports): keep the local mirror +
+  // entered/winner state current, then refresh lots from the server.
+  const applyGiveawayWs = (msg: {
+    type?: string;
+    product_id?: number;
+    ends_at?: string | null;
+    entrants_count?: number;
+    user_id?: number;
+    winner_id?: number | null;
+    winner_username?: string | null;
+    entered_by_me?: boolean;
+  }) => {
+    const pid = msg.product_id;
+    if (pid == null) return;
+    if (msg.type === 'giveaway:started' || msg.type === 'giveaway:running') {
+      setGwInfo((prev) => ({
+        ...prev,
+        [pid]: { state: 'running', endsAt: msg.ends_at ?? null, count: msg.entrants_count ?? prev[pid]?.count ?? 0 },
+      }));
+    } else if (msg.type === 'giveaway:entered') {
+      setGwInfo((prev) => ({
+        ...prev,
+        [pid]: {
+          state: prev[pid]?.state ?? 'running',
+          endsAt: prev[pid]?.endsAt ?? null,
+          count: msg.entrants_count ?? prev[pid]?.count ?? 0,
+        },
+      }));
+      if (msg.user_id != null && msg.user_id === userRef.current?.id) {
+        setEnteredGiveaways((prev) => (prev.includes(String(pid)) ? prev : [...prev, String(pid)]));
+      }
+    } else if (msg.type === 'giveaway:winner') {
+      setGwInfo((prev) => ({
+        ...prev,
+        [pid]: { state: 'drawn', endsAt: prev[pid]?.endsAt ?? null, count: msg.entrants_count ?? prev[pid]?.count ?? 0 },
+      }));
+      setGwWinBanner({ productId: pid, winnerId: msg.winner_id ?? null, winnerName: msg.winner_username ?? null });
+      if (msg.winner_id != null && msg.winner_id === userRef.current?.id) {
+        setNotice('🎉 You won the giveaway! Check your orders to confirm delivery.');
+      } else if (msg.winner_username) {
+        setNotice(`🎁 Winner: @${msg.winner_username}`);
+      }
+    } else if (msg.type === 'giveaway:ended') {
+      setGwInfo((prev) => ({
+        ...prev,
+        [pid]: { state: 'cancelled', endsAt: null, count: msg.entrants_count ?? prev[pid]?.count ?? 0 },
+      }));
+      setNotice('🎁 Giveaway ended — no entries, so no winner was drawn.');
+    } else if (msg.type === 'giveaway:cancelled') {
+      setGwInfo((prev) => ({ ...prev, [pid]: { state: 'cancelled', endsAt: null, count: prev[pid]?.count ?? 0 } }));
+    }
+    if (msg.entered_by_me) {
+      setEnteredGiveaways((prev) => (prev.includes(String(pid)) ? prev : [...prev, String(pid)]));
+    }
+    void loadProductsOnly();
+  };
+
   // Shared room-event handler for BOTH transports (direct FastAPI WS
   // below and the Phoenix relay): identical payloads, one code path.
   const handleWsPayload = useCallback((msg: {
@@ -573,6 +680,13 @@ export default function RoomScreen() {
     winner_username?: string | null;
     viewer_count?: number;
     mode?: string;
+    entrants_count?: number;
+    giveaway?: {
+      product_id?: number;
+      ends_at?: string | null;
+      entrants_count?: number;
+      entered_by_me?: boolean;
+    } | null;
     messages?: { username?: string; user?: string; text?: string }[];
     detail?: string;
   }) => {
@@ -582,6 +696,18 @@ export default function RoomScreen() {
     }
     if (msg.type === 'connected' && msg.auction?.ends_at) {
       applyServerEnds(msg.auction);
+    }
+    if (msg.type === 'connected' && msg.giveaway?.product_id != null) {
+      applyGiveawayWs({
+        type: 'giveaway:running',
+        product_id: msg.giveaway.product_id,
+        ends_at: msg.giveaway.ends_at ?? null,
+        entrants_count: msg.giveaway.entrants_count,
+        entered_by_me: msg.giveaway.entered_by_me,
+      });
+    }
+    if (typeof msg.type === 'string' && msg.type.startsWith('giveaway:')) {
+      applyGiveawayWs(msg);
     }
     if (msg.type === 'stage:mode' || msg.type === 'stage_mode') {
       setRemoteCamera(msg.mode === 'camera');
@@ -703,6 +829,13 @@ export default function RoomScreen() {
             winner_id?: number | null;
             winner_username?: string | null;
             viewer_count?: number;
+            entrants_count?: number;
+            giveaway?: {
+              product_id?: number;
+              ends_at?: string | null;
+              entrants_count?: number;
+              entered_by_me?: boolean;
+            } | null;
             detail?: string;
             messages?: { username?: string; user?: string; text?: string }[];
           };
@@ -714,6 +847,18 @@ export default function RoomScreen() {
           }
           if (msg.type === 'connected' && msg.auction?.ends_at) {
             applyServerEnds(msg.auction);
+          }
+          if (msg.type === 'connected' && msg.giveaway?.product_id != null) {
+            applyGiveawayWs({
+              type: 'giveaway:running',
+              product_id: msg.giveaway.product_id,
+              ends_at: msg.giveaway.ends_at ?? null,
+              entrants_count: msg.giveaway.entrants_count,
+              entered_by_me: msg.giveaway.entered_by_me,
+            });
+          }
+          if (typeof msg.type === 'string' && msg.type.startsWith('giveaway:')) {
+            applyGiveawayWs(msg);
           }
           if (msg.type === 'stage:mode' || msg.type === 'stage_mode') {
             setRemoteCamera((msg as { mode?: string }).mode === 'camera');
@@ -1227,30 +1372,111 @@ export default function RoomScreen() {
     setOffers((prev) => prev.filter((o) => o.id !== offerId));
   };
 
-  const startGiveaway = (productId: number) => {
-    if (!sendWs({ type: 'giveaway_start', product_id: productId, duration_seconds: 60 })) {
-      setNotice('Live connection closed — reconnecting, try again in a moment.');
-      return;
+  const startGiveaway = async (productId: number) => {
+    if (!token || gwBusy) return;
+    setGwBusy(true);
+    try {
+      const p = await startGiveawayApi(token, productId);
+      setGwInfo((prev) => ({
+        ...prev,
+        [productId]: {
+          state: 'running',
+          endsAt: p.giveaway_ends_at ?? null,
+          count: p.giveaway_entrants_count ?? prev[productId]?.count ?? 0,
+        },
+      }));
+      setNotice('🎁 Giveaway started — buyers can enter free now.');
+      void loadProductsOnly();
+    } catch (e) {
+      setNotice(e instanceof Error && e.message ? e.message : 'Could not start the giveaway.');
+    } finally {
+      setGwBusy(false);
     }
-    setGiveawayRunning(productId);
   };
 
-  const cancelGiveaway = (productId: number) => {
-    sendWs({ type: 'giveaway_cancel', product_id: productId });
-    setGiveawayRunning(null);
+  const drawGiveawayNow = async (productId: number) => {
+    if (!token || gwBusy) return;
+    setGwBusy(true);
+    try {
+      const r = await drawGiveawayApi(token, productId);
+      setGwInfo((prev) => ({
+        ...prev,
+        [productId]: {
+          state: 'drawn',
+          endsAt: prev[productId]?.endsAt ?? null,
+          count: r.entrants_count ?? prev[productId]?.count ?? 0,
+        },
+      }));
+      setGwWinBanner({
+        productId,
+        winnerId: r.winner_user_id,
+        winnerName: r.winner_username,
+      });
+      setNotice(
+        r.winner_username ? `🎁 Winner: @${r.winner_username}` : '🎁 Winner drawn',
+      );
+      void loadProductsOnly();
+    } catch (e) {
+      setNotice(e instanceof Error && e.message ? e.message : 'Could not draw the winner.');
+    } finally {
+      setGwBusy(false);
+    }
   };
 
-  const enterGiveaway = (productId: number) => {
+  const cancelGiveaway = async (productId: number) => {
+    if (!token || gwBusy) return;
+    setGwBusy(true);
+    try {
+      await cancelGiveawayApi(token, productId);
+      setGwInfo((prev) => ({
+        ...prev,
+        [productId]: { state: 'cancelled', endsAt: null, count: prev[productId]?.count ?? 0 },
+      }));
+      setNotice('Giveaway cancelled.');
+      void loadProductsOnly();
+    } catch (e) {
+      setNotice(e instanceof Error && e.message ? e.message : 'Could not cancel the giveaway.');
+    } finally {
+      setGwBusy(false);
+    }
+  };
+
+  const enterGiveaway = async (productId: number) => {
     if (!user) {
       router.push('/account' as Href);
       return;
     }
+    if (!token || gwBusy) return;
     if (enteredGiveaways.includes(String(productId))) return;
-    if (!sendWs({ type: 'giveaway_enter', product_id: productId })) {
-      setNotice('Live connection closed — reconnecting, try again in a moment.');
-      return;
+    setGwBusy(true);
+    try {
+      const r = await enterGiveawayApi(token, productId);
+      setEnteredGiveaways((prev) => (prev.includes(String(productId)) ? prev : [...prev, String(productId)]));
+      setGwInfo((prev) => ({
+        ...prev,
+        [productId]: {
+          state: 'running',
+          endsAt: r.ends_at ?? prev[productId]?.endsAt ?? null,
+          count: r.entrants_count ?? prev[productId]?.count ?? 0,
+        },
+      }));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        if (e.message.includes('Already entered')) {
+          setEnteredGiveaways((prev) =>
+            prev.includes(String(productId)) ? prev : [...prev, String(productId)],
+          );
+          setNotice("You're already in! 🎁 Good luck.");
+        } else {
+          setNotice(e.message);
+        }
+        void loadProductsOnly();
+      } else {
+        setNotice(e instanceof Error && e.message ? e.message : 'Could not enter the giveaway.');
+      }
+    } finally {
+      setGwBusy(false);
     }
-    setEnteredGiveaways((prev) => [...prev, String(productId)]);
   };
 
   const minBid = lot
@@ -1382,6 +1608,24 @@ export default function RoomScreen() {
   )
     .charAt(0)
     .toUpperCase();
+  // Giveaway derivation: WS/REST mirror (gwInfo) over persisted lot fields.
+  const gwLive = lot ? gwInfo[lot.id] : undefined;
+  const gwState =
+    lot?.listing_type === 'giveaway' ? gwLive?.state ?? lot.giveaway_state ?? 'idle' : undefined;
+  const gwEndsAt = gwLive?.endsAt ?? lot?.giveaway_ends_at ?? null;
+  const gwCount = gwLive?.count ?? lot?.giveaway_entrants_count ?? 0;
+  const gwRemaining = gwEndsAt
+    ? Math.max(0, Math.ceil((Date.parse(gwEndsAt) - nowTick) / 1000))
+    : null;
+  const gwEntered = !!lot && enteredGiveaways.includes(String(lot.id));
+  const gwWinnerId =
+    lot?.giveaway_winner_user_id ??
+    (gwWinBanner && lot && gwWinBanner.productId === lot.id ? gwWinBanner.winnerId : null);
+  const gwWinnerName =
+    lot?.giveaway_winner_username ??
+    (gwWinBanner && lot && gwWinBanner.productId === lot.id ? gwWinBanner.winnerName : null);
+  const gwWinnerIsMe = !!user && gwWinnerId != null && gwWinnerId === user.id;
+  const gwDuration = lot?.giveaway_duration_seconds || 60;
   const waitingHost = !lot || lot.status === 'queued';
   const sName = sellerNameOf(stream);
   const showStartLabel = stream.started_at
@@ -1529,6 +1773,22 @@ export default function RoomScreen() {
         </View>
       ) : null}
 
+      {gwWinBanner ? (
+        <View style={styles.winBanner} pointerEvents="none">
+          <View style={styles.winAvatar}>
+            <Text style={styles.winAvatarText}>🎁</Text>
+          </View>
+          <Text style={styles.winName} numberOfLines={1}>
+            {user && gwWinBanner.winnerId != null && gwWinBanner.winnerId === user.id
+              ? 'You won!'
+              : gwWinBanner.winnerName
+                ? `Winner: @${gwWinBanner.winnerName}`
+                : 'Winner drawn'}
+          </Text>
+          <Text style={styles.winTitle}>Won the giveaway!</Text>
+        </View>
+      ) : null}
+
       {/* Right rail */}
       <View style={styles.rail}>
         <Pressable style={styles.railBtn} onPress={shareShow}>
@@ -1647,14 +1907,27 @@ export default function RoomScreen() {
             <View style={styles.dockRow}>
               <Pressable
                 style={styles.pinBtn}
-                onPress={() => lot && pinLot(lot, durationSel)}
+                onPress={() => {
+                  if (!lot) return;
+                  if (lot.listing_type === 'giveaway') {
+                    if (gwState !== 'running' && gwState !== 'drawn') void startGiveaway(lot.id);
+                  } else {
+                    pinLot(lot, durationSel);
+                  }
+                }}
               >
                 <Text style={styles.pinBtnText}>
-                  {lotIsLive
-                    ? `↻ Restart${lot.lot_number ? ` Lot ${lot.lot_number}` : ''} · ${selSecs}s`
-                    : lot.lot_number
-                      ? `▶ Start Lot ${lot.lot_number} auction · ${selSecs}s`
-                      : `▶ Start · ${selSecs}s`}
+                  {lot?.listing_type === 'giveaway'
+                    ? gwState === 'running'
+                      ? `🎁 Giveaway running · ${gwCount} entered`
+                      : gwState === 'drawn'
+                        ? '🎁 Winner drawn'
+                        : `🎁 Start giveaway · ${gwDuration}s`
+                    : lotIsLive
+                      ? `↻ Restart${lot.lot_number ? ` Lot ${lot.lot_number}` : ''} · ${selSecs}s`
+                      : lot.lot_number
+                        ? `▶ Start Lot ${lot.lot_number} auction · ${selSecs}s`
+                        : `▶ Start · ${selSecs}s`}
                 </Text>
               </Pressable>
               <Pressable style={styles.endBtn} onPress={endShow}>
@@ -1775,13 +2048,42 @@ export default function RoomScreen() {
             ) : null}
 
             {lot?.listing_type === 'giveaway' ? (
-              giveawayRunning === lot.id ? (
-                <Pressable style={styles.endBtn} onPress={() => cancelGiveaway(lot.id)}>
-                  <Text style={styles.endBtnText}>🎁 Giveaway running — tap to cancel</Text>
-                </Pressable>
+              gwState === 'running' ? (
+                <View>
+                  <Text style={styles.nextLotLine}>
+                    🎁 Giveaway running · {gwCount} entered
+                    {gwRemaining != null ? ` · ${gwRemaining}s left` : ''}
+                  </Text>
+                  <View style={styles.dockRow}>
+                    <Pressable
+                      style={styles.flashStartBtn}
+                      onPress={() => void drawGiveawayNow(lot.id)}
+                      disabled={gwBusy || gwCount === 0}
+                    >
+                      <Text style={styles.flashStartText}>
+                        {gwCount === 0 ? '🎁 Waiting for entries…' : '🎁 Draw winner'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.endBtn}
+                      onPress={() => void cancelGiveaway(lot.id)}
+                      disabled={gwBusy}
+                    >
+                      <Text style={styles.endBtnText}>Cancel giveaway</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : gwState === 'drawn' ? (
+                <Text style={styles.dockSold}>
+                  🎁 Winner: {gwWinnerName ? `@${gwWinnerName}` : 'drawn'}
+                </Text>
               ) : (
-                <Pressable style={styles.flashStartBtn} onPress={() => startGiveaway(lot.id)}>
-                  <Text style={styles.flashStartText}>🎁 Start giveaway · 60s</Text>
+                <Pressable
+                  style={styles.flashStartBtn}
+                  onPress={() => void startGiveaway(lot.id)}
+                  disabled={gwBusy}
+                >
+                  <Text style={styles.flashStartText}>🎁 Start giveaway · {gwDuration}s</Text>
                 </Pressable>
               )
             ) : null}
@@ -1835,7 +2137,13 @@ export default function RoomScreen() {
                       }}
                     >
                       <Text style={styles.dockBid}>
-                        {sold ? (lot.status === 'sold' ? 'SOLD' : 'ENDED') : `Bid ${money(lot.current_price)}`}
+                        {sold
+                          ? lot.status === 'sold'
+                            ? 'SOLD'
+                            : 'ENDED'
+                          : lot.listing_type === 'giveaway'
+                            ? '🎁 Giveaway · Free entry'
+                            : `Bid ${money(lot.current_price)}`}
                         {bids[0] ? ` · ${bids[0].user}` : ''} ▾
                       </Text>
                     </Pressable>
@@ -1857,14 +2165,34 @@ export default function RoomScreen() {
                 {!isOwner && !sold && !lotIsLive && stream?.sequential && lot?.lot_number ? (
                   <Text style={styles.nextLotLine}>Seller will start this lot soon</Text>
                 ) : null}
-                {!sold && lot.listing_type === 'giveaway' ? (
-                  enteredGiveaways.includes(String(lot.id)) ? (
-                    <Text style={styles.dockSold}>🎁 Entered ✓ — good luck!</Text>
+                {lot.listing_type === 'giveaway' && gwState === 'drawn' ? (
+                  <Text style={styles.dockSold}>
+                    {gwWinnerIsMe
+                      ? '🎉 You won this giveaway! Check your orders to confirm delivery.'
+                      : `🎁 Winner: ${gwWinnerName ? `@${gwWinnerName}` : 'drawn'} — thanks for entering!`}
+                  </Text>
+                ) : !sold && lot.listing_type === 'giveaway' && gwState === 'running' ? (
+                  gwEntered ? (
+                    <Text style={styles.dockSold}>
+                      🎁 You’re in! Good luck · {gwCount} entered
+                      {gwRemaining != null ? ` · ${gwRemaining}s left` : ''}
+                    </Text>
                   ) : (
-                    <Pressable style={styles.flashStartBtn} onPress={() => enterGiveaway(lot.id)}>
-                      <Text style={styles.flashStartText}>🎁 Enter giveaway — free entry</Text>
+                    <Pressable
+                      style={styles.flashStartBtn}
+                      onPress={() => void enterGiveaway(lot.id)}
+                      disabled={gwBusy}
+                    >
+                      <Text style={styles.flashStartText}>
+                        🎁 Giveaway — Enter free · {gwCount} entered
+                        {gwRemaining != null ? ` · ${gwRemaining}s` : ''}
+                      </Text>
                     </Pressable>
                   )
+                ) : !sold && lot.listing_type === 'giveaway' ? (
+                  <Text style={styles.nextLotLine}>
+                    🎁 Giveaway starts soon — free entry when the seller starts it
+                  </Text>
                 ) : sold ? (
                   <Text style={styles.dockSold}>
                     {lot.status === 'sold'

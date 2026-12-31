@@ -82,6 +82,13 @@ def product_payload(product) -> dict:
         "flash_sale": bool(getattr(product, "flash_sale", False)),
         "flash_price": str(product.flash_price) if getattr(product, "flash_price", None) is not None else None,
         "flash_ends_at": product.flash_ends_at.isoformat() if getattr(product, "flash_ends_at", None) else None,
+        "giveaway_duration_seconds": int(getattr(product, "giveaway_duration_seconds", 60) or 60),
+        "giveaway_state": getattr(product, "giveaway_state", "idle") or "idle",
+        "giveaway_ends_at": product.giveaway_ends_at.isoformat() if getattr(product, "giveaway_ends_at", None) else None,
+        "giveaway_winner_user_id": getattr(product, "giveaway_winner_user_id", None),
+        "giveaway_winner_username": getattr(product, "giveaway_winner_username", None),
+        "giveaway_drawn_at": product.giveaway_drawn_at.isoformat() if getattr(product, "giveaway_drawn_at", None) else None,
+        "giveaway_entrants_count": int(getattr(product, "giveaway_entrants_count", 0) or 0),
     }
 
 

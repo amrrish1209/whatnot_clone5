@@ -20,6 +20,7 @@ import { Listing, ListingFormat, MediaItem, ShippingProfile, loadStore, saveStor
 
 const CONDITIONS = ['New', 'Used — like new', 'Used — good', 'As described'];
 const DURATIONS = [10, 15, 30, 60];
+const GIVEAWAY_DURATIONS = [30, 60, 120, 300];
 
 export default function CreateListingScreen() {
   const insets = useSafeAreaInsets();
@@ -37,6 +38,7 @@ export default function CreateListingScreen() {
   const [price, setPrice] = useState('10');
   const [quantity, setQuantity] = useState('1');
   const [duration, setDuration] = useState(10);
+  const [giveawayDuration, setGiveawayDuration] = useState(60);
   const [sequential, setSequential] = useState(false); // seller choice, OFF by default
   const [preBids, setPreBids] = useState(true);
   const [offers, setOffers] = useState(false);
@@ -63,6 +65,7 @@ export default function CreateListingScreen() {
       setPrice(l.format === 'buy_now' ? l.fixedPrice : l.startingBid);
       setQuantity(String(l.quantity || 1));
       setDuration(l.auctionDuration || 10);
+      setGiveawayDuration(l.giveawayDuration || 60);
       setSequential(l.sequentialLots === true);
       setPreBids(!!l.allowPreBids);
       setOffers(!!l.acceptOffers);
@@ -138,6 +141,7 @@ export default function CreateListingScreen() {
         quantity: Math.max(1, Number(quantity) || 1),
         sequentialLots: format === 'auction' ? sequential : false,
         auctionDuration: format === 'auction' ? duration : undefined,
+        giveawayDuration: format === 'giveaway' ? giveawayDuration : undefined,
         suddenDeath,
         allowPreBids: format === 'auction' ? preBids : false,
         acceptOffers: offers,
@@ -174,6 +178,7 @@ export default function CreateListingScreen() {
                 method: 'PATCH',
                 body: {
                   duration_seconds: format === 'auction' ? duration : null,
+                  giveaway_duration_seconds: format === 'giveaway' ? giveawayDuration : null,
                   sudden_death: format === 'auction' ? suddenDeath : false,
                 },
                 token: tok,
@@ -269,7 +274,20 @@ export default function CreateListingScreen() {
           <TextInput style={styles.input} keyboardType="numeric" value={price} onChangeText={setPrice} />
         </>
       ) : (
-        <Text style={styles.muted}>Giveaways are free to enter — the winner is picked from entrants in your show.</Text>
+        <>
+          <Text style={styles.label}>Entry time</Text>
+          <View style={styles.chips}>
+            {GIVEAWAY_DURATIONS.map((s) => (
+              <Pressable key={s} onPress={() => setGiveawayDuration(s)} style={[styles.chip, giveawayDuration === s && styles.chipActive]}>
+                <Text style={[styles.chipText, giveawayDuration === s && styles.chipTextActive]}>{s}s</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={styles.muted}>
+            Free entry — buyers tap Enter in your live show, then you draw the winner (or it draws when time runs out).
+            Shipping follows the profile below (Free or buyer pays) and is shown to buyers.
+          </Text>
+        </>
       )}
 
       <Text style={styles.label}>Quantity</Text>
@@ -301,14 +319,18 @@ export default function CreateListingScreen() {
         </>
       ) : null}
 
-      <View style={styles.switchRow}>
-        <Text style={styles.switchLabel}>Accept offers</Text>
-        <Switch value={offers} onValueChange={setOffers} trackColor={{ true: C.text }} />
-      </View>
-      <View style={styles.switchRow}>
-        <Text style={styles.switchLabel}>Sudden Death (timer never extends)</Text>
-        <Switch value={suddenDeath} onValueChange={setSuddenDeath} trackColor={{ true: C.text }} />
-      </View>
+      {format !== 'giveaway' ? (
+        <>
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Accept offers</Text>
+            <Switch value={offers} onValueChange={setOffers} trackColor={{ true: C.text }} />
+          </View>
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Sudden Death (timer never extends)</Text>
+            <Switch value={suddenDeath} onValueChange={setSuddenDeath} trackColor={{ true: C.text }} />
+          </View>
+        </>
+      ) : null}
 
       <DropdownField
         label="Shipping profile"

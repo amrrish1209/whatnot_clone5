@@ -214,7 +214,7 @@ async function createOne(
         image_url: imageUrl,
         video_url: firstVideo?.url || '',
         starting_price:
-          listing.format === 'giveaway' ? '1' : String(Math.max(1, listingPrice(listing) || 1)),
+          listing.format === 'giveaway' ? '0' : String(Math.max(1, listingPrice(listing) || 1)),
         buy_now_price:
           listing.format === 'buy_now' ? String(Math.max(1, listingPrice(listing) || 1)) : null,
         listing_type: listing.format,
@@ -223,6 +223,11 @@ async function createOne(
         duration_seconds:
           listing.format === 'auction'
             ? Math.max(1, Math.min(3600, Number(listing.auctionDuration) || 10))
+            : null,
+        // Giveaway entry window saved at listing time (default 60s).
+        giveaway_duration_seconds:
+          listing.format === 'giveaway'
+            ? Math.max(5, Math.min(3600, Number(listing.giveawayDuration) || 60))
             : null,
         sudden_death: listing.format === 'auction' ? !!listing.suddenDeath : false,
         stock: lot ? 1 : Math.max(1, effectiveQty(listing)),

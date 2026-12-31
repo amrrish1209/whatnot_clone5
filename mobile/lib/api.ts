@@ -106,6 +106,13 @@ export type ProductRaw = {
   auction_ends_at?: string | null;
   duration_seconds?: number;
   sudden_death?: boolean;
+  giveaway_duration_seconds?: number;
+  giveaway_state?: string;
+  giveaway_ends_at?: string | null;
+  giveaway_winner_user_id?: number | null;
+  giveaway_winner_username?: string | null;
+  giveaway_drawn_at?: string | null;
+  giveaway_entrants_count?: number;
 };
 
 export type OfferRaw = {
