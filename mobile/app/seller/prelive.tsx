@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -120,6 +120,7 @@ export default function PreLiveScreen() {
   const [iosPick, setIosPick] = useState<PickerKind | null>(null);
   const [iosTemp, setIosTemp] = useState<Date>(() => new Date());
 
+  const videoSeedRef = useRef('');
   const [camPerm, setCamPerm] = useState<PermState>('unknown');
   const [micPerm, setMicPerm] = useState<PermState>('unknown');
 
@@ -129,6 +130,22 @@ export default function PreLiveScreen() {
     setMe(user);
     const found = s.shows.find((x) => x.id === params.showId) ?? null;
     setShow(found);
+    // Seed the always-visible Show video editor from the saved show
+    // (once per show, so focus refreshes never clobber in-progress edits).
+    if (found && videoSeedRef.current !== found.id) {
+      videoSeedRef.current = found.id;
+      setTVideoMode(found.videoMode === 'recorded' ? 'recorded' : 'camera');
+      setTRecVideo(
+        found.recordedVideoUrl
+          ? {
+              url: found.recordedVideoUrl,
+              name: found.recordedVideoName || 'Recorded video',
+              size: found.recordedVideoSize ?? null,
+              duration: found.recordedVideoDuration ?? null,
+            }
+          : null,
+      );
+    }
     setListings(found ? found.listingIds.map((id) => s.listings.find((l) => l.id === id)).filter((l): l is Listing => !!l) : []);
   }, [params.showId]);
 
@@ -292,6 +309,21 @@ export default function PreLiveScreen() {
     setOpenRow(row);
   };
 
+  // Show-video save (editor is always visible, so this does not depend
+  // on openRow): Recorded requires an uploaded video ("Video ready").
+  const saveVideoEditor = async () => {
+    setErr('');
+    if (tVideoMode === 'recorded' && !tRecVideo?.url) return setErr('Add a recorded video first');
+    await persistShow({
+      videoMode: tVideoMode,
+      recordedVideoUrl: tVideoMode === 'recorded' ? tRecVideo?.url : undefined,
+      recordedVideoDuration: tVideoMode === 'recorded' ? tRecVideo?.duration ?? null : undefined,
+      recordedVideoName: tVideoMode === 'recorded' ? tRecVideo?.name : undefined,
+      recordedVideoSize: tVideoMode === 'recorded' ? tRecVideo?.size ?? null : undefined,
+    });
+    setNotice('✓ Saved.');
+  };
+
   const saveEditor = async () => {
     setErr('');
     if (openRow === 'title') {
@@ -329,14 +361,8 @@ export default function PreLiveScreen() {
         await persistShow({ sequential: false });
       }
     } else if (openRow === 'video') {
-      if (tVideoMode === 'recorded' && !tRecVideo?.url) return setErr('Add a recorded video first');
-      await persistShow({
-        videoMode: tVideoMode,
-        recordedVideoUrl: tVideoMode === 'recorded' ? tRecVideo?.url : undefined,
-        recordedVideoDuration: tVideoMode === 'recorded' ? tRecVideo?.duration ?? null : undefined,
-        recordedVideoName: tVideoMode === 'recorded' ? tRecVideo?.name : undefined,
-        recordedVideoSize: tVideoMode === 'recorded' ? tRecVideo?.size ?? null : undefined,
-      });
+      await saveVideoEditor();
+      return;
     } else if (openRow === 'duration') {
       await persistShow({ commonDuration: tDuration }, (s) => {
         for (const l of s.listings) if (show.listingIds.includes(l.id)) l.auctionDuration = tDuration;
@@ -595,7 +621,10 @@ export default function PreLiveScreen() {
               ) : null}
 
               <DetailRow label="Show video" value={rowValue("video")} missing={rowMissing("video")} onPress={() => openEditor("video")} />
-              {openRow === 'video' ? (
+              {/* Always visible (not tap-to-open): Go live now AND Schedule
+                  both land on Pre-live, and both must offer Live camera /
+                  Recorded video here, like the Schedule form does. */}
+              {(
                 <View style={styles.editor}>
                   <Pressable
                     style={[styles.modeCard, tVideoMode === 'camera' && styles.modeCardActive]}
@@ -630,9 +659,26 @@ export default function PreLiveScreen() {
                       <RecordedVideoPicker value={tRecVideo} onChange={setTRecVideo} />
                     </View>
                   ) : null}
-                  <EditorButtons onCancel={() => setOpenRow(null)} onSave={() => void saveEditor()} />
+                  <EditorButtons
+                    onCancel={() => {
+                      // Editor stays visible; Cancel just discards edits.
+                      setTVideoMode(show.videoMode === 'recorded' ? 'recorded' : 'camera');
+                      setTRecVideo(
+                        show.recordedVideoUrl
+                          ? {
+                              url: show.recordedVideoUrl,
+                              name: show.recordedVideoName || 'Recorded video',
+                              size: show.recordedVideoSize ?? null,
+                              duration: show.recordedVideoDuration ?? null,
+                            }
+                          : null,
+                      );
+                      setErr('');
+                    }}
+                    onSave={() => void saveVideoEditor()}
+                  />
                 </View>
-              ) : null}
+              )}
 
               <DetailRow label="Sequential lots" value={rowValue("sequential")} missing={rowMissing("sequential")} onPress={() => openEditor("sequential")} />
               {openRow === 'sequential' ? (
@@ -732,6 +778,9 @@ export default function PreLiveScreen() {
                 <Text style={styles.cardH}>Recorded video</Text>
                 <Text style={styles.muted}>
                   Camera stays off for recorded video. You control lots, bidding and chat from the live screen.
+                </Text>
+                <Text style={styles.muted}>
+                  {show.recordedVideoName ? `${show.recordedVideoName} · ` : ''}Video ready — it plays when the show starts.
                 </Text>
               </View>
             ) : (
