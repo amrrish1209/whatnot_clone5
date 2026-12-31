@@ -16,6 +16,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ArrowLeft, Gavel, Heart, Share2, ShieldCheck, Truck, Zap } from 'lucide-react-native';
 
 import {
+  ApiError,
   C,
   ProductRaw,
   StreamRaw,
@@ -36,6 +37,7 @@ import {
 import { categoryCover } from '../../lib/covers';
 import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
 import { ShareOptionsSheet, productShareMessage, trackShare } from '../../lib/share';
+import { enterGiveaway as enterGiveawayApi, fetchGiveawayState } from '../../lib/giveaway';
 
 /** Auto-playing product video slide (module-scope: stable component identity). */
 function ProductVideo({ source }: { source: string }) {
@@ -65,6 +67,7 @@ export default function ProductScreen() {
   const [me, setMe] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [sellerShows, setSellerShows] = useState(0);
+  const [gwEntered, setGwEntered] = useState(false);
   const [slide, setSlide] = useState(0);
   const [now, setNow] = useState(Date.now());
 
@@ -117,6 +120,24 @@ export default function ProductScreen() {
     }, [load]),
   );
 
+  // Giveaway: sync my entered state for this product.
+  useEffect(() => {
+    if (!token || !product || product.listing_type !== 'giveaway') return;
+    let cancelled = false;
+    fetchGiveawayState(token, product.id)
+      .then((st) => {
+        if (cancelled) return;
+        setGwEntered(st.entered_by_me);
+        setProduct((p) =>
+          p ? { ...p, giveaway_state: st.state, giveaway_ends_at: st.ends_at, giveaway_entrants_count: st.entrants_count, giveaway_winner_user_id: st.winner_user_id, giveaway_winner_username: st.winner_username } : p,
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [token, product?.id, product?.listing_type]);
+
   // 1s ticker drives the live countdown / flash-sale remaining time.
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -157,6 +178,32 @@ export default function ProductScreen() {
         const t = await registerExpoPushToken().catch(() => null);
         if (t) await syncExpoPushToken(token).catch(() => false);
       }
+    }
+  };
+
+  const enterGiveawayProduct = async () => {
+    if (!product || busy) return;
+    if (!token) {
+      router.push('/account' as Href);
+      return;
+    }
+    setBusy(true);
+    setNotice('');
+    try {
+      const r = await enterGiveawayApi(token, product.id);
+      setGwEntered(true);
+      setProduct((p) => (p ? { ...p, giveaway_entrants_count: r.entrants_count, giveaway_ends_at: r.ends_at, giveaway_state: r.state } : p));
+      setNotice("🎁 You're in! Good luck.");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.message.includes('Already entered')) {
+        setGwEntered(true);
+        setNotice("You're already in! 🎁 Good luck.");
+      } else {
+        setNotice(e instanceof Error && e.message ? e.message : 'Could not enter the giveaway.');
+        void load();
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -219,15 +266,17 @@ export default function ProductScreen() {
     : isBuyNow
       ? product.buy_now_price || product.current_price
       : product.current_price;
-  const priceLabel = flashActive
-    ? 'Flash sale'
-    : isBuyNow
-      ? 'Buy now'
-      : sold
-        ? 'Sold for'
-        : product.status === 'live'
-          ? 'Current bid'
-          : 'Starting bid';
+  const priceLabel = isGiveaway
+    ? 'Giveaway — free entry'
+    : flashActive
+      ? 'Flash sale'
+      : isBuyNow
+        ? 'Buy now'
+        : sold
+          ? 'Sold for'
+          : product.status === 'live'
+            ? 'Current bid'
+            : 'Starting bid';
   const minBid =
     stakes + (stakes < 10 ? 1 : stakes < 50 ? 2 : stakes < 100 ? 5 : 10);
   const endsAt = product.auction_ends_at ? Date.parse(product.auction_ends_at) : NaN;
@@ -251,7 +300,28 @@ export default function ProductScreen() {
       const out = (product.stock ?? 1) <= 0;
       return { label: out ? 'Sold out' : `Buy now · ${money(displayPrice)}`, sub: undefined, disabled: out || busy, onPress: out ? undefined : () => void buyNow() };
     }
-    if (isGiveaway) return { label: '🎁 Watch live show', sub: undefined, disabled: false, onPress: openRoom };
+    if (isGiveaway) {
+      if (product.giveaway_state === 'drawn') {
+        const iWon = !!me && product.giveaway_winner_user_id != null && product.giveaway_winner_user_id === me.id;
+        return {
+          label: iWon ? '🎉 You won this giveaway!' : product.giveaway_winner_username ? `🎁 Winner: @${product.giveaway_winner_username}` : '🎁 Winner drawn',
+          sub: undefined,
+          disabled: true,
+          onPress: undefined as undefined | (() => void),
+        };
+      }
+      if (product.giveaway_state === 'running') {
+        return gwEntered
+          ? { label: "🎁 You're in! Good luck", sub: `${product.giveaway_entrants_count ?? 0} entered`, disabled: true, onPress: undefined as undefined | (() => void) }
+          : {
+              label: '🎁 Enter giveaway — free',
+              sub: `${product.giveaway_entrants_count ?? 0} entered`,
+              disabled: busy,
+              onPress: () => void enterGiveawayProduct(),
+            };
+      }
+      return { label: '🎁 Watch live show', sub: undefined, disabled: false, onPress: openRoom };
+    }
     return {
       label: product.status === 'live' ? `Bid ${money(minBid)}` : 'Bid live',
       sub: undefined as string | undefined,
@@ -345,7 +415,7 @@ export default function ProductScreen() {
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={styles.priceLabel}>{priceLabel}</Text>
               <View style={styles.priceLine}>
-                <Text style={styles.price}>{money(displayPrice)}</Text>
+                <Text style={styles.price}>{isGiveaway ? 'Free' : money(displayPrice)}</Text>
                 {flashActive && product.buy_now_price ? (
                   <Text style={styles.priceWas}>{money(product.buy_now_price)}</Text>
                 ) : null}
@@ -364,6 +434,11 @@ export default function ProductScreen() {
             {product.condition ? <Text style={styles.chip}>{product.condition}</Text> : null}
             {product.category ? <Text style={styles.chip}>{product.category}</Text> : null}
             <Text style={styles.chip}>{typeLabel}</Text>
+            {isGiveaway && product.giveaway_state === 'drawn' && product.giveaway_winner_username ? (
+              <Text style={styles.chip}>Winner @{product.giveaway_winner_username}</Text>
+            ) : isGiveaway && (product.giveaway_entrants_count ?? 0) > 0 ? (
+              <Text style={styles.chip}>{product.giveaway_entrants_count} entered</Text>
+            ) : null}
             {product.lot_number != null && product.lot_total != null ? (
               <Text style={styles.chip}>Lot #{product.lot_number} of {product.lot_total}</Text>
             ) : null}

@@ -52,6 +52,21 @@ def _settle_running_products(db: Session, stream_id: int) -> list[dict]:
     gw = ws_mod._giveaways.pop(stream_id, None)
     if gw is not None and gw.get("task") is not None:
         gw["task"].cancel()
+    # Ending the show before a draw cancels the giveaway (persisted
+    # state, so reconnects/restarts can't resurrect it): no winner,
+    # no order. The caller's commit persists this.
+    cancelled_payloads: list[dict] = []
+    for gp in db.scalars(
+        select(Product).where(
+            Product.stream_id == stream_id, Product.giveaway_state == "running"
+        )
+    ).all():
+        gp.giveaway_state = "cancelled"
+        cancelled_payloads.append(
+            {"product_id": gp.id, "status": gp.status.value if hasattr(gp.status, "value") else str(gp.status)}
+        )
+    if cancelled_payloads:
+        db.flush()  # survive the caller's expire_all before commit
 
     def factory():
         return _Session(bind=db.get_bind(), expire_on_commit=False)
@@ -71,7 +86,7 @@ def _settle_running_products(db: Session, stream_id: int) -> list[dict]:
             payload = None
         if payload:
             payloads.append(payload)
-    return payloads
+    return payloads + cancelled_payloads
 
 
 def _publish_settled(payloads: list[dict]) -> None:

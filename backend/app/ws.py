@@ -62,7 +62,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select, update
 
 from app.address import has_valid_shipping_address
@@ -78,10 +78,16 @@ from app.routers.auction import (
     ANTI_SNIPING_WINDOW_SECONDS,
     _close_product,
     active_flash_price,
+    cancel_giveaway,
+    draw_giveaway,
     effective_increment,
+    enter_giveaway,
+    giveaway_duration_seconds,
+    giveaway_entrants_count,
     product_duration_seconds,
     queue_exhausted,
     ready_next_auction_product,
+    start_giveaway,
 )
 from app.security import user_from_token
 
@@ -187,6 +193,16 @@ class ConnectionManager:
                 await ws.send_json(payload)
             except Exception:
                 self.disconnect(stream_id, ws)
+
+    def publish(self, stream_id: int, payload: dict) -> None:
+        """Sync-safe room broadcast from threadpool REST endpoints."""
+        loop = _event_loop or feed_manager.loop
+        if loop is None:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self.broadcast(stream_id, payload), loop)
+        except RuntimeError:
+            pass
 
 
 manager = ConnectionManager()
@@ -527,12 +543,28 @@ async def _expiry_sweeper(session_factory) -> None:
                     .limit(50)
                 ).all()
                 due = [(p.stream_id, p.id) for p in rows]
+                # Giveaways are DB-persisted: auto-draw any running
+                # giveaway past its entry deadline (covers REST starts
+                # and lost in-memory countdown tasks).
+                gw_rows = db.scalars(
+                    select(Product)
+                    .where(
+                        Product.giveaway_state == "running",
+                        Product.giveaway_ends_at.is_not(None),
+                        Product.giveaway_ends_at <= now,
+                    )
+                    .order_by(Product.giveaway_ends_at)
+                    .limit(50)
+                ).all()
+                gw_due = [(p.stream_id, p.id) for p in gw_rows]
             finally:
                 db.close()
             for stream_id, pid in due:
                 async with _stream_lock(stream_id):
                     payload = _settle_product(session_factory, pid)
                 await _broadcast_settlement(stream_id, payload, session_factory)
+            for stream_id, pid in gw_due:
+                await _draw_and_broadcast_giveaway(stream_id, pid, session_factory)
         except asyncio.CancelledError:
             return
         except Exception:
@@ -575,9 +607,158 @@ async def _countdown(stream_id: int, product_id: int, session_factory) -> None:
 # WebSocket endpoint
 # --------------------------------------------------------------------------
 
+def _perform_giveaway_draw(session_factory, stream_id: int, product_id: int, *, manual: bool = False):
+    """Draw (or, for the auto path, end with no winner) — caller holds the
+    per-stream lock. Zero entries: manual raises 400 (seller sees why),
+    auto marks the giveaway cancelled and broadcasts giveaway:ended.
+    Returns a plain result dict (safe after the session closes)."""
+    db = session_factory()
+    try:
+        product = db.get(Product, product_id)
+        if product is None or product.stream_id != stream_id:
+            return None
+        if (getattr(product, "giveaway_state", "idle") or "idle") != "running":
+            return None
+        count = giveaway_entrants_count(db, product_id)
+        if count == 0:
+            if manual:
+                raise HTTPException(
+                    status_code=400, detail="No entries yet — a winner cannot be drawn"
+                )
+            product.giveaway_state = "cancelled"
+            if product.status == ProductStatus.PINNED:
+                product.status = ProductStatus.QUEUED
+            db.commit()
+            db.refresh(product)
+            return {
+                "kind": "ended",
+                "product_id": product.id,
+                "product_payload": product_payload(product),
+                "winner_id": None,
+                "winner_username": None,
+                "order_id": None,
+                "count": 0,
+                "stock": product.stock,
+                "title": product.title,
+            }
+        order, winner, count = draw_giveaway(db, product)
+        db.commit()
+        db.refresh(product)
+        if order is not None:
+            db.refresh(order)
+        return {
+            "kind": "winner",
+            "product_id": product.id,
+            "product_payload": product_payload(product),
+            "winner_id": product.giveaway_winner_user_id,
+            "winner_username": winner.username if winner else None,
+            "order_id": order.id if order else None,
+            "count": count,
+            "stock": product.stock,
+            "title": product.title,
+        }
+    finally:
+        db.close()
+
+
+async def _broadcast_giveaway_result(stream_id: int, result: dict | None) -> None:
+    if not result:
+        return
+    if result["kind"] == "winner":
+        first = {
+            "type": "giveaway:winner",
+            "product_id": result["product_id"],
+            "winner_id": result["winner_id"],
+            "winner_username": result["winner_username"],
+            "order_id": result["order_id"],
+            "entrants_count": result["count"],
+            "stock_remaining": result["stock"],
+            "server_time": _server_time_ms(),
+        }
+    else:
+        first = {
+            "type": "giveaway:ended",
+            "product_id": result["product_id"],
+            "winner_id": None,
+            "winner_username": None,
+            "entrants_count": 0,
+            "server_time": _server_time_ms(),
+        }
+    store_payload = {
+        "type": "store:updated",
+        "product_id": result["product_id"],
+        "product": result["product_payload"],
+        "server_time": _server_time_ms(),
+    }
+    await manager.broadcast(stream_id, first)
+    await manager.broadcast(stream_id, store_payload)
+    feed_manager.publish(first)
+    feed_manager.publish(store_payload)
+    if result["kind"] == "winner" and result["winner_id"]:
+        try:
+            from app.push import notify_giveaway_winner
+
+            await asyncio.to_thread(
+                notify_giveaway_winner,
+                result["winner_id"],
+                result["title"],
+                stream_id,
+                result["product_id"],
+                result["order_id"],
+            )
+        except Exception:
+            logger.warning("giveaway winner push failed", exc_info=True)
+
+
+async def _draw_and_broadcast_giveaway(stream_id: int, product_id: int, session_factory, *, manual: bool = False):
+    """Exactly-once draw under the per-stream lock + room broadcast.
+    Manual draws raise HTTPException (400 zero entries / 409 already
+    drawn) for the caller to surface; auto draws no-op if not running."""
+    async with _stream_lock(stream_id):
+        _giveaways.pop(stream_id, None)
+        result = _perform_giveaway_draw(session_factory, stream_id, product_id, manual=manual)
+    await _broadcast_giveaway_result(stream_id, result)
+    return result
+
+
+def _ensure_giveaway_task(stream_id: int, product_id: int, ends_at, session_factory=None) -> None:
+    """Make sure the in-memory countdown mirrors a running DB giveaway
+    (called on connect resync — recovers tasks lost to a restart). The
+    factory must be the caller's (dependency-resolved) one so the task
+    reads/writes the same database as the request that armed it."""
+    gw = _giveaways.get(stream_id)
+    if gw is not None and gw.get("product_id") == product_id:
+        gw["ends_at"] = _aware(ends_at)
+        return
+    if gw is not None and gw.get("task") is not None:
+        gw["task"].cancel()
+    factory = session_factory or get_session_factory()
+    task = asyncio.create_task(_giveaway_countdown(stream_id, product_id, factory))
+    _giveaways[stream_id] = {"product_id": product_id, "ends_at": _aware(ends_at), "task": task}
+
+
+def schedule_giveaway_countdown(stream_id: int, product_id: int, ends_at, session_factory=None) -> bool:
+    """Arm/replace the in-memory giveaway countdown from sync contexts
+    (REST start). Schedules onto the room event loop; returns False when
+    no loop is known yet (the sweeper/resync still auto-draws from DB)."""
+    loop = _event_loop or feed_manager.loop
+    if loop is None:
+        return False
+
+    def _create() -> None:
+        _ensure_giveaway_task(stream_id, product_id, ends_at, session_factory)
+
+    try:
+        loop.call_soon_threadsafe(_create)
+        return True
+    except RuntimeError:
+        return False
+
+
 async def _giveaway_countdown(stream_id: int, product_id: int, session_factory) -> None:
-    """Wait for the giveaway entry window, then pick a random entrant,
-    create a $0 seller-covered order, decrement stock, and broadcast."""
+    """Wait for the persisted entry deadline, then draw + broadcast.
+    The deadline/source of truth is products.giveaway_ends_at (DB); the
+    in-memory entry only wakes this task and tracks cancellation."""
     try:
         while True:
             gw = _giveaways.get(stream_id)
@@ -587,70 +768,7 @@ async def _giveaway_countdown(stream_id: int, product_id: int, session_factory) 
             if remaining <= 0:
                 break
             await asyncio.sleep(min(remaining, 0.25))
-        out_payloads: list[dict] = []
-        async with _stream_lock(stream_id):
-            gw = _giveaways.get(stream_id)
-            if gw is None or gw["product_id"] != product_id:
-                return
-            _giveaways.pop(stream_id, None)
-            db = session_factory()
-            try:
-                product = db.get(Product, product_id)
-                if product is None:
-                    return
-                entries = db.scalars(
-                    select(GiveawayEntry).where(GiveawayEntry.product_id == product_id)
-                ).all()
-                if not entries:
-                    product.status = ProductStatus.QUEUED
-                    product.auction_ends_at = None
-                    db.commit()
-                    db.refresh(product)
-                    out_payloads.append({
-                        "type": "giveaway:ended",
-                        "product_id": product_id,
-                        "winner_id": None,
-                        "winner_username": None,
-                        "server_time": _server_time_ms(),
-                    })
-                else:
-                    winner_entry = random.choice(entries)
-                    winner = db.get(User, winner_entry.user_id)
-                    order = Order(
-                        product_id=product.id,
-                        stream_id=product.stream_id,
-                        buyer_id=winner_entry.user_id,
-                        seller_id=product.seller_id,
-                        bid_id=None,
-                        amount=Decimal("0"),
-                        status=OrderStatus.PENDING_PAYMENT,
-                        payment_status="seller_covered",
-                        payment_error="Giveaway — seller covers shipping",
-                    )
-                    db.add(order)
-                    product.stock = max(0, product.stock - 1)
-                    if product.stock == 0:
-                        product.status = ProductStatus.SOLD
-                        product.closed_at = datetime.now(timezone.utc)
-                    db.commit()
-                    db.refresh(product)
-                    out_payloads.append({
-                        "type": "giveaway:winner",
-                        "product_id": product_id,
-                        "winner_id": winner_entry.user_id,
-                        "winner_username": winner.username if winner else None,
-                        "order_id": order.id,
-                        "stock_remaining": product.stock,
-                        "server_time": _server_time_ms(),
-                    })
-                out_payloads.append({"type": "store:updated", "product": product_payload(product), "server_time": _server_time_ms()})
-                feed_product = product_payload(product)
-            finally:
-                db.close()
-        for p in out_payloads:
-            await manager.broadcast(stream_id, p)
-        feed_manager.publish({"type": "product_updated", "product": feed_product})
-        feed_manager.publish({"type": "store:updated", "product": feed_product})
+        await _draw_and_broadcast_giveaway(stream_id, product_id, session_factory)
     except asyncio.CancelledError:
         return
 
@@ -827,14 +945,31 @@ async def stream_socket(
             current = db.get(Product, state.product_id)
             if current is not None:
                 auction_payload = _auction_payload(state, current)
-        gw = _giveaways.get(stream_id)
-        if gw is not None:
-            from sqlalchemy import func as _f
-            entrants = db.scalar(select(_f.count(GiveawayEntry.id)).where(GiveawayEntry.product_id == gw["product_id"])) or 0
+        # Running giveaway resyncs from DB (survives restarts): payload
+        # for late joiners + restart the countdown task if it was lost.
+        running_gw = db.scalars(
+            select(Product)
+            .where(
+                Product.stream_id == stream_id,
+                Product.giveaway_state == "running",
+                Product.listing_type == "giveaway",
+            )
+            .order_by(Product.queue_position)
+        ).first()
+        if running_gw is not None and running_gw.giveaway_ends_at is not None:
+            _ensure_giveaway_task(stream_id, running_gw.id, running_gw.giveaway_ends_at, session_factory)
+            entered_me = db.scalar(
+                select(GiveawayEntry).where(
+                    GiveawayEntry.product_id == running_gw.id,
+                    GiveawayEntry.user_id == user.id,
+                )
+            )
             giveaway_payload = {
-                "product_id": gw["product_id"],
-                "ends_at": _aware(gw["ends_at"]).isoformat(),
-                "entrants_count": entrants,
+                "product_id": running_gw.id,
+                "ends_at": _aware(running_gw.giveaway_ends_at).isoformat(),
+                "entrants_count": giveaway_entrants_count(db, running_gw.id),
+                "entered_by_me": entered_me is not None,
+                "state": "running",
             }
     finally:
         db.close()
@@ -1441,11 +1576,9 @@ async def stream_socket(
             elif mtype == "giveaway_start":
                 try:
                     product_id = int(msg.get("product_id") or 0)
-                    duration = float(msg.get("duration_seconds") or 30)
                 except (TypeError, ValueError):
                     await send_error("product_id must be an integer")
                     continue
-                duration = min(max(duration, 5.0), 600.0)
                 async with _stream_lock(stream_id):
                     db = session_factory()
                     try:
@@ -1457,36 +1590,36 @@ async def stream_socket(
                         if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
                             await send_error("Only the stream's seller can start a giveaway")
                             continue
-                        if (product.listing_type or "auction") != "giveaway":
-                            await send_error("This is not a giveaway item")
+                        try:
+                            _dur = msg.get("duration_seconds")
+                            start_giveaway(
+                                db, product,
+                                duration_seconds=int(_dur) if _dur else None,
+                            )
+                        except HTTPException as e:
+                            await send_error(str(e.detail))
                             continue
-                        if product.status in (ProductStatus.SOLD, ProductStatus.CANCELLED):
-                            await send_error("This item is already closed")
-                            continue
-                        if product.stock <= 0:
-                            await send_error("This item is out of stock")
-                            continue
-                        product.status = ProductStatus.PINNED
-                        product.auction_ends_at = None
                         db.commit()
                         db.refresh(product)
-                        old_gw = _giveaways.pop(stream_id, None)
-                        if old_gw is not None and old_gw.get("task") is not None:
-                            old_gw["task"].cancel()
-                        ends_at = datetime.now(timezone.utc) + timedelta(seconds=duration)
-                        task = asyncio.create_task(_giveaway_countdown(stream_id, product_id, session_factory))
-                        _giveaways[stream_id] = {"product_id": product_id, "ends_at": ends_at, "task": task}
+                        _ensure_giveaway_task(stream_id, product_id, product.giveaway_ends_at, session_factory)
                         payload = {
                             "type": "giveaway:started",
                             "product_id": product_id,
-                            "ends_at": ends_at.isoformat(),
-                            "duration_seconds": duration,
-                            "entrants_count": 0,
+                            "ends_at": product.giveaway_ends_at.isoformat() if product.giveaway_ends_at else None,
+                            "duration_seconds": giveaway_duration_seconds(product),
+                            "entrants_count": giveaway_entrants_count(db, product_id),
+                            "server_time": _server_time_ms(),
+                        }
+                        store_payload = {
+                            "type": "store:updated",
+                            "product_id": product_id,
+                            "product": product_payload(product),
                             "server_time": _server_time_ms(),
                         }
                     finally:
                         db.close()
                 await manager.broadcast(stream_id, payload)
+                await manager.broadcast(stream_id, store_payload)
 
             elif mtype == "giveaway_enter":
                 try:
@@ -1494,26 +1627,19 @@ async def stream_socket(
                 except (TypeError, ValueError):
                     await send_error("product_id must be an integer")
                     continue
-                gw = _giveaways.get(stream_id)
-                if gw is None or gw["product_id"] != product_id:
-                    await send_error("No giveaway is running for this item")
-                    continue
                 db = session_factory()
                 try:
                     product = db.get(Product, product_id)
-                    if product is not None and product.seller_id == user.id:
-                        await send_error("Sellers cannot enter their own giveaway")
+                    if product is None or product.stream_id != stream_id:
+                        await send_error("Product not found in this stream")
                         continue
-                    entry = GiveawayEntry(product_id=product_id, stream_id=stream_id, user_id=user.id)
-                    db.add(entry)
                     try:
-                        db.commit()
-                    except Exception:
-                        db.rollback()
-                        await send_error("You have already entered this giveaway")
+                        enter_giveaway(db, product, user)
+                    except HTTPException as e:
+                        await send_error(str(e.detail))
                         continue
-                    from sqlalchemy import func as _f2
-                    count = db.scalar(select(_f2.count(GiveawayEntry.id)).where(GiveawayEntry.product_id == product_id)) or 0
+                    db.commit()
+                    count = giveaway_entrants_count(db, product_id)
                 finally:
                     db.close()
                 await manager.broadcast(stream_id, {
@@ -1524,6 +1650,32 @@ async def stream_socket(
                     "entrants_count": count,
                     "server_time": _server_time_ms(),
                 })
+
+            elif mtype == "giveaway_draw":
+                try:
+                    product_id = int(msg.get("product_id") or 0)
+                except (TypeError, ValueError):
+                    await send_error("product_id must be an integer")
+                    continue
+                db = session_factory()
+                try:
+                    stream = db.get(Stream, stream_id)
+                    product = db.get(Product, product_id)
+                    if product is None or product.stream_id != stream_id:
+                        await send_error("Product not found in this stream")
+                        continue
+                    if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
+                        await send_error("Only the stream's seller can draw a giveaway winner")
+                        continue
+                finally:
+                    db.close()
+                try:
+                    await _draw_and_broadcast_giveaway(
+                        stream_id, product_id, session_factory, manual=True
+                    )
+                except HTTPException as e:
+                    await send_error(str(e.detail))
+                    continue
 
             elif mtype == "giveaway_cancel":
                 try:
@@ -1542,16 +1694,27 @@ async def stream_socket(
                         if stream is None or stream.seller_id != user.id or user.role != Role.SELLER:
                             await send_error("Only the stream's seller can cancel a giveaway")
                             continue
+                        try:
+                            cancel_giveaway(db, product)
+                        except HTTPException as e:
+                            await send_error(str(e.detail))
+                            continue
+                        db.commit()
+                        db.refresh(product)
                         gw = _giveaways.pop(stream_id, None)
                         if gw is not None and gw.get("task") is not None:
                             gw["task"].cancel()
-                        if product.status == ProductStatus.PINNED:
-                            product.status = ProductStatus.QUEUED
-                            db.commit()
                         payload = {"type": "giveaway:cancelled", "product_id": product_id, "server_time": _server_time_ms()}
+                        store_payload = {
+                            "type": "store:updated",
+                            "product_id": product_id,
+                            "product": product_payload(product),
+                            "server_time": _server_time_ms(),
+                        }
                     finally:
                         db.close()
                 await manager.broadcast(stream_id, payload)
+                await manager.broadcast(stream_id, store_payload)
 
             # ------------------------------------------------------ chat settings (seller)
             elif mtype in ("chat_toggle", "slow_mode"):

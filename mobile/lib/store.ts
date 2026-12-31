@@ -28,6 +28,8 @@ export interface Listing {
   quantity: number;
   sequentialLots?: boolean;
   auctionDuration?: number;
+  /** Giveaway entry window in seconds (seller-saved, default 60). */
+  giveawayDuration?: number;
   suddenDeath: boolean;
   allowPreBids: boolean;
   acceptOffers: boolean;

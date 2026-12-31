@@ -580,6 +580,9 @@ def test_giveaway_random_winner_and_no_entrant_case(client, accounts):
         client, accounts, listing_type="giveaway", starting_price="1", stock=1,
     )
     seller_tok, _ = accounts["seller"]
+    # Giveaways start/enter only while the show is live now.
+    r = client.patch(f"/streams/{stream['id']}/status", json={"status": "live"}, headers=auth(seller_tok))
+    assert r.status_code == 200, r.text
     b1_tok, buyer1 = accounts["buyer1"]
     b2_tok, buyer2 = accounts["buyer2"]
     pid = product["id"]
@@ -590,6 +593,8 @@ def test_giveaway_random_winner_and_no_entrant_case(client, accounts):
         sconn.send_json({"type": "giveaway_start", "product_id": pid, "duration_seconds": 2})
         for conn in (sconn, c1, c2):
             assert recv(conn)["type"] == "giveaway:started"
+        for conn in (sconn, c1, c2):
+            assert recv(conn)["type"] == "store:updated"
         c1.send_json({"type": "giveaway_enter", "product_id": pid})
         for conn in (sconn, c1, c2):
             assert recv(conn)["type"] == "giveaway:entered"
@@ -603,18 +608,21 @@ def test_giveaway_random_winner_and_no_entrant_case(client, accounts):
         orders = client.get("/orders", headers=auth(winner_tok)).json()
         mine = [o for o in orders if o["product_id"] == pid]
         assert len(mine) == 1 and float(mine[0]["amount"]) == 0
-        assert mine[0]["payment_status"] == "seller_covered"
+        assert mine[0]["payment_status"] == "free_giveaway"
     final = client.get(f"/products/{pid}").json()
     assert final["stock"] == 0 and final["status"] == "sold"
 
     # No entrants: ends with no winner, product returns to the queue.
     stream2, product2 = _make_product(client, accounts, stream_title="P3 Empty Giveaway",
                                       listing_type="giveaway", starting_price="1", stock=1)
+    r = client.patch(f"/streams/{stream2['id']}/status", json={"status": "live"}, headers=auth(seller_tok))
+    assert r.status_code == 200, r.text
     pid2 = product2["id"]
     with ws(client, stream2["id"], seller_tok) as sconn, ws(client, stream2["id"], b1_tok) as c1:
         recv(sconn); recv(c1)
         sconn.send_json({"type": "giveaway_start", "product_id": pid2, "duration_seconds": 2})
-        recv(sconn); recv(c1)
+        recv(sconn); recv(c1)  # giveaway:started
+        recv(sconn); recv(c1)  # store:updated
         ended = recv(c1)
         assert ended["type"] == "giveaway:ended" and ended["winner_id"] is None
     final2 = client.get(f"/products/{pid2}").json()

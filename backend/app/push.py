@@ -418,3 +418,45 @@ def notify_followers_live(stream_id: int) -> None:
         logger.warning("notify_followers_live failed", exc_info=True)
     finally:
         db.close()
+
+
+def notify_giveaway_winner(user_id: int, product_title: str, stream_id: int, product_id: int, order_id: int | None = None) -> None:
+    """Push 'you won the giveaway' to the winner's devices (best-effort).
+
+    The in-app notification row is created by the draw itself inside its
+    transaction; this only attempts device delivery and prunes dead
+    tokens. Never raises and never logs full tokens.
+    """
+    from sqlalchemy import delete, select
+
+    from app.models import PushToken
+
+    db = _open_db_session()
+    try:
+        tokens = list(dict.fromkeys(db.scalars(
+            select(PushToken.token).where(PushToken.user_id == user_id)
+        ).all()))
+        if not tokens:
+            return
+        result = send_push_to_tokens(
+            tokens,
+            "🎁 You won a giveaway!",
+            f"You won {product_title} — it's free! Check your orders to confirm delivery.",
+            data={
+                "type": "giveaway_won",
+                "stream_id": stream_id,
+                "product_id": product_id,
+                "order_id": order_id,
+            },
+        )
+        logger.info(
+            "notify_giveaway_winner user=%s product=%s sent=%s dead=%d configured=%s",
+            user_id, product_id, result["sent"], len(result["dead"]), result["configured"],
+        )
+        if result["dead"]:
+            db.execute(delete(PushToken).where(PushToken.token.in_(result["dead"])))
+            db.commit()
+    except Exception:
+        logger.warning("notify_giveaway_winner failed", exc_info=True)
+    finally:
+        db.close()

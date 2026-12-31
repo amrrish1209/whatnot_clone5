@@ -1,6 +1,7 @@
 """Products (auction queue), Bids and Orders."""
 
 import logging
+import random
 import time
 from datetime import timedelta as _timedelta
 from datetime import timezone as _timezone
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import (
     Bid,
+    GiveawayEntry,
     Offer,
     Order,
     OrderStatus,
@@ -30,6 +32,11 @@ from app.routers.streams import get_stream_or_404
 from app.schemas import (
     BidCreate,
     BidOut,
+    GiveawayDrawOut,
+    GiveawayEnterOut,
+    GiveawayEntriesOut,
+    GiveawayEntryOut,
+    GiveawayStateOut,
     OfferOut,
     OrderOut,
     OrderStatusUpdate,
@@ -163,6 +170,212 @@ def start_product_auction(db: Session, product: Product, now=None) -> Product:
             _stream.current_lot = product.lot_number
     db.flush()
     return product
+
+
+# ------------------------------------------------------------------ giveaways
+# Server-authoritative giveaway flow shared by REST and the room socket:
+# start (persisted window) -> enter (one per buyer, seller excluded,
+# blocked after close) -> draw (exactly once, random entrant, $0 order).
+# The draw is claimed with an atomic state UPDATE so concurrent manual /
+# auto draws can never pick two winners.
+
+def giveaway_duration_seconds(product: Product) -> int:
+    try:
+        secs = int(getattr(product, "giveaway_duration_seconds", None) or 60)
+    except (TypeError, ValueError):
+        secs = 60
+    return min(max(secs, 5), 3600)
+
+
+def giveaway_entrants_count(db: Session, product_id: int) -> int:
+    return db.scalar(
+        select(func.count(GiveawayEntry.id)).where(GiveawayEntry.product_id == product_id)
+    ) or 0
+
+
+def _require_giveaway(product: Product) -> None:
+    if (product.listing_type or "auction") != "giveaway":
+        raise HTTPException(status_code=409, detail="This is not a giveaway item")
+
+
+def enter_giveaway(db: Session, product: Product, user: User) -> GiveawayEntry:
+    """Enter one buyer into a running giveaway. Flush only — caller commits."""
+    _require_giveaway(product)
+    stream = db.get(Stream, product.stream_id)
+    if stream is None or stream.status != StreamStatus.LIVE:
+        raise HTTPException(status_code=409, detail="Giveaway is not open — the show is not live")
+    if product.seller_id == user.id:
+        raise HTTPException(status_code=403, detail="Sellers cannot enter their own giveaway")
+    state = getattr(product, "giveaway_state", "idle") or "idle"
+    if state == "drawn":
+        raise HTTPException(status_code=409, detail="Giveaway has ended — the winner has been drawn")
+    if state != "running":
+        raise HTTPException(status_code=409, detail="Giveaway is not running")
+    ends_at = getattr(product, "giveaway_ends_at", None)
+    if ends_at is not None and _aware_utc(ends_at) <= utcnow():
+        raise HTTPException(status_code=409, detail="Giveaway entry has closed")
+    existing = db.scalar(
+        select(GiveawayEntry).where(
+            GiveawayEntry.product_id == product.id, GiveawayEntry.user_id == user.id
+        )
+    )
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="Already entered")
+    entry = GiveawayEntry(product_id=product.id, stream_id=product.stream_id, user_id=user.id)
+    db.add(entry)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Already entered")
+    return entry
+
+
+def start_giveaway(db: Session, product: Product, duration_seconds: int | None = None) -> Product:
+    """Open the entry window: state running with a persisted deadline."""
+    _require_giveaway(product)
+    stream = db.get(Stream, product.stream_id)
+    if stream is None or stream.status != StreamStatus.LIVE:
+        raise HTTPException(status_code=409, detail="Go live before starting a giveaway")
+    state = getattr(product, "giveaway_state", "idle") or "idle"
+    if state == "drawn":
+        raise HTTPException(status_code=409, detail="Winner already drawn for this giveaway")
+    if product.status in (ProductStatus.SOLD, ProductStatus.CANCELLED):
+        raise HTTPException(status_code=409, detail="This item is already closed")
+    if product.stock <= 0:
+        raise HTTPException(status_code=409, detail="This item is out of stock")
+    try:
+        dur = int(duration_seconds) if duration_seconds else giveaway_duration_seconds(product)
+    except (TypeError, ValueError):
+        dur = giveaway_duration_seconds(product)
+    dur = min(max(dur, 5), 3600)
+    now = utcnow()
+    product.status = ProductStatus.PINNED
+    product.auction_ends_at = None
+    product.giveaway_state = "running"
+    product.giveaway_ends_at = now + _timedelta(seconds=dur)
+    product.giveaway_winner_user_id = None
+    product.giveaway_drawn_at = None
+    db.flush()
+    return product
+
+
+def cancel_giveaway(db: Session, product: Product) -> Product:
+    """Cancel a running giveaway (no draw, no order). Flush only."""
+    _require_giveaway(product)
+    state = getattr(product, "giveaway_state", "idle") or "idle"
+    if state == "drawn":
+        raise HTTPException(status_code=409, detail="Winner already drawn for this giveaway")
+    if state == "running":
+        product.giveaway_state = "cancelled"
+        if product.status == ProductStatus.PINNED:
+            product.status = ProductStatus.QUEUED
+    db.flush()
+    return product
+
+
+def draw_giveaway(db: Session, product: Product) -> tuple[Order | None, User | None, int]:
+    """Draw the winner exactly once from entered buyers only.
+
+    Claims the draw with an atomic running->drawn UPDATE (concurrent
+    manual/auto draws lose the race and get 409), picks uniformly at
+    random, creates the free $0 order (PAID — nothing to charge, so the
+    seller can ship straight away) and records in-app notifications for
+    winner + seller. Flush only — caller commits, then broadcasts/pushes.
+    """
+    _require_giveaway(product)
+    state = getattr(product, "giveaway_state", "idle") or "idle"
+    if state == "drawn":
+        raise HTTPException(status_code=409, detail="Winner already drawn")
+    if state != "running":
+        raise HTTPException(status_code=409, detail="Giveaway is not running")
+    entries = db.scalars(
+        select(GiveawayEntry)
+        .where(GiveawayEntry.product_id == product.id)
+        .order_by(GiveawayEntry.created_at, GiveawayEntry.id)
+    ).all()
+    if not entries:
+        raise HTTPException(status_code=400, detail="No entries yet — a winner cannot be drawn")
+    claimed = db.execute(
+        update(Product)
+        .where(Product.id == product.id, Product.giveaway_state == "running")
+        .values(giveaway_state="drawn")
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Winner already drawn")
+    product.giveaway_state = "drawn"
+    winner_entry = random.choice(entries)
+    winner = db.get(User, winner_entry.user_id)
+    now = utcnow()
+    product.giveaway_winner_user_id = winner_entry.user_id
+    product.giveaway_drawn_at = now
+    order = Order(
+        product_id=product.id,
+        stream_id=product.stream_id,
+        buyer_id=winner_entry.user_id,
+        seller_id=product.seller_id,
+        bid_id=None,
+        amount=Decimal("0"),
+        status=OrderStatus.PAID,
+        payment_status="free_giveaway",
+        payment_error="",
+        paid_at=now,
+        shipping_address=winner.shipping_address if winner is not None else None,
+    )
+    db.add(order)
+    db.flush()
+    product.stock = max(0, (product.stock or 0) - 1)
+    if product.stock == 0:
+        product.status = ProductStatus.SOLD
+        product.closed_at = now
+    add_notification(
+        db,
+        user_id=winner_entry.user_id,
+        type="giveaway_won",
+        title="🎁 You won the giveaway!",
+        body=f"You won {product.title} — free! Confirm your delivery address in Orders.",
+        data={"stream_id": product.stream_id, "product_id": product.id, "order_id": order.id},
+    )
+    add_notification(
+        db,
+        user_id=product.seller_id,
+        type="giveaway_drawn",
+        title="Giveaway winner drawn 🎁",
+        body=f"{(winner.username if winner is not None else 'A buyer')} won {product.title}",
+        data={"stream_id": product.stream_id, "product_id": product.id, "order_id": order.id},
+    )
+    db.flush()
+    return order, winner, len(entries)
+
+
+def _publish_giveaway(stream_id: int, payload: dict, product: Product) -> None:
+    """Broadcast a giveaway event to the room (thread-safe) + home feed.
+    Best-effort: rooms poll products every few seconds as a fallback."""
+    try:
+        from app import ws as ws_mod
+
+        ws_mod.manager.publish(stream_id, payload)
+        ws_mod.manager.publish(stream_id, {
+            "type": "store:updated",
+            "product_id": product.id,
+            "product": product_payload(product),
+            "server_time": int(time.time() * 1000),
+        })
+    except Exception:
+        pass
+    feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
+
+
+def _stop_giveaway_task(stream_id: int) -> None:
+    try:
+        from app import ws as ws_mod
+
+        gw = ws_mod._giveaways.pop(stream_id, None)
+        if gw is not None and gw.get("task") is not None:
+            gw["task"].cancel()
+    except Exception:
+        pass
 
 
 def next_queued_auction_product(
@@ -472,6 +685,10 @@ def create_product(
         raise HTTPException(
             status_code=422, detail="buy_now items require a buy_now_price (the fixed price)"
         )
+    if listing_type != "giveaway" and payload.starting_price <= 0:
+        raise HTTPException(
+            status_code=422, detail="starting_price must be greater than 0"
+        )
     if (
         listing_type == "auction"
         and payload.buy_now_price is not None
@@ -501,9 +718,10 @@ def create_product(
         condition=payload.condition,
         image_url=payload.image_url,
         video_url=payload.video_url,
-        starting_price=payload.starting_price,
+        # Giveaways are free: price is always £0 however the client sent it.
+        starting_price=Decimal("0") if listing_type == "giveaway" else payload.starting_price,
         buy_now_price=payload.buy_now_price,
-        current_price=payload.starting_price,
+        current_price=Decimal("0") if listing_type == "giveaway" else payload.starting_price,
         queue_position=position,
         listing_type=listing_type,
         stock=payload.stock if listing_type in ("buy_now", "giveaway") else 1,
@@ -516,6 +734,11 @@ def create_product(
             else DEFAULT_DURATION_SECONDS
         ),
         sudden_death=bool(payload.sudden_death) if listing_type == "auction" else False,
+        giveaway_duration_seconds=(
+            min(max(int(payload.giveaway_duration_seconds or 60), 5), 3600)
+            if listing_type == "giveaway"
+            else 60
+        ),
         allow_pre_bids=payload.allow_pre_bids,
         accept_offers=payload.accept_offers,
         flash_sale=payload.flash_sale,
@@ -753,6 +976,10 @@ def update_product(
         product.starting_price = payload.starting_price
     if payload.duration_seconds is not None:
         product.duration_seconds = min(max(int(payload.duration_seconds), 1), 3600)
+    if payload.giveaway_duration_seconds is not None:
+        product.giveaway_duration_seconds = min(
+            max(int(payload.giveaway_duration_seconds), 5), 3600
+        )
     if payload.sudden_death is not None:
         product.sudden_death = bool(payload.sudden_death)
     db.commit()
@@ -1144,6 +1371,187 @@ def buy_now_fixed_price(
     feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
     feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
     return order
+
+
+# ------------------------------------------------------------------ giveaways (REST)
+# The room socket mirrors these (giveaway_start/enter/cancel/draw) for
+# in-room events; REST is the source of truth both share via the helpers
+# above, so either path behaves identically.
+
+@router.post("/products/{product_id}/giveaway/enter", response_model=GiveawayEnterOut)
+def enter_giveaway_endpoint(
+    product_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Free one-per-buyer entry. 409 'Already entered' on duplicate,
+    409 after close/draw, 403 for the seller's own giveaway."""
+    product = get_product_or_404(db, product_id)
+    enter_giveaway(db, product, current_user)
+    db.commit()
+    db.refresh(product)
+    return {
+        "entered": True,
+        "product_id": product.id,
+        "entrants_count": giveaway_entrants_count(db, product.id),
+        "state": product.giveaway_state,
+        "ends_at": product.giveaway_ends_at,
+    }
+
+
+@router.get("/products/{product_id}/giveaway", response_model=GiveawayStateOut)
+def get_giveaway_state(
+    product_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    product = get_product_or_404(db, product_id)
+    _require_giveaway(product)
+    entered = db.scalar(
+        select(GiveawayEntry).where(
+            GiveawayEntry.product_id == product.id,
+            GiveawayEntry.user_id == current_user.id,
+        )
+    )
+    return {
+        "product_id": product.id,
+        "state": getattr(product, "giveaway_state", "idle") or "idle",
+        "entrants_count": giveaway_entrants_count(db, product.id),
+        "entered_by_me": entered is not None,
+        "ends_at": product.giveaway_ends_at,
+        "duration_seconds": giveaway_duration_seconds(product),
+        "winner_user_id": product.giveaway_winner_user_id,
+        "winner_username": product.giveaway_winner_username,
+        "drawn_at": product.giveaway_drawn_at,
+    }
+
+
+@router.get("/products/{product_id}/giveaway/entries", response_model=GiveawayEntriesOut)
+def list_giveaway_entries(
+    product_id: int,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Seller-only entrant list (usernames + entry times) for the draw."""
+    product = get_product_or_404(db, product_id)
+    if product.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this product")
+    _require_giveaway(product)
+    rows = db.execute(
+        select(GiveawayEntry, User.username)
+        .join(User, User.id == GiveawayEntry.user_id)
+        .where(GiveawayEntry.product_id == product.id)
+        .order_by(GiveawayEntry.created_at, GiveawayEntry.id)
+    ).all()
+    return {
+        "product_id": product.id,
+        "count": len(rows),
+        "entries": [
+            {"user_id": e.user_id, "username": uname, "created_at": e.created_at}
+            for e, uname in rows
+        ],
+    }
+
+
+@router.post("/products/{product_id}/giveaway/start", response_model=ProductOut)
+def start_giveaway_endpoint(
+    product_id: int,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Seller starts the entry window (saved giveaway_duration_seconds)."""
+    product = get_product_or_404(db, product_id)
+    if product.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this product")
+    start_giveaway(db, product)
+    db.commit()
+    db.refresh(product)
+    try:
+        from app import ws as ws_mod
+
+        def _factory():
+            return Session(bind=db.get_bind(), expire_on_commit=False)
+
+        ws_mod.schedule_giveaway_countdown(
+            product.stream_id, product.id, product.giveaway_ends_at,
+            session_factory=_factory,
+        )
+    except Exception:
+        pass
+    _publish_giveaway(product.stream_id, {
+        "type": "giveaway:started",
+        "product_id": product.id,
+        "ends_at": product.giveaway_ends_at.isoformat() if product.giveaway_ends_at else None,
+        "duration_seconds": giveaway_duration_seconds(product),
+        "entrants_count": giveaway_entrants_count(db, product.id),
+        "server_time": int(time.time() * 1000),
+    }, product)
+    return product
+
+
+@router.post("/products/{product_id}/giveaway/draw", response_model=GiveawayDrawOut)
+def draw_giveaway_endpoint(
+    product_id: int,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    """Seller draws the winner now (early). 400 with zero entries,
+    409 once drawn. Creates the winner's free $0 order + notifications."""
+    product = get_product_or_404(db, product_id)
+    if product.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this product")
+    order, winner, count = draw_giveaway(db, product)
+    db.commit()
+    db.refresh(product)
+    if order is not None:
+        db.refresh(order)
+    _stop_giveaway_task(product.stream_id)
+    _publish_giveaway(product.stream_id, {
+        "type": "giveaway:winner",
+        "product_id": product.id,
+        "winner_id": product.giveaway_winner_user_id,
+        "winner_username": winner.username if winner else None,
+        "order_id": order.id if order else None,
+        "entrants_count": count,
+        "stock_remaining": product.stock,
+        "server_time": int(time.time() * 1000),
+    }, product)
+    if winner is not None:
+        from app.push import notify_giveaway_winner
+
+        notify_giveaway_winner(
+            winner.id, product.title, product.stream_id, product.id,
+            order.id if order else None,
+        )
+    return {
+        "product": product,
+        "order": order,
+        "winner_user_id": product.giveaway_winner_user_id,
+        "winner_username": winner.username if winner else None,
+        "entrants_count": count,
+        "drawn_at": product.giveaway_drawn_at,
+    }
+
+
+@router.post("/products/{product_id}/giveaway/cancel", response_model=ProductOut)
+def cancel_giveaway_endpoint(
+    product_id: int,
+    db: Session = Depends(get_db),
+    seller: User = Depends(require_role(Role.SELLER)),
+):
+    product = get_product_or_404(db, product_id)
+    if product.seller_id != seller.id:
+        raise HTTPException(status_code=403, detail="You do not own this product")
+    cancel_giveaway(db, product)
+    db.commit()
+    db.refresh(product)
+    _stop_giveaway_task(product.stream_id)
+    _publish_giveaway(product.stream_id, {
+        "type": "giveaway:cancelled",
+        "product_id": product.id,
+        "server_time": int(time.time() * 1000),
+    }, product)
+    return product
 
 
 # ------------------------------------------------------------------ orders
