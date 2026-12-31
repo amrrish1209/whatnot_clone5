@@ -98,6 +98,7 @@ export default function PreLiveScreen() {
   const [me, setMe] = useState<User | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [startStep, setStartStep] = useState('');
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
   const [buyerPreview, setBuyerPreview] = useState(false);
@@ -188,6 +189,22 @@ export default function PreLiveScreen() {
       );
     }
   };
+
+  // Prefetch the LiveKit publisher token for scheduled shows while the
+  // seller is still in Pre-live, so joining video in the room is faster.
+  useEffect(() => {
+    const sid = show?.streamId;
+    if (!sid) return;
+    let alive = true;
+    (async () => {
+      const { token } = await loadSession();
+      if (!alive || !token) return;
+      await apiJson(`/streams/${sid}/livekit-token`, { method: 'POST', token }).catch(() => {});
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [show?.streamId]);
 
   if (!show) {
     return (
@@ -418,11 +435,14 @@ export default function PreLiveScreen() {
         router.push('/account' as Href);
         return;
       }
+      setStartStep('Starting show…');
       const streamId = await goLiveShow(token, { ...show, plannedLotCount: plannedLots, lotCount: show.lotCount || plannedLots });
+      setStartStep(show.videoMode === 'recorded' ? 'Preparing your video…' : 'Connecting video…');
       router.replace(`/room/${streamId}` as Href);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not go live — backend unreachable.');
       setStarting(false);
+      setStartStep('');
     }
   };
 
@@ -859,7 +879,10 @@ export default function PreLiveScreen() {
           disabled={goLiveDisabled}
         >
           {starting ? (
-            <ActivityIndicator color={C.text} />
+            <>
+              <ActivityIndicator color={C.text} />
+              <Text style={styles.goLiveBtnText}>{startStep || 'Starting show…'}</Text>
+            </>
           ) : (
             <Text style={styles.goLiveBtnText}>{confirm ? 'Confirm — Start Show 🔴' : 'Go Live'}</Text>
           )}

@@ -21,7 +21,10 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 def hash_password(password: str) -> str:
     # bcrypt truncates input at 72 bytes; passwords are capped at 128
     # chars in the schema, encode first so long inputs hash consistently.
-    return bcrypt.hashpw(password.encode("utf-8")[:72], bcrypt.gensalt()).decode("utf-8")
+    # Cost 10 (~100ms) for NEW hashes: login latency is dominated by
+    # cold starts/DB, not hashing, and existing hashes still verify at
+    # whatever cost they were created with (checkpw reads the stored cost).
+    return bcrypt.hashpw(password.encode("utf-8")[:72], bcrypt.gensalt(rounds=10)).decode("utf-8")
 
 
 def verify_password(password: str, hashed: str) -> bool:

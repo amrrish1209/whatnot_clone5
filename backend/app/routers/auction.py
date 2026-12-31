@@ -2,6 +2,7 @@
 
 import logging
 import random
+import threading
 import time
 from datetime import timedelta as _timedelta
 from datetime import timezone as _timezone
@@ -13,7 +14,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_db, get_session_factory
 from app.models import (
     Bid,
     GiveawayEntry,
@@ -658,6 +659,83 @@ def repair_sample_images(session_factory) -> int:
         db.close()
 
 
+def _background_session():
+    """Fresh session for the image backfill thread, respecting test
+    dependency overrides the same way app.push does (get_db override
+    first — test fixtures override that one — then session factory)."""
+    try:
+        from app.main import app as _app
+
+        override_db = _app.dependency_overrides.get(get_db)
+        if override_db is not None:
+            produced = override_db()
+            return next(produced) if hasattr(produced, "__next__") else produced
+        factory_fn = _app.dependency_overrides.get(get_session_factory, get_session_factory)
+        made = factory_fn()
+        return made() if callable(made) else made
+    except Exception:
+        from app.database import SessionLocal
+
+        return SessionLocal()
+
+
+_image_backfill_lock = threading.Lock()
+
+
+def _backfill_product_image(product_id: int) -> None:
+    """Fill a blank product image off the request path (sample copy,
+    real-card lookup, AI fetch+self-host can take seconds). Runs in a
+    daemon thread with its own session (serialized: caps concurrent
+    AI fetches and avoids DB connection contention); publishes store
+    updates so open rooms/cards swap the placeholder for the real image."""
+    with _image_backfill_lock:
+        _backfill_product_image_locked(product_id)
+
+
+def _backfill_product_image_locked(product_id: int) -> None:
+    try:
+        # Short read session, then generate WITHOUT holding a DB session
+        # open during the slow fetch, then a short write session.
+        from types import SimpleNamespace
+
+        db = _background_session()
+        try:
+            product = db.get(Product, product_id)
+            if product is None or (product.image_url or "").strip():
+                return
+            probe = SimpleNamespace(
+                id=product.id,
+                title=product.title,
+                category=product.category,
+                description=product.description,
+                condition=product.condition,
+                image_url="",
+            )
+        finally:
+            db.close()
+        _apply_product_image(probe)  # type: ignore[arg-type]
+        db = _background_session()
+        try:
+            product = db.get(Product, product_id)
+            if product is None or (product.image_url or "").strip():
+                return
+            product.image_url = probe.image_url
+            db.commit()
+            db.refresh(product)
+            feed_manager.publish({"type": "product_updated", "product": product_payload(product)})
+            feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
+        finally:
+            db.close()
+    except Exception:
+        logger.warning("product image backfill failed for product %s", product_id, exc_info=True)
+
+
+def schedule_product_image_backfill(product_id: int) -> None:
+    threading.Thread(
+        target=_backfill_product_image, args=(product_id,), daemon=True, name=f"img-{product_id}"
+    ).start()
+
+
 # ------------------------------------------------------------------ products
 
 
@@ -744,10 +822,9 @@ def create_product(
         flash_sale=payload.flash_sale,
     )
     db.add(product)
+    needs_image = not (payload.image_url or "").strip()
     try:
         db.flush()  # assign the product id (used in the saved image filename)
-        if not (payload.image_url or "").strip():
-            _apply_product_image(product)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -758,6 +835,11 @@ def create_product(
     db.refresh(product)
     feed_manager.publish({"type": "product_created", "product": product_payload(product)})
     feed_manager.publish({"type": "store:updated", "product": product_payload(product)})
+    if needs_image:
+        # Never block create/Go Live on image generation: the product
+        # returns immediately with a blank image (UI placeholder) and
+        # the backfill thread fills it in + publishes the update.
+        schedule_product_image_backfill(product.id)
     return product
 
 

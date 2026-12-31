@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -66,7 +66,8 @@ export default function HomeScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  const load = useCallback(async () => {
+  const [slowWake, setSlowWake] = useState(false);
+  const load = useCallback(async (force = false) => {
     try {
       // Category hand-off from the Categories tab: land on Home with
       // that category already selected.
@@ -79,7 +80,7 @@ export default function HomeScreen() {
       } catch {
         // no pending category
       }
-      setRooms(await fetchFeed());
+      setRooms(await fetchFeed(force));
       setError('');
     } catch (e) {
       // Friendly message only — technical details stay in the console.
@@ -117,8 +118,17 @@ export default function HomeScreen() {
   );
 
   // Refresh automatically when a seller goes live / feed changes —
-  // no manual reload needed (see lib/feedLive.ts).
-  useLiveFeedRefresh(load);
+  // no manual reload needed (see lib/feedLive.ts). Live events force a
+  // fresh fetch past the shared cache TTL.
+  useLiveFeedRefresh(useCallback(() => load(true), [load]));
+
+  // Friendly wake-up message if the backend is cold-starting (~24s on
+  // the free tier) instead of an endless spinner.
+  useEffect(() => {
+    if (!loading) return undefined;
+    const t = setTimeout(() => setSlowWake(true), 8000);
+    return () => clearTimeout(t);
+  }, [loading]);
 
   const q = query.trim().toLowerCase();
   const filtered = rooms.filter((r) => {
@@ -150,7 +160,26 @@ export default function HomeScreen() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator color={C.pink} size="large" />
+        <View style={styles.skeletonCard} />
+        <View style={styles.skeletonCard} />
+        <View style={styles.skeletonCard} />
+        <ActivityIndicator color={C.pink} size="large" style={{ marginTop: 8 }} />
+        {slowWake ? (
+          <>
+            <Text style={styles.wakeText}>Waking up ShopOn…</Text>
+            <Text style={styles.wakeSub}>The server may be starting — this can take up to 30 seconds.</Text>
+            <Pressable
+              style={styles.retryBtn}
+              onPress={() => {
+                setSlowWake(false);
+                setLoading(true);
+                void load(true);
+              }}
+            >
+              <Text style={styles.retryBtnText}>Retry</Text>
+            </Pressable>
+          </>
+        ) : null}
       </View>
     );
   }
@@ -172,7 +201,7 @@ export default function HomeScreen() {
       numColumns={2}
       columnWrapperStyle={styles.row}
       contentContainerStyle={[styles.list, { paddingTop: insets.top + 12, paddingBottom: TAB_BAR_BASE_HEIGHT + insets.bottom + 28 }]}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={C.pink} />}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(true); }} tintColor={C.pink} />}
       ListHeaderComponent={
         <View>
           <View style={styles.searchRow}>
@@ -346,6 +375,9 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
+  skeletonCard: { width: '86%', height: 120, borderRadius: 16, backgroundColor: C.input, marginBottom: 12 },
+  wakeText: { color: C.text, fontSize: 16, fontWeight: '800', marginTop: 12 },
+  wakeSub: { color: C.muted, fontSize: 13, marginTop: 4, marginBottom: 14, textAlign: 'center', paddingHorizontal: 32 },
   list: { padding: 12, paddingBottom: 28, backgroundColor: C.bg },
   row: { gap: 12 },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },

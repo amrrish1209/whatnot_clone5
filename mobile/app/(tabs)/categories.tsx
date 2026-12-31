@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -50,10 +50,11 @@ export default function CategoriesScreen() {
   const [loadError, setLoadError] = useState(false);
   const [shareStream, setShareStream] = useState<StreamRaw | null>(null);
 
-  const load = useCallback(async () => {
+  const [slowWake, setSlowWake] = useState(false);
+  const load = useCallback(async (force = false) => {
     setLoadError(false);
     try {
-      setRooms(await fetchFeed());
+      setRooms(await fetchFeed(force));
     } catch (e) {
       console.warn('[categories] feed load failed', e);
       setRooms([]);
@@ -80,7 +81,13 @@ export default function CategoriesScreen() {
   );
 
   // Stay fresh automatically when shows/products change (see lib/feedLive.ts).
-  useLiveFeedRefresh(load);
+  useLiveFeedRefresh(useCallback(() => load(true), [load]));
+
+  useEffect(() => {
+    if (!loading) return undefined;
+    const t = setTimeout(() => setSlowWake(true), 8000);
+    return () => clearTimeout(t);
+  }, [loading]);
 
   // Buyer browsing only: live + scheduled/coming. Ended shows never count
   // on tiles and never appear in the lists below.
@@ -140,6 +147,18 @@ export default function CategoriesScreen() {
     return (
       <View style={styles.center}>
         <ActivityIndicator color={C.pink} size="large" />
+        {slowWake ? (
+          <>
+            <Text style={{ color: C.text, fontSize: 16, fontWeight: '800', marginTop: 12 }}>Waking up ShopOn…</Text>
+            <Text style={{ color: C.muted, fontSize: 13, marginTop: 4, marginBottom: 14 }}>The server may be starting — this can take up to 30 seconds.</Text>
+            <Pressable
+              style={{ backgroundColor: C.yellow, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 9 }}
+              onPress={() => { setSlowWake(false); setLoading(true); void load(true); }}
+            >
+              <Text style={{ color: C.onYellow, fontWeight: '800', fontSize: 13 }}>Retry</Text>
+            </Pressable>
+          </>
+        ) : null}
       </View>
     );
   }

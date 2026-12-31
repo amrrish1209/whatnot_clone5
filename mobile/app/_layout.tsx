@@ -5,7 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import * as Notifications from 'expo-notifications';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { C, loadSession } from '../lib/api';
+import { C, loadSession, warmUpFeed } from '../lib/api';
 import { addPushListeners, consumePushSettingsPending, syncExpoPushToken } from '../lib/push';
 import { PushPermissionPromptHost } from '../lib/PushPermissionPrompt';
 
@@ -79,6 +79,13 @@ export default function RootLayout() {
   useEffect(() => {
     const t = setTimeout(() => setBooting(false), 1500);
     return () => clearTimeout(t);
+  }, []);
+
+  // Wake the backend + prime the shared feed cache immediately on launch
+  // (Render free tier cold-starts ~24s; fetching during the splash means
+  // Home/Categories often render from cache instead of waiting).
+  useEffect(() => {
+    warmUpFeed();
   }, []);
 
   // Keep this device's push token registered for the CURRENTLY logged-in

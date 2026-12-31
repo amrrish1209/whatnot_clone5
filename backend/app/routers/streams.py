@@ -1,7 +1,9 @@
+import hashlib
+import json
 from datetime import timedelta
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
-from sqlalchemy import case, select, update
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session as _Session
 from sqlalchemy.orm import Session
 
@@ -119,20 +121,24 @@ def _end_stream_now(db: Session, stream: Stream, now=None) -> Stream:
 def expire_stale_streams(db: Session, now=None, force_legacy: bool = False) -> int:
     """Auto-end live shows whose seller stopped heartbeating (or legacy
     shows live for over LEGACY_STALE_HOURS). Returns how many were ended.
-    Called on every GET /streams so Home never shows phantom live shows."""
+    Called on every GET /streams so Home never shows phantom live shows.
+    The stale filter runs in SQL (indexed status column) instead of
+    loading every live row into Python on each list request."""
     now = now or utcnow()
-    rows = db.scalars(select(Stream).where(Stream.status == StreamStatus.LIVE)).all()
-    stale_ids: list[int] = []
-    for s in rows:
-        if s.last_seen_at is not None:
-            if _aware(s.last_seen_at) < now - timedelta(seconds=HEARTBEAT_STALE_SECONDS):
-                stale_ids.append(s.id)
-        elif force_legacy:
-            stale_ids.append(s.id)
-        else:
-            base = s.started_at or s.created_at
-            if base is not None and _aware(base) < now - timedelta(hours=LEGACY_STALE_HOURS):
-                stale_ids.append(s.id)
+    heartbeat_cutoff = now - timedelta(seconds=HEARTBEAT_STALE_SECONDS)
+    legacy_cutoff = now - timedelta(hours=LEGACY_STALE_HOURS)
+    stale_cond = or_(
+        and_(Stream.last_seen_at.is_not(None), Stream.last_seen_at < heartbeat_cutoff),
+        and_(
+            Stream.last_seen_at.is_(None),
+            func.coalesce(Stream.started_at, Stream.created_at) < legacy_cutoff,
+        ),
+    )
+    if force_legacy:
+        stale_cond = or_(stale_cond, Stream.last_seen_at.is_(None))
+    stale_ids = db.scalars(
+        select(Stream.id).where(Stream.status == StreamStatus.LIVE, stale_cond)
+    ).all()
     db.commit()
     ended = 0
     for sid in stale_ids:
@@ -185,13 +191,29 @@ def create_stream(
 
 @router.get("", response_model=list[StreamOut])
 def list_streams(
+    request: Request,
     db: Session = Depends(get_db),
-    status_filter: StreamStatus | None = Query(default=None, alias="status"),
+    status: str | None = Query(default=None),
     category: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    include_ended: bool = Query(default=False),
 ):
+    """Buyer feed by default: live + scheduled only (ended excluded
+    server-side), paginated. `?status=live|scheduled|ended` (comma list
+    allowed) overrides; `?include_ended=true` is the seller-history
+    view. Responds with ETag/Cache-Control so unchanged polls are 304s."""
     # Expire abandoned live shows first so the feed never lists phantom
     # "live" rooms whose seller disappeared without ending the show.
     expire_stale_streams(db)
+    statuses: list[StreamStatus] | None = None
+    if status:
+        try:
+            statuses = [StreamStatus(v.strip()) for v in status.split(",") if v.strip()]
+        except ValueError:
+            raise HTTPException(status_code=422, detail="status must be live, scheduled or ended")
+    elif not include_ended:
+        statuses = [StreamStatus.LIVE, StreamStatus.SCHEDULED]
     # Buyer browsing order: Live now first, then Coming up soonest first
     # (scheduled_at ascending, undated last), then everything else newest.
     priority = case(
@@ -202,11 +224,20 @@ def list_streams(
     stmt = select(Stream).order_by(
         priority, Stream.scheduled_at.asc().nulls_last(), Stream.created_at.desc()
     )
-    if status_filter is not None:
-        stmt = stmt.where(Stream.status == status_filter)
+    if statuses:
+        stmt = stmt.where(Stream.status.in_(statuses))
     if category:
         stmt = stmt.where(Stream.category == category)
-    return db.scalars(stmt).all()
+    rows = db.scalars(stmt.limit(limit).offset(offset)).all()
+    from app.schemas import StreamOut as _StreamOut
+
+    payload = [_StreamOut.model_validate(r).model_dump(mode="json") for r in rows]
+    body = json.dumps(payload, sort_keys=True).encode()
+    etag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+    headers = {"ETag": etag, "Cache-Control": "private, max-age=10"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 @router.get("/{stream_id}", response_model=StreamOut)

@@ -55,7 +55,11 @@ export default function ShopScreen() {
         const ids = await fetchMyFollowSellerIds(tok);
         setFollowing(ids.includes(sellerId));
       }
-      const all = await apiJson<StreamRaw[]>('/streams');
+      const all = await apiJson<StreamRaw[]>(
+        me && me.id === sellerId
+          ? '/streams?include_ended=true&limit=200'
+          : '/streams?status=live,scheduled&limit=100',
+      );
       // Seller's own shop keeps their full history; buyers see only
       // live + scheduled/coming shows (never ended ones).
       const mine = all.filter((s) => s.seller_id === sellerId);

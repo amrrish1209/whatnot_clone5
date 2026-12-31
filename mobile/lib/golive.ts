@@ -60,6 +60,9 @@ export async function goLiveShow(token: string, show: ScheduledShow): Promise<nu
       token,
     }).catch(() => {});
   }
+  // Warm the LiveKit token route in parallel with the room opening
+  // (fire-and-forget; the room fetches its own token regardless).
+  void apiJson(`/streams/${streamId}/livekit-token`, { method: 'POST', token }).catch(() => {});
   const freshShow = store.shows.find((s) => s.id === show.id);
   if (freshShow) {
     freshShow.streamId = streamId;

@@ -57,7 +57,7 @@ export default function SellScreen() {
 
   const loadMyShows = useCallback(async (tok: string | null, uid?: number) => {
     try {
-      const all = await apiJson<StreamRaw[]>('/streams', { token: tok });
+      const all = await apiJson<StreamRaw[]>('/streams?include_ended=true&limit=200', { token: tok });
       const mine = all.filter((s) => s.seller_id === (uid ?? user?.id));
       setMyShows(mine);
       setSelectedShowId((prev) => prev ?? mine[0]?.id ?? null);
