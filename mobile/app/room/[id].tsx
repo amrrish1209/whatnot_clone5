@@ -1718,7 +1718,7 @@ export default function RoomScreen() {
           <View style={{ minWidth: 0 }}>
             <Text style={styles.sellerNameTop} numberOfLines={1}>{sName}</Text>
             <Text style={styles.sellerSubTop} numberOfLines={1}>
-              {stream.seller_username ? `@${stream.seller_username}` : 'Seller'} · &lt;1d shipping
+              {stream.seller_username ? `@${stream.seller_username}` : 'Seller'}
             </Text>
           </View>
         </Pressable>
