@@ -989,7 +989,9 @@ def test_stream_heartbeat_and_stale_expiry(client, accounts, monkeypatch):
     monkeypatch.setattr(
         streams_router, "utcnow", lambda: datetime.now(timezone.utc) + timedelta(minutes=10)
     )
-    listed = {x["id"]: x for x in client.get("/streams").json()}
+    # Expired on read; buyer default list now excludes it (ended), history includes it.
+    assert stream["id"] not in {x["id"] for x in client.get("/streams").json()}
+    listed = {x["id"]: x for x in client.get("/streams?include_ended=true").json()}
     assert listed[stream["id"]]["status"] == "ended"
     assert listed[stream["id"]]["ended_at"] is not None
 
@@ -1200,6 +1202,38 @@ def test_list_streams_filter(client, accounts, live_product):
     assert r.json() == []
 
 
+def test_streams_buyer_default_excludes_ended_and_limit_etag(client, accounts):
+    stok, _ = accounts["seller"]
+    ended = _seq_stream(client, stok, sequential=False)
+    r = client.patch(f"/streams/{ended['id']}/status", json={"status": "ended"}, headers=auth(stok))
+    assert r.status_code == 200, r.text
+
+    # Default (buyer) list: ended excluded server-side.
+    r = client.get("/streams?limit=500")
+    assert r.status_code == 200
+    assert all(s["status"] != "ended" for s in r.json())
+    assert not any(s["id"] == ended["id"] for s in r.json())
+
+    # Explicit status / include_ended still works (seller history).
+    r = client.get("/streams?status=ended&limit=500")
+    assert any(s["id"] == ended["id"] for s in r.json())
+    r = client.get("/streams?include_ended=true&limit=500")
+    assert any(s["id"] == ended["id"] for s in r.json())
+
+    # Limit respected.
+    r = client.get("/streams?status=live,scheduled&limit=2")
+    assert r.status_code == 200 and len(r.json()) <= 2
+
+    # ETag: second conditional request is a 304 with no body.
+    r1 = client.get("/streams?status=live,scheduled&limit=5")
+    assert r1.status_code == 200 and r1.headers.get("etag")
+    r2 = client.get(
+        "/streams?status=live,scheduled&limit=5",
+        headers={"If-None-Match": r1.headers["etag"]},
+    )
+    assert r2.status_code == 304
+
+
 def test_update_profile_and_change_password(client):
     tok, user = register(client, "settings-user@test.com", "settingsuser", "buyer")
     # Unauthenticated update is rejected.
@@ -1270,10 +1304,11 @@ def test_product_video_url_and_upload(client, accounts):
     assert r.status_code == 201, r.text
     product = r.json()
     assert product["video_url"] == "https://example.com/product.mp4"
-    # No image supplied -> automatic AI image (Pollinations) is generated.
-    assert product["image_url"].startswith("https://image.pollinations.ai/prompt/")
-    assert "Video+demo+lot" in product["image_url"]
-    assert len(product["image_url"]) <= 500
+    # No image supplied -> automatic AI image backfills async (create is instant).
+    fetched = _wait_for_product_image(client, product["id"])
+    assert fetched["image_url"].startswith("https://image.pollinations.ai/prompt/")
+    assert "Video+demo+lot" in fetched["image_url"]
+    assert len(fetched["image_url"]) <= 500
 
     # Owner can attach/replace media afterwards; buyers cannot.
     r = client.patch(
@@ -1332,6 +1367,18 @@ def _make_stream(client, seller_token, title="AI Image Show", status=None):
     return stream
 
 
+def _wait_for_product_image(client, product_id, timeout=15.0):
+    """Product-create backfills images async: poll until filled (or timeout)."""
+    deadline = time.time() + timeout
+    last = {}
+    while time.time() < deadline:
+        last = client.get(f"/products/{product_id}").json()
+        if (last.get("image_url") or "").strip():
+            return last
+        time.sleep(0.1)
+    return last
+
+
 def test_product_without_image_gets_ai_image(client, accounts):
     seller_token, _ = accounts["seller"]
     stream = _make_stream(client, seller_token)
@@ -1347,7 +1394,8 @@ def test_product_without_image_gets_ai_image(client, accounts):
         headers=auth(seller_token),
     )
     assert r.status_code == 201, r.text
-    product = r.json()
+    # Create returns immediately (placeholder); the backfill thread fills it.
+    product = _wait_for_product_image(client, r.json()["id"])
     url = product["image_url"]
     assert url.startswith("https://image.pollinations.ai/prompt/")
     assert "Pikachu+Trading+Card" in url
@@ -1390,7 +1438,8 @@ def test_product_blank_image_url_gets_ai_image(client, accounts):
             headers=auth(seller_token),
         )
         assert r.status_code == 201, r.text
-        assert r.json()["image_url"].startswith("https://image.pollinations.ai/prompt/")
+        fetched = _wait_for_product_image(client, r.json()["id"])
+        assert fetched["image_url"].startswith("https://image.pollinations.ai/prompt/")
 
 
 def test_ai_image_prompt_and_url_helpers():
@@ -1483,7 +1532,7 @@ def test_product_without_image_self_hosts_generated_image(client, accounts, monk
             headers=auth(seller_token),
         )
         assert r.status_code == 201, r.text
-        product = r.json()
+        product = _wait_for_product_image(client, r.json()["id"], timeout=30)
         assert product["image_url"] == f"/media/ai/product-{product['id']}.jpg"
         saved = UPLOAD_DIR / "ai" / f"product-{product['id']}.jpg"
         assert saved.read_bytes() == fake
@@ -1562,7 +1611,7 @@ def test_product_with_sample_words_uses_stored_image_instantly(client, accounts,
             headers=auth(seller_token),
         )
         assert r.status_code == 201, r.text
-        product = r.json()
+        product = _wait_for_product_image(client, r.json()["id"])
         assert product["image_url"] == f"/media/ai/product-{product['id']}.jpg"
         saved = UPLOAD_DIR / "ai" / f"product-{product['id']}.jpg"
         assert saved.read_bytes() == (SAMPLE_DIR / "cars-sports-car.jpg").read_bytes()
@@ -1620,7 +1669,8 @@ def test_create_pokemon_product_uses_real_card_image(client, accounts, monkeypat
         headers=auth(seller_token),
     )
     assert r.status_code == 201, r.text
-    assert r.json()["image_url"] == "https://images.pokemontcg.io/base1/4_hires.png"
+    fetched = _wait_for_product_image(client, r.json()["id"])
+    assert fetched["image_url"] == "https://images.pokemontcg.io/base1/4_hires.png"
 
 
 def test_backfill_stream_images_fills_blank_products(client, accounts, monkeypatch):

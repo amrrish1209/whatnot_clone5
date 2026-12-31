@@ -1,4 +1,5 @@
 import logging
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -83,6 +84,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _timing_and_media_cache(request, call_next):
+    """Per-endpoint timing log (method, route template, status, ms — no
+    secrets/query strings) for before/after p50/p95 reads, plus long
+    cache headers on uploaded media so repeat image loads are local."""
+    start = time.perf_counter()
+    response = await call_next(request)
+    ms = (time.perf_counter() - start) * 1000
+    route = request.scope.get("route")
+    path = getattr(route, "path", request.url.path)
+    logger.info("http %s %s %s %.1fms", request.method, path, response.status_code, ms)
+    if request.url.path.startswith("/media/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=86400, immutable")
+    return response
 
 app.include_router(auth.router)
 app.include_router(addresses.router)

@@ -85,7 +85,7 @@ export default function ProductScreen() {
         setFollowing(ids.includes(s.seller_id));
       }
       if (s) {
-        const mine = await apiJson<StreamRaw[]>('/streams').catch(() => []);
+        const mine = await apiJson<StreamRaw[]>('/streams?include_ended=true&limit=200').catch(() => []);
         setSellerShows(mine.filter((x) => x.seller_id === s.seller_id).length);
       }
       try {

@@ -392,18 +392,48 @@ export async function apiJson<T>(
   throw new ApiError(0, 'Could not connect. Check your connection and try again.');
 }
 
-export async function fetchFeed(): Promise<FeedRoom[]> {
-  const streams = await apiJson<StreamRaw[]>('/streams');
-  // Products for every stream in parallel (was sequential — one round
-  // trip per extra show before first paint).
-  return Promise.all(
-    streams.map(async (s) => ({
-      stream: s,
-      products: await apiJson<ProductRaw[]>(`/streams/${s.id}/products`).catch(
-        () => [] as ProductRaw[],
-      ),
-    })),
-  );
+let feedCache: { at: number; data: FeedRoom[] } | null = null;
+let feedInflight: Promise<FeedRoom[]> | null = null;
+const FEED_TTL_MS = 20000;
+
+/** Buyer feed: live+scheduled only server-side (ended excluded), capped,
+ *  shared in-memory cache + in-flight dedupe so Home/Categories tab
+ *  switches within the TTL render instantly with no network. `force`
+ *  (pull-to-refresh / live-feed events) bypasses the TTL. On network
+ *  failure a stale cache is returned instead of an empty screen. */
+export async function fetchFeed(force = false): Promise<FeedRoom[]> {
+  if (!force && feedCache && Date.now() - feedCache.at < FEED_TTL_MS) {
+    return feedCache.data;
+  }
+  if (feedInflight) return feedInflight;
+  feedInflight = (async () => {
+    try {
+      const streams = await apiJson<StreamRaw[]>('/streams?status=live,scheduled&limit=24');
+      // Products for every stream in parallel (was sequential — one round
+      // trip per extra show before first paint).
+      const data = await Promise.all(
+        streams.map(async (s) => ({
+          stream: s,
+          products: await apiJson<ProductRaw[]>(`/streams/${s.id}/products`).catch(
+            () => [] as ProductRaw[],
+          ),
+        })),
+      );
+      feedCache = { at: Date.now(), data };
+      return data;
+    } catch (e) {
+      if (feedCache) return feedCache.data;
+      throw e;
+    } finally {
+      feedInflight = null;
+    }
+  })();
+  return feedInflight;
+}
+
+/** Fire-and-forget backend warm-up (cold-start wake + cache priming). */
+export function warmUpFeed(): void {
+  void fetchFeed().catch(() => {});
 }
 
 /* -------------------------------- follows --------------------------------- */
