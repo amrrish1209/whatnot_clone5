@@ -95,13 +95,13 @@ export default function ReferralsScreen() {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } else {
-      await Share.share({ message: `Join me on ShopOn! ${data.invite_url}` }).catch(() => {});
+      await Share.share({ message: `Join me on ShopOn!\n${data.invite_url}` }).catch(() => {});
     }
   };
 
   const onShare = async () => {
     if (!data) return;
-    await Share.share({ message: `Join me on ShopOn! ${data.invite_url}`, url: data.invite_url }).catch(() => {});
+    await Share.share({ message: `Join me on ShopOn!\n${data.invite_url}`, url: data.invite_url }).catch(() => {});
   };
 
   return (

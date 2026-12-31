@@ -2275,6 +2275,46 @@ def test_product_duration_saved_defaulted_and_patchable(client, accounts):
     assert fetched["duration_seconds"] == 15
 
 
+def test_share_landing_pages_and_assetlinks(client, accounts):
+    stok, seller = accounts["seller"]
+    stream = _seq_stream(client, stok, sequential=False)
+    p = _seq_product(client, stok, stream["id"], "Landing Lot", duration=30, pos=0)
+
+    r = client.get("/.well-known/assetlinks.json")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data[0]["target"]["package_name"] == "com.shoponliv"
+    assert data[0]["target"]["sha256_cert_fingerprints"][0].startswith("C5:E5")
+
+    r = client.get(f"/room/{stream['id']}")
+    assert r.status_code == 200, r.text
+    assert "Seq REST" in r.text and f"shopon://room/{stream['id']}" in r.text
+
+    r = client.get(f"/show/{stream['id']}")
+    # This stream is LIVE, so the /show landing buttons into the room.
+    assert r.status_code == 200 and f"shopon://room/{stream['id']}" in r.text
+
+    r = client.get(f"/product/{p['id']}")
+    assert r.status_code == 200, r.text
+    assert "Landing Lot" in r.text and f"shopon://product/{p['id']}" in r.text
+
+    r = client.get(f"/shop/{seller['id']}")
+    assert r.status_code == 200 and f"shopon://shop/{seller['id']}" in r.text
+
+    # Invalid ids: friendly pages, not server errors.
+    for path in ("/room/999999999", "/product/999999999", "/shop/999999999"):
+        r = client.get(path)
+        assert r.status_code == 404, (path, r.text)
+        assert "not found" in r.text.lower()
+
+    # Referral invite is a real https link on the public host + landing.
+    me = client.get("/referrals/me", headers=auth(stok)).json()
+    assert me["invite_url"].startswith("https://whatnot-clone5.onrender.com/invite/")
+    r = client.get(f"/invite/{me['code']}")
+    assert r.status_code == 200, r.text
+    assert "invited you to ShopOn" in r.text
+
+
 def _giveaway_product(client, accounts, duration=60):
     stok, _ = accounts["seller"]
     stream = _seq_stream(client, stok, sequential=False)

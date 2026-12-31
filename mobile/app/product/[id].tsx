@@ -36,7 +36,7 @@ import {
 } from '../../lib/api';
 import { categoryCover } from '../../lib/covers';
 import { readPushWanted, registerExpoPushToken, syncExpoPushToken } from '../../lib/push';
-import { ShareOptionsSheet, productShareMessage, trackShare } from '../../lib/share';
+import { ShareOptionsSheet, productShareMessage, productShareUrl, trackShare } from '../../lib/share';
 import { enterGiveaway as enterGiveawayApi, fetchGiveawayState } from '../../lib/giveaway';
 
 /** Auto-playing product video slide (module-scope: stable component identity). */
@@ -136,6 +136,7 @@ export default function ProductScreen() {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on id/token only; depending on `product` would refetch-loop via setProduct above
   }, [token, product?.id, product?.listing_type]);
 
   // 1s ticker drives the live countdown / flash-sale remaining time.
@@ -336,7 +337,7 @@ export default function ProductScreen() {
         visible={shareOpen}
         onClose={() => setShareOpen(false)}
         message={productShareMessage(product)}
-        url={`shopon://product/${product.id}`}
+        url={productShareUrl(product.id)}
         onShared={() => void trackShare('product', product.id, token)}
         onCopied={() => setNotice('Link copied')}
       />

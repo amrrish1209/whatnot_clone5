@@ -20,25 +20,41 @@ import { comingLabel } from './buyerFeed';
  * One share behaviour everywhere (live room, product, Home/Categories
  * cards, shop, scheduled preview): tapping Share opens our bottom
  * sheet with the Android native share sheet ("Share via…") and an
- * explicit Copy link. Links use the app scheme (shopon://room/…,
- * shopon://product/…, shopon://show/…, shopon://shop/…) which opens
- * the installed app directly; there is no https landing page yet.
+ * explicit Copy link (https URL only). Visible share text always uses
+ * real https links on the backend public host — WhatsApp & co. make
+ * those clickable, and Android App Links (assetlinks.json served by
+ * the backend + verified intent filters) open the installed app
+ * directly to the room/product; without the app the https landing
+ * page shows a preview. shopon:// stays an internal fallback only
+ * (landing-page buttons, notification taps).
  * Referral/invite sharing stays separate (referrals screen).
  */
 
+export const SHARE_BASE_URL = 'https://whatnot-clone5.onrender.com';
+
 export function showShareUrl(stream: { id: number; status?: string }): string {
-  return stream.status === 'scheduled' ? `shopon://show/${stream.id}` : `shopon://room/${stream.id}`;
+  return stream.status === 'scheduled'
+    ? `${SHARE_BASE_URL}/show/${stream.id}`
+    : `${SHARE_BASE_URL}/room/${stream.id}`;
+}
+
+export function productShareUrl(productId: number): string {
+  return `${SHARE_BASE_URL}/product/${productId}`;
+}
+
+export function shopShareUrl(sellerId: number | string): string {
+  return `${SHARE_BASE_URL}/shop/${sellerId}`;
 }
 
 export function showShareMessage(stream: StreamRaw): string {
   const name = sellerNameOf(stream) || 'a seller';
   if (stream.status === 'live') {
-    return `${stream.title} with ${name}\nWatch live on ShopOn: ${showShareUrl(stream)}`;
+    return `Watch live on ShopOn: ${stream.title} by ${name}\n${showShareUrl(stream)}`;
   }
   if (stream.status === 'scheduled') {
-    return `${stream.title} with ${name}\nStarts ${comingLabel(stream)} on ShopOn: ${showShareUrl(stream)}`;
+    return `Starts ${comingLabel(stream)} on ShopOn: ${stream.title} by ${name}\n${showShareUrl(stream)}`;
   }
-  return `${stream.title} with ${name} has ended on ShopOn.\nSee their upcoming shows: shopon://shop/${stream.seller_id}`;
+  return `${stream.title} by ${name} has ended on ShopOn.\nSee their upcoming shows:\n${shopShareUrl(stream.seller_id)}`;
 }
 
 export function productShareMessage(p: {
@@ -49,12 +65,12 @@ export function productShareMessage(p: {
 }): string {
   const price = Number(p.current_price || p.starting_price || 0);
   const priceText = price > 0 ? ` — £${price}` : '';
-  return `${p.title}${priceText} on ShopOn\nWatch and bid: shopon://product/${p.id}`;
+  return `${p.title}${priceText} on ShopOn\nWatch and bid:\n${productShareUrl(p.id)}`;
 }
 
 export function sellerShareMessage(name: string, username: string, sellerId: number): string {
   const who = username ? `${name} (@${username})` : name;
-  return `${who} on ShopOn\nSee their live and upcoming shows: shopon://shop/${sellerId}`;
+  return `${who} on ShopOn\nSee their live and upcoming shows:\n${shopShareUrl(sellerId)}`;
 }
 
 /** Best-effort share counter increment — never blocks or errors the share. */

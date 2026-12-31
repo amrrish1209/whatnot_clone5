@@ -41,7 +41,20 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "category": ["BROWSABLE", "DEFAULT"],
+          "data": [
+            { "scheme": "https", "host": "whatnot-clone5.onrender.com", "pathPrefix": "/room/" },
+            { "scheme": "https", "host": "whatnot-clone5.onrender.com", "pathPrefix": "/product/" },
+            { "scheme": "https", "host": "whatnot-clone5.onrender.com", "pathPrefix": "/show/" },
+            { "scheme": "https", "host": "whatnot-clone5.onrender.com", "pathPrefix": "/shop/" }
+          ]
+        }
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png",
